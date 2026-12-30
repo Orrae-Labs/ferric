@@ -34,6 +34,7 @@ pub mod forwarding;
 pub mod mtls;
 pub mod path;
 pub mod span;
+pub mod status;
 pub mod trace_context;
 #[cfg(feature = "backend")]
 pub mod tunnel;
@@ -45,7 +46,7 @@ use std::net::SocketAddr;
 
 use ferric_core::config::Variables;
 use ferric_core::config::layer::LayeredConfiguration;
-use ferric_observability::CompositeEventSink;
+use ferric_observability::{CompositeEventSink, TraceAttributeValue};
 use http::{HeaderMap, Request, Response, Uri};
 use http_body_util::combinators::UnsyncBoxBody;
 use rustc_hash::FxHashMap;
@@ -210,6 +211,8 @@ pub struct HttpErrorContext {
     pub variables: FxHashMap<String, String>,
     /// Where the stages report logs and metrics.
     pub events: CompositeEventSink,
+    /// See [`span::HttpContextSpanExt`].
+    pub(crate) span_attributes: FxHashMap<&'static str, TraceAttributeValue>,
 }
 
 impl Variables for HttpErrorContext {

@@ -88,6 +88,10 @@ impl<'a> OpenSpan<'a> {
         }
     }
 
+    pub(super) fn key(&self) -> &str {
+        &self.key
+    }
+
     /// Ends the span with the outcome of its work.
     pub(super) fn end(
         mut self,

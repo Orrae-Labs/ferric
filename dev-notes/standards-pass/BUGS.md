@@ -49,11 +49,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 
 
-### ferron-http-jsonerror
-
-- `modules/http-jsonerror/src/config.rs:59` (high confidence): An unknown `format` value (for example a typo such as `format "simpel"`) is silently ignored, and the default problem format is served. The validator (validator.rs:18) accepts any String for `format`, although the docs (docs/configuration/content/json-error.md:14) list only problem and simple. The value is also re-parsed on every error response.
-- `modules/http-jsonerror/src/stage.rs:15` (high confidence): The rule that these descriptions must match the HTML error pages lives only in this comment, and the two copies have already drifted. modules/http-server/src/util/error_pages.rs:48 has `418 => "This server (a teapot) refuses to make coffee! ☕"`, and here it is `418 => "This server refuses to make coffee!"`.
-- `modules/http-jsonerror/src/stage.rs:112` (high confidence): The docs say the stage sets the `ferron.json_error.format` and `ferron.json_error.status_code` span attributes (docs/configuration/content/json-error.md:88-93). The crate never calls get_span_attributes, so the documented attributes are never emitted.
 
 ### ferron-http-map
 

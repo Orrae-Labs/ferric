@@ -12,6 +12,7 @@ serde_json = "1.0.151"
 
 ferric-core = { path = "../../core" }
 ferric-http = { path = "../../types/http" }
+ferric-observability = { path = "../../types/observability" }
 
 [dev-dependencies]
 rustc-hash = "2.1"

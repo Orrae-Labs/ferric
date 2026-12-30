@@ -1556,6 +1556,7 @@ dependencies = [
  "bytes",
  "ferric-core",
  "ferric-http",
+ "ferric-observability",
  "http",
  "http-body-util",
  "rustc-hash",

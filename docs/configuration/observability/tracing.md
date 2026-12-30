@@ -230,7 +230,7 @@ Each pipeline stage and file-serving stage generates a forward span (`ferric.sta
 
 ### Error pipeline span
 
-`ferric.pipeline.execute_error` wraps error pipeline execution when Ferric generates error responses. It carries `http.response.status_code`.
+`ferric.pipeline.execute_error` wraps error pipeline execution when Ferric generates error responses. It carries `http.response.status_code`. The spans of the stages that write the response, such as `ferric.stage.json_error`, are its children.
 
 Tracing backends such as OTLP consume these spans. All spans from one request share the same `trace_id`. Access logs carry the matching request span context when available.
 

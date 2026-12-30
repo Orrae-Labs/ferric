@@ -7,7 +7,7 @@
 use ferric_observability::TraceAttributeValue;
 use rustc_hash::FxHashMap;
 
-use crate::{HttpContext, HttpFileContext};
+use crate::{HttpContext, HttpErrorContext, HttpFileContext};
 
 struct SpanAttributesKey;
 
@@ -62,5 +62,17 @@ impl HttpContextSpanExt for HttpFileContext {
             .extensions
             .get_mut::<SpanAttributesKey>()
             .map_or_default(|map| map.drain().collect())
+    }
+}
+
+impl HttpContextSpanExt for HttpErrorContext {
+    #[inline]
+    fn get_span_attributes(&mut self) -> &mut FxHashMap<&'static str, TraceAttributeValue> {
+        &mut self.span_attributes
+    }
+
+    #[inline]
+    fn remove_span_attributes(&mut self) -> Vec<(&'static str, TraceAttributeValue)> {
+        self.span_attributes.drain().collect()
     }
 }

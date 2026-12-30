@@ -11,7 +11,7 @@ description: "Return structured JSON bodies for 4xx and 5xx errors instead of HT
 
 | Block option | Arguments                 | Description                                                              | Default         |
 | ------------ | ------------------------- | ------------------------------------------------------------------------ | --------------- |
-| `format`     | `"problem"` \| `"simple"` | `problem` uses RFC 9457 Problem Details. `simple` uses plain JSON.       | `"problem"`     |
+| `format`     | `"problem"` \| `"simple"` | `problem` uses RFC 9457 Problem Details. `simple` uses plain JSON. Any other format is a configuration error. | `"problem"`     |
 | `type_uri`   | `<string>`                | URI for the RFC 9457 `type` field. `{status}` becomes the status code.   | `"about:blank"` |
 | `trace_id`   | `<bool>`                  | Include the request trace ID in the response, when available.            | `true`          |
 
@@ -86,9 +86,9 @@ To use HTML and JSON errors on different paths, separate them with `location` bl
 
 ### Trace spans
 
-The stage sets these attributes on its `ferric.stage.json_error` span.
+The stage sets these attributes on its `ferric.stage.json_error` span, a child of `ferric.pipeline.execute_error`.
 
 | Attribute                       | Type   | Description                               |
 | ------------------------------- | ------ | ----------------------------------------- |
 | `ferric.json_error.format`      | string | Output format (`problem` or `simple`).    |
-| `ferric.json_error.status_code` | i64    | HTTP status code of the error response.   |
+| `ferric.json_error.status_code` | i64    | HTTP status code of the error response. |

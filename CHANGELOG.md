@@ -1202,6 +1202,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### JSON errors
 
 - **A more specific `json_errors` wins**: a global or host-wide `json_errors` turned a `json_errors false` in a location back on, and its `format`, `type_uri` and `trace_id` replaced those of the location. The most specific block now wins, option by option.
+- **An unknown `format` is a configuration error**: with a typo such as `format simpel`, Ferric sent the `problem` format.
+- **JSON errors have a trace span**: `ferric.json_error.format` and `ferric.json_error.status_code` were documented, but never sent. The stages that write error responses now have spans of their own, such as `ferric.stage.json_error`.
+- **JSON errors describe a status in the same words as the error pages**: `detail` now also has a text for the statuses 497, 598 and 599, and a longer one for 418, 428, 503 and 510.
 
 #### HTTP canary
 

@@ -7,9 +7,11 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use ferric_core::config::ServerConfigurationValue;
 use ferric_core::pipeline::{Pipeline, PipelineError, Stage, StageOutcome};
+use ferric_http::span::HttpContextSpanExt;
 use ferric_http::{HttpContext, HttpErrorContext, HttpFileContext, HttpResponse};
 use ferric_observability::{
-    AccessVisitor, CompositeEventSink, Event, EventSink, LevelStore, TraceEvent,
+    AccessVisitor, CompositeEventSink, Event, EventSink, LevelStore, TraceAttributeValue,
+    TraceEvent,
 };
 use ferric_tls::config::TlsClientAuthConfig;
 use http::Response;
@@ -142,6 +144,8 @@ struct Recorder {
     /// The spans that have started and not ended.
     open_spans: Mutex<Vec<(String, String)>>,
     ended_spans: Mutex<Vec<String>>,
+    /// The spans with the attribute `test.code`, and its value.
+    codes: Mutex<Vec<(String, i64)>>,
 }
 
 impl EventSink for Recorder {
@@ -159,8 +163,18 @@ impl EventSink for Recorder {
                     .lock()
                     .push((key.into_owned(), name.into_owned()));
             }
-            Event::Trace(TraceEvent::EndSpan { key, name, .. }) => {
+            Event::Trace(TraceEvent::EndSpan {
+                key,
+                name,
+                attributes,
+                ..
+            }) => {
                 let span = (key.into_owned(), name.into_owned());
+                for (attribute, value) in attributes {
+                    if let ("test.code", TraceAttributeValue::I64(code)) = (attribute, value) {
+                        self.codes.lock().push((span.1.clone(), code));
+                    }
+                }
                 self.open_spans.lock().retain(|open| *open != span);
                 self.ended_spans.lock().push(span.1);
             }
@@ -1149,4 +1163,44 @@ fn the_status_of_a_timeout_names_who_was_too_slow() {
             assert_eq!(received.await.0, status, "{path} {chunks} {is_complete}");
         }
     });
+}
+
+/// Puts its error code on its span.
+struct NameError;
+
+#[async_trait(?Send)]
+impl Stage<HttpErrorContext> for NameError {
+    fn name(&self) -> &'static str {
+        "test_name_error"
+    }
+
+    async fn run(&self, ctx: &mut HttpErrorContext) -> Result<StageOutcome, PipelineError> {
+        let code = TraceAttributeValue::I64(i64::from(ctx.error_code));
+        ctx.get_span_attributes().insert("test.code", code);
+        Ok(StageOutcome::Continue)
+    }
+}
+
+// Requirement (tracing.md): each stage of the error pipeline has a span, with the attributes
+// that it sets, inside the span of the pipeline.
+#[tokio::test(flavor = "current_thread")]
+async fn stages_of_the_error_pipeline_have_spans() {
+    let mut server = TestServer::new("*:80 {\n test_status 404\n}");
+    server.error_pipeline = Pipeline::new().add_stage(Arc::new(NameError));
+    server.recorder = Arc::new(Recorder {
+        has_traces: true,
+        ..Recorder::default()
+    });
+    assert_eq!(server.get("/").await.0, 404);
+    assert_eq!(*server.recorder.open_spans.lock(), []);
+    let ended = server.recorder.ended_spans.lock().clone();
+    let stage = "ferric.stage.test_name_error";
+    let position = |name: &str| ended.iter().position(|ended| ended == name);
+    assert!(position(stage).is_some(), "{ended:?}");
+    assert!(
+        position(stage) < position("ferric.pipeline.execute_error"),
+        "{ended:?}"
+    );
+    let codes = server.recorder.codes.lock().clone();
+    assert_eq!(codes, [(stage.to_string(), 404)]);
 }

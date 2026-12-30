@@ -7,58 +7,13 @@ use bytes::Bytes;
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_core::registry::StageConstraint;
 use ferric_http::HttpErrorContext;
+use ferric_http::span::HttpContextSpanExt;
+use ferric_http::status::status_description;
+use ferric_observability::TraceAttributeValue;
 use http::{HeaderValue, Response, header};
 use http_body_util::{BodyExt, Full};
 
 use crate::config::{JsonErrorConfig, JsonErrorFormat};
-
-/// Status code descriptions matching the built-in HTML error pages.
-const fn status_description(status: u16) -> &'static str {
-    match status {
-        400 => "The request was invalid.",
-        401 => "Authentication is required to access the resource.",
-        402 => "Payment is required to access the resource.",
-        403 => "You're not authorized to access this resource.",
-        404 => "The requested resource wasn't found.",
-        405 => "The request method is not allowed for this resource.",
-        406 => "The server cannot provide a response in an acceptable format.",
-        407 => "Proxy authentication is required.",
-        408 => "The request took too long and timed out.",
-        409 => "There's a conflict with the current state of the server.",
-        410 => "The requested resource has been permanently removed.",
-        411 => "The request must include a Content-Length header.",
-        412 => "The request doesn't meet the server's preconditions.",
-        413 => "The request is too large for the server to process.",
-        414 => "The requested URL is too long.",
-        415 => "The server doesn't support the request's media type.",
-        416 => "The requested content range is invalid or unavailable.",
-        417 => "The expectation in the Expect header couldn't be met.",
-        418 => "This server refuses to make coffee!",
-        421 => "The request was directed to the wrong server.",
-        422 => "The server couldn't process the provided content.",
-        423 => "The requested resource is locked.",
-        424 => "The request failed due to a dependency on another failed request.",
-        425 => "The server refuses to process a request that might be replayed.",
-        426 => "The client must upgrade its protocol to proceed.",
-        428 => "A precondition is required for this request.",
-        429 => "Too many requests were sent in a short period.",
-        431 => "The request headers are too large.",
-        451 => "Access to this resource is restricted due to legal reasons.",
-        500 => "The server encountered an unexpected error.",
-        501 => "The server doesn't support the requested functionality.",
-        502 => "The server, acting as a gateway, received an invalid response.",
-        503 => "The server is temporarily unavailable. Try again later.",
-        504 => "The server, acting as a gateway, timed out waiting for a response.",
-        505 => "The HTTP version used in the request isn't supported.",
-        506 => "The Variant header caused a content negotiation loop.",
-        507 => "The server lacks sufficient storage to complete the request.",
-        508 => "The server detected an infinite loop while processing the request.",
-        509 => "Bandwidth limit exceeded on the server.",
-        510 => "The server requires an extended HTTP request.",
-        511 => "Authentication is required to access the network.",
-        _ => "No description found for the status code.",
-    }
-}
 
 /// Pipeline stage that generates JSON error responses.
 pub struct JsonErrorStage;
@@ -137,6 +92,16 @@ impl Stage<HttpErrorContext> for JsonErrorStage {
             .map_err(|e| PipelineError::custom(e.to_string()))?;
 
         ctx.res = Some(response);
+        ctx.get_span_attributes().extend([
+            (
+                "ferric.json_error.format",
+                TraceAttributeValue::String(config.format.as_str().to_string()),
+            ),
+            (
+                "ferric.json_error.status_code",
+                TraceAttributeValue::I64(i64::from(status)),
+            ),
+        ]);
         Ok(StageOutcome::Stop)
     }
 }
@@ -440,6 +405,30 @@ mod tests {
                 "trace_id": TRACE_ID,
             })
         );
+    }
+
+    // Requirement (json-error.md, "Trace spans").
+    #[tokio::test]
+    async fn the_span_has_the_format_and_the_status() {
+        for format in ["problem", "simple"] {
+            let mut ctx = error_context(404, json_errors(vec![], vec![("format", string(format))]));
+            run_stage!(&mut ctx);
+            let mut attributes = ctx.remove_span_attributes();
+            attributes.sort_by_key(|(name, _)| *name);
+            assert_eq!(
+                attributes,
+                [
+                    (
+                        "ferric.json_error.format",
+                        TraceAttributeValue::String(format.to_string())
+                    ),
+                    (
+                        "ferric.json_error.status_code",
+                        TraceAttributeValue::I64(404)
+                    ),
+                ]
+            );
+        }
     }
 
     #[tokio::test]

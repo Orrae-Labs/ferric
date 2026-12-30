@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use crate::util::error_pages::generate_default_error_page;
 
-use super::observability::{OpenSpan, next_span_key};
+use super::observability::{OpenSpan, PerStageSpanHooks, next_span_key};
 use super::{LOG_TARGET, ResponseBody};
 
 /// Removes the header fields that `Connection` names, and those that the version
@@ -461,9 +461,15 @@ pub(super) async fn execute_error_pipeline(
                 "http.response.status_code",
                 TraceAttributeValue::I64(i64::from(error_code)),
             )],
-            control_plane_metadata,
+            control_plane_metadata.clone(),
         )
     });
+    let mut stage_hooks = PerStageSpanHooks::new(
+        events,
+        span.as_ref().map(OpenSpan::key),
+        "error",
+        control_plane_metadata,
+    );
 
     let mut error_ctx = HttpErrorContext::default();
     error_ctx.error_code = error_code;
@@ -473,7 +479,11 @@ pub(super) async fn execute_error_pipeline(
     error_ctx.variables = variables;
     error_ctx.events = events.clone();
 
-    if let Err(error) = error_pipeline.execute(&mut error_ctx).await {
+    let result = error_pipeline
+        .execute_with_hooks(&mut error_ctx, &mut stage_hooks)
+        .await;
+    drop(stage_hooks);
+    if let Err(error) = result {
         emit_error(
             events,
             format!("Error pipeline execution error: {error}"),
