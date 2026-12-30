@@ -954,6 +954,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 #### Automatic TLS
 
+- **A certificate that cannot be saved is not ordered again**: if Ferric could not write the files of `save`, it reported that the order had failed and ordered another certificate from the `fallback` providers, although the new one was in use. It now logs `ACME certificate not saved`.
+- **A `post_obtain_command` that fails or hangs is reported**: Ferric ignored the exit status of the command, and a command that did not end blocked the renewal of its certificate. Ferric now logs an exit status other than `0`, and stops the command after 5 minutes.
 - **A certificate that Ferric cannot parse is renewed**: Ferric reported the parse error in every cycle and never ordered a new certificate for the host.
 - **The log says why an ACME provider failed before a `fallback`**: when the fallback issued the certificate, nothing in the log named the error of the first provider for many kinds of failures. Ferric now logs `ACME provider failed` with the error.
 - **Correct names for two ACME errors in the log**: an order that failed before its finalization was logged as `ACME order finalization failed` and is now `ACME order readiness failed`. `ACME CSR generatation failed` is now `ACME CSR generation failed`.

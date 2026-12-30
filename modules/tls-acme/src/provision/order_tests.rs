@@ -31,7 +31,7 @@ type Respond = dyn Fn(&Received) -> Answer + Send + Sync;
 
 /// Keeps the summary and the message of every log event.
 #[derive(Default)]
-struct LogRecorder(parking_lot::Mutex<Vec<(String, String)>>);
+pub(super) struct LogRecorder(parking_lot::Mutex<Vec<(String, String)>>);
 
 impl ferric_observability::EventSink for LogRecorder {
     fn emit(&self, event: ferric_observability::Event) {
@@ -47,12 +47,12 @@ impl ferric_observability::EventSink for LogRecorder {
 }
 
 impl LogRecorder {
-    fn event_sink(self: &Arc<Self>) -> Arc<CompositeEventSink> {
+    pub(super) fn event_sink(self: &Arc<Self>) -> Arc<CompositeEventSink> {
         Arc::new(CompositeEventSink::new(vec![self.clone()]))
     }
 
     /// The messages of the events with this summary.
-    fn messages(&self, summary: &str) -> Vec<String> {
+    pub(super) fn messages(&self, summary: &str) -> Vec<String> {
         let events = self.0.lock().clone();
         events
             .into_iter()

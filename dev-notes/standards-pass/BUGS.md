@@ -32,11 +32,6 @@ Fixed and refuted entries are deleted from this list, so the counts below only s
 
 
 
-### ferron-tls-acme
-
-- `modules/tls-acme/src/provision/cert_install.rs:144` (medium confidence): A non-zero exit status or a wait error is discarded without a log, while a spawn failure is logged. The wait has no timeout. A hung command blocks install_certified_key, so provision_certificate keeps the name locks and the heartbeating distributed lock for that certificate indefinitely. kill_on_drop is not set, so a cancelled order leaves the child running.
-- `modules/tls-acme/src/provision/cert_install.rs:30` (medium confidence): The key is installed in memory before the save to save_paths. If that save fails, the function returns Err although the certificate is live. validity.rs:97 propagates the Err, so provision_certificate reports a failure for a cached certificate that was in fact installed. The function then takes the lock again (line 35-40) to read back the leaf it just wrote.
-
 ## Batch 3
 
 ### FIXME left in code

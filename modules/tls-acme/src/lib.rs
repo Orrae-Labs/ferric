@@ -740,9 +740,7 @@ async fn install_cached_certificates(
                 event_sink,
                 LogLevel::Warn,
                 "ACME cached certificate not installed",
-                &format!(
-                    "Failed to install or save the cached ACME certificate for {domains}: {error}"
-                ),
+                &format!("Failed to install the cached ACME certificate for {domains}: {error}"),
                 "ferric-tls-acme",
                 vec![
                     ("ferric.acme.domains", LogAttributeValue::String(domains)),

@@ -290,7 +290,9 @@ With one path, the key path is the certificate path with a `.key` extension. The
 
 Ferric replaces the files, so another program never reads a part of a new one. If a path is a symbolic link, the link stays and its target is replaced. Ferric writes into the existing file only if it cannot replace it, for example because it is a mount point, or because Ferric cannot create a file with the same owner and group in that directory.
 
-If Ferric cannot write a file or remove that access, it logs the error and does not run `post_obtain_command`.
+If Ferric cannot write a file or remove that access, it logs the error and does not run `post_obtain_command`. Ferric still uses the new certificate, and tries to save it again at the next reload, start or renewal.
+
+Ferric logs a warning if `post_obtain_command` cannot be started or ends with an exit status other than `0`. It stops the command after 5 minutes, and also when Ferric itself stops.
 
 ## Verify certificates
 
@@ -333,7 +335,8 @@ The ACME background task emits log events and metrics through the configured obs
 | `WARN`  | `Post-obtain command has malformed quoting for ...`                       | Post-obtain hook malformed command      |
 | `WARN`  | `Failed to save ACME account cache: <error>`                              | Account cache write failure             |
 | `WARN`  | `Failed to save ACME certificate cache: <error>`                          | Certificate cache write failure         |
-| `WARN`  | `Failed to install or save the cached ACME certificate for ...: <error>`  | Cached certificate or `save` failure    |
+| `WARN`  | `Failed to install the cached ACME certificate for ...: <error>`          | Unusable private key in the cache       |
+| `WARN`  | `Failed to save the ACME certificate for ... to <cert> and <key>...: <error>` | `save` failure                      |
 | `WARN`  | `The cached ACME <kind> "<key>" is corrupt and will be replaced: <error>` | Unusable account or certificate in the cache |
 | `WARN`  | `cannot read the ACME cache file "<path>": <error>` | Cache read failure |
 | `WARN`  | `Failed to cache the on-demand hostname <host>, ...: <error>` | Lock or write failure of the hostname list |
@@ -374,6 +377,7 @@ In OTLP log records, the `summary` field acts as the log body and Ferric emits `
 | ACME post-obtain command empty      | WARN  | `ferric.acme.domains` (string)                                                                                                      |
 | ACME account cache save failed      | WARN  | `error.message` (string)                                                                                                            |
 | ACME certificate cache save failed  | WARN  | `error.message` (string)                                                                                                            |
+| ACME certificate not saved | WARN | `ferric.acme.domains` (string), `error.message` (string) |
 | ACME cached certificate not installed | WARN | `ferric.acme.domains` (string), `error.message` (string) |
 | ACME cache entry corrupt | WARN | `error.message` (string) |
 | ACME cache read failed | WARN | `error.message` (string) |

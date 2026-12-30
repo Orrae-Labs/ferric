@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
@@ -9,7 +10,17 @@ use crate::config::AcmeConfig;
 use crate::emit_log;
 use crate::provision::save::{Content, Replacement};
 
+/// How long a post-obtain command may run. The order holds its locks until then.
+const POST_OBTAIN_TIMEOUT: Duration = Duration::from_mins(5);
+
 /// Installs a certified key into the config and optionally saves to disk.
+///
+/// The certificate is in use once it is installed, so a failed save is logged and
+/// is not an error, which would lead to another order.
+///
+/// # Errors
+///
+/// Returns an error when the private key cannot be used. Nothing is installed then.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -69,9 +80,20 @@ pub(crate) async fn install_certified_key(
     );
 
     if let Some((cert_path, key_path)) = &config.save_paths {
-        save_pair(cert_path, key_path, cache_data).await?;
-
-        if let Some(command) = &config.post_obtain_command {
+        if let Err(error) = save_pair(cert_path, key_path, cache_data).await {
+            log_failure(
+                event_sink,
+                "ACME certificate not saved",
+                &format!(
+                    "Failed to save the ACME certificate for {domains} to {} and {}. Ferric uses \
+                     it, and saves it again after a reload: {error}",
+                    cert_path.display(),
+                    key_path.display()
+                ),
+                &domains,
+                error.to_string(),
+            );
+        } else if let Some(command) = &config.post_obtain_command {
             run_post_obtain_command(config, command, cert_path, key_path, &domains, event_sink)
                 .await;
         }
@@ -102,6 +124,56 @@ async fn save_pair(
         key.commit(Content::PrivateKey)
     })
     .await?
+}
+
+/// Logs a failure after the installation of a certificate.
+fn log_failure(
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
+    summary: &'static str,
+    message: &str,
+    domains: &str,
+    error_message: String,
+) {
+    emit_log(
+        event_sink,
+        ferric_observability::LogLevel::Warn,
+        summary,
+        message,
+        "ferric-tls-acme",
+        vec![
+            (
+                "ferric.acme.domains",
+                ferric_observability::LogAttributeValue::String(domains.to_string()),
+            ),
+            (
+                "error.message",
+                ferric_observability::LogAttributeValue::String(error_message),
+            ),
+        ],
+    );
+}
+
+/// Runs `command` for at most [`POST_OBTAIN_TIMEOUT`].
+///
+/// # Errors
+///
+/// Returns an error when the command does not start, does not end in time or does
+/// not succeed.
+async fn run_to_success(mut command: tokio::process::Command) -> std::io::Result<()> {
+    let mut child = command.spawn()?;
+    let Ok(status) = tokio::time::timeout(POST_OBTAIN_TIMEOUT, child.wait()).await else {
+        child.kill().await?;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("stopped after {} seconds", POST_OBTAIN_TIMEOUT.as_secs()),
+        ));
+    };
+    let status = status?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(status.to_string()))
+    }
 }
 
 /// Runs the configured post-obtain command after the certificate and key were
@@ -149,33 +221,18 @@ async fn run_post_obtain_command(
             .env("FERRIC_ACME_KEY_PATH", key_path)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::null())
+            // An order that is cancelled must not leave the command behind.
+            .kill_on_drop(true);
 
-        match cmd.spawn() {
-            Ok(mut child) => {
-                // The post-obtain command's outcome does not affect the installed
-                // certificate; waiting only reaps the child process.
-                let _exit_status = child.wait().await;
-            }
-            Err(e) => {
-                emit_log(
-                    event_sink,
-                    ferric_observability::LogLevel::Warn,
-                    "ACME post-obtain command failed",
-                    &format!("Post-obtain command failed for {domains}: {e}"),
-                    "ferric-tls-acme",
-                    vec![
-                        (
-                            "ferric.acme.domains",
-                            ferric_observability::LogAttributeValue::String(domains.to_string()),
-                        ),
-                        (
-                            "error.message",
-                            ferric_observability::LogAttributeValue::String(e.to_string()),
-                        ),
-                    ],
-                );
-            }
+        if let Err(error) = run_to_success(cmd).await {
+            log_failure(
+                event_sink,
+                "ACME post-obtain command failed",
+                &format!("Post-obtain command failed for {domains}: {error}"),
+                domains,
+                error.to_string(),
+            );
         }
     } else {
         emit_log(
@@ -195,6 +252,7 @@ async fn run_post_obtain_command(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::provision::order_tests::LogRecorder;
 
     // Requirement: the OCSP response of an installed certificate is fetched at
     // once, not after the next handshake.
@@ -234,8 +292,9 @@ mod tests {
         );
     }
 
-    // Requirement: a key that could not be written is an error, and the
-    // post-obtain command does not run with it. A key file that cannot be
+    // Requirement: a key that could not be written is logged, and the post-obtain
+    // command does not run with it. The certificate is in use, so this is not an
+    // error, which would place an order with the next provider. A key file that cannot be
     // opened leaves the certificate as it was.
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -250,7 +309,6 @@ mod tests {
             certificate_chain_pem: certificate.pem(),
             private_key_pem: key.serialize_pem(),
         };
-        let event_sink = Arc::new(ferric_observability::CompositeEventSink::new(vec![]));
 
         let cert_path = dir.path().join("saved.crt");
 
@@ -269,20 +327,68 @@ mod tests {
             config.save_paths = Some((cert_path.clone(), key_path));
             config.post_obtain_command = Some(format!("touch '{}'", marker.display()));
 
-            let result = install_certified_key(
+            let log = Arc::new(LogRecorder::default());
+            install_certified_key(
                 &config,
                 vec![certificate.der().clone()],
                 PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
                 &cache_data,
-                &event_sink,
+                &log.event_sink(),
             )
-            .await;
+            .await
+            .unwrap();
 
-            assert_eq!(result.is_ok(), saved);
+            assert!(config.certified_key_lock.read().is_some());
+            let failures = log.messages("ACME certificate not saved").len();
+            assert_eq!(failures, usize::from(!saved));
             assert_eq!(marker.exists(), saved);
             let cert_is_old = std::fs::read_to_string(&cert_path).unwrap() == "old";
             assert_eq!(cert_is_old, !cert_saved);
             let _already_missing = std::fs::remove_file(&marker);
         }
+    }
+
+    /// Runs `command` as the post-obtain command, and returns the logged failures.
+    async fn failures_of(command: &str) -> Vec<String> {
+        let config =
+            crate::cache::tests::test_config(&["example.com"], crate::config::CertKeySpec::Default);
+        let log = Arc::new(LogRecorder::default());
+        let path = Path::new("/unused");
+        run_post_obtain_command(
+            &config,
+            command,
+            path,
+            path,
+            "example.com",
+            &log.event_sink(),
+        )
+        .await;
+        log.messages("ACME post-obtain command failed")
+    }
+
+    // Requirement: a post-obtain command that did not succeed is logged.
+    #[tokio::test]
+    async fn a_failed_post_obtain_command_is_logged() {
+        assert_eq!(failures_of("true").await, Vec::<String>::new());
+        let failures = failures_of("sh -c 'exit 3'").await;
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("exit status: 3"), "{failures:?}");
+        assert_eq!(failures_of("/does/not/exist").await.len(), 1);
+    }
+
+    // Requirement: a post-obtain command that does not end is stopped, because it
+    // holds up the next orders for its names.
+    #[tokio::test(start_paused = true)]
+    async fn a_hanging_post_obtain_command_is_stopped() {
+        let started = std::time::Instant::now();
+        let failures = failures_of("sleep 120").await;
+        assert_eq!(failures.len(), 1);
+        assert!(
+            failures[0].contains("stopped after 300 seconds"),
+            "{failures:?}"
+        );
+        // The paused clock jumps to the limit. The call returns after the end of
+        // the process.
+        assert!(started.elapsed() < Duration::from_mins(1));
     }
 }
