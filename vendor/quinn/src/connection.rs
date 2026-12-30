@@ -1367,7 +1367,10 @@ fn wake_all(wakers: &mut FxHashMap<StreamId, Waker>) {
     }
 }
 
-fn wake_stream_notify(stream_id: StreamId, wakers: &mut FxHashMap<StreamId, Arc<Notify>>) {
+pub(crate) fn wake_stream_notify(
+    stream_id: StreamId,
+    wakers: &mut FxHashMap<StreamId, Arc<Notify>>,
+) {
     if let Some(notify) = wakers.remove(&stream_id) {
         notify.notify_waiters();
     }

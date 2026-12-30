@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::{
     VarInt,
-    connection::{ConnectionRef, State},
+    connection::{ConnectionRef, State, wake_stream_notify},
 };
 
 /// A stream that can only be used to send data
@@ -35,6 +35,7 @@ pub struct SendStream {
     conn: ConnectionRef,
     stream: StreamId,
     is_0rtt: bool,
+    is_reset: bool,
 }
 
 impl SendStream {
@@ -43,6 +44,7 @@ impl SendStream {
             conn,
             stream,
             is_0rtt,
+            is_reset: false,
         }
     }
 
@@ -247,6 +249,9 @@ impl SendStream {
         }
         conn.inner.send_stream(self.stream).reset(error_code)?;
         conn.wake();
+        self.is_reset = true;
+        // Nothing tells when the peer has received the reset.
+        wake_stream_notify(self.stream, &mut conn.stopped);
         drop(conn);
         Ok(())
     }
@@ -284,7 +289,8 @@ impl SendStream {
     /// Yields `Some` with the stop error code if the peer stops the stream. Yields `None` if the
     /// local side [`finish()`](Self::finish)es the stream and then the peer acknowledges receipt
     /// of all stream data (although not necessarily the processing of it), after which the peer
-    /// closing the stream is no longer meaningful.
+    /// closing the stream is no longer meaningful. The same holds once the local side
+    /// [`reset()`](Self::reset)s the stream.
     ///
     /// For a variety of reasons, the peer may not send acknowledgements immediately upon receiving
     /// data. As such, relying on `stopped` to know when the peer has read a stream to completion
@@ -299,28 +305,32 @@ impl SendStream {
         let conn = self.conn.clone();
         let stream = self.stream;
         let is_0rtt = self.is_0rtt;
+        let is_reset = self.is_reset;
         async move {
-            loop {
-                // The `Notify::notified` future needs to be created while the lock is being held,
-                // otherwise a wakeup could be missed if triggered inbetween releasing the lock
-                // and creating the future.
-                // The lock may only be held in a block without `await`s, otherwise the future
-                // becomes `!Send`. `Notify::notified` is lifetime-bound to `Notify`, therefore
-                // we need to declare `notify` outside of the block, and initialize it inside.
-                let notify;
-                {
-                    let mut conn = conn.state.lock();
-                    if let Some(output) = send_stream_stopped(&mut conn, stream, is_0rtt) {
-                        return output;
-                    }
-
-                    notify = conn.stopped.entry(stream).or_default().clone();
-                    let notified = notify.notified();
-                    drop(conn);
-                    notified
+            // The `Notify::notified` future needs to be created while the lock is being held,
+            // otherwise a wakeup could be missed if triggered inbetween releasing the lock
+            // and creating the future.
+            // The lock may only be held in a block without `await`s, otherwise the future
+            // becomes `!Send`. `Notify::notified` is lifetime-bound to `Notify`, therefore
+            // we need to declare `notify` outside of the block, and initialize it inside.
+            let notify;
+            {
+                let mut conn = conn.state.lock();
+                if let Some(output) = send_stream_stopped(&mut conn, stream, is_0rtt) {
+                    return output;
                 }
-                .await;
+                if is_reset {
+                    return Ok(None);
+                }
+
+                notify = conn.stopped.entry(stream).or_default().clone();
+                let notified = notify.notified();
+                drop(conn);
+                notified
             }
+            .await;
+            // Only the end of the stream wakes. If it is neither stopped nor lost, it was reset.
+            send_stream_stopped(&mut conn.state.lock(), stream, is_0rtt).unwrap_or(Ok(None))
         }
     }
 

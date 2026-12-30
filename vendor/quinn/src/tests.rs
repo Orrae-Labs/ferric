@@ -1294,3 +1294,40 @@ async fn streams_of_refused_0rtt_leave_the_new_ones_alone() {
     soon(recv.read_exact(&mut buffer)).await.unwrap();
     assert_eq!(&buffer, b"hello");
 }
+
+// Requirement: a stream that is over keeps no waker, even if a wait for a reset was canceled.
+#[tokio::test]
+async fn a_stream_that_was_read_to_its_end_keeps_no_waker() {
+    let _guard = subscribe();
+    let endpoint = endpoint();
+    let (client, server) = soon(connect_to_itself(&endpoint)).await;
+    let mut send = client.open_uni().await.unwrap();
+    send.write_all(b"hello").await.unwrap();
+    send.finish().unwrap();
+    // The whole stream has arrived once the peer has acknowledged it.
+    assert_eq!(soon(send.stopped()).await, Ok(None));
+    let mut recv = soon(server.accept_uni()).await.unwrap();
+    let (waker, wake_counter) = new_count_waker();
+    {
+        let waiting = pin!(recv.received_reset());
+        assert!(waiting.poll(&mut Context::from_waker(&waker)).is_pending());
+    }
+    drop(waker);
+    assert_eq!(recv.read_to_end(5).await.unwrap(), b"hello");
+    assert_eq!(Arc::strong_count(&wake_counter), 1);
+}
+
+// Requirement: whoever waits for a stream to be stopped learns that this side has reset it.
+#[tokio::test]
+async fn a_reset_ends_the_wait_for_a_stop() {
+    let _guard = subscribe();
+    let endpoint = endpoint();
+    let (client, _server) = soon(connect_to_itself(&endpoint)).await;
+    let mut send = client.open_uni().await.unwrap();
+    send.write_all(b"hello").await.unwrap();
+    let stopped = tokio::spawn(send.stopped());
+    tokio::task::yield_now().await;
+    send.reset(1u32.into()).unwrap();
+    assert_eq!(soon(stopped).await.unwrap(), Ok(None));
+    assert_eq!(soon(send.stopped()).await, Ok(None));
+}
