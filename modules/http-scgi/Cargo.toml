@@ -4,6 +4,7 @@ version = "3.0.0-rc.11"
 edition = "2024"
 
 [dependencies]
+bytes = "1"
 async-trait = "0.1"
 ferric-core = { path = "../../core" }
 ferric-http = { path = "../../types/http" }
@@ -19,8 +20,8 @@ tokio = "1.52.1"
 pin-project-lite = "0.2.17"
 
 [dev-dependencies]
-bytes = "1"
 futures-util = "0.3"
+parking_lot = "0.12.5"
 send_wrapper = { version = "0.6.0", features = ["futures"] }
 tokio = { version = "1.52.1", features = ["macros"] }
 zincio = { path = "../../vendor/zincio", features = ["time"] }

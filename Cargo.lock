@@ -1725,6 +1725,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "parking_lot",
  "pin-project-lite",
  "send_wrapper",
  "socket2",

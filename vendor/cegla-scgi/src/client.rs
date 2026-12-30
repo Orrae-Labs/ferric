@@ -6,7 +6,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-pub use cegla::client::{CgiBuilder, InvalidResponse};
+pub use cegla::client::{CgiBuilder, InvalidResponse, UploadBrokenOff};
 
 use bytes::{Buf, Bytes};
 use cegla::{

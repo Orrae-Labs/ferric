@@ -12,6 +12,7 @@ use ferric_core::config::{
 };
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_http::{HttpContext, HttpResponse};
+use ferric_observability::{CompositeEventSink, Event, EventSink, MetricAttributeValue};
 use futures_util::stream::{self, StreamExt};
 use http_body::Frame;
 use http_body_util::combinators::UnsyncBoxBody;
@@ -47,7 +48,12 @@ fn read_variables(socket: &mut TcpStream) -> Vec<u8> {
 
 /// The context of `request` for the application at `address`.
 fn context(address: std::net::SocketAddr, request: http::Request<ProxyBody>) -> HttpContext {
-    let backend = ServerConfigurationValue::String(format!("tcp://{address}"), None);
+    context_for(format!("tcp://{address}"), request)
+}
+
+/// The context of `request` for the application with the URL `backend`.
+fn context_for(backend: String, request: http::Request<ProxyBody>) -> HttpContext {
+    let backend = ServerConfigurationValue::String(backend, None);
     let entry = ServerConfigurationDirectiveEntry {
         args: vec![backend],
         children: None,
@@ -169,7 +175,12 @@ fn an_upload_that_breaks_off_resets_the_connection() {
             });
             let seen = application.join().unwrap();
             if breaks_off {
-                assert!(error.unwrap().contains("the client is gone"));
+                let expected = if output.is_some() {
+                    "the client is gone"
+                } else {
+                    "answered with a 400"
+                };
+                assert!(error.unwrap().contains(expected));
                 assert_eq!(seen, Some(Err(ErrorKind::ConnectionReset)));
             } else {
                 assert_eq!(error.is_none(), output.is_some(), "{error:?}");
@@ -333,7 +344,47 @@ fn a_body_without_a_length_is_measured() {
     assert_eq!(&body, b"12345678");
 }
 
-// Requirement: RFC 9110 section 15.6.3, a response that is not valid is a 502.
+/// The names and error types of the failures.
+#[derive(Default)]
+struct Failures(parking_lot::Mutex<Vec<String>>);
+
+impl EventSink for Failures {
+    fn emit(&self, event: Event) {
+        if let Event::Metric(metric) = event
+            && metric.name == "ferric.scgi.failures"
+        {
+            let is_type = |(name, _): &(&str, _)| *name == "error.type";
+            let error_type = metric.attributes.into_iter().find(is_type);
+            let Some((_, MetricAttributeValue::StaticStr(error_type))) = error_type else {
+                panic!("the failure has no type");
+            };
+            self.0.lock().push(error_type.to_owned());
+        }
+    }
+}
+
+/// The status of the answer to a request for `backend`, and the counted failures.
+fn outcome(backend: String) -> (u16, Vec<String>) {
+    let failures = Arc::new(Failures::default());
+    let sink = Arc::clone(&failures);
+    let status = run(async move {
+        let body = http_body_util::Empty::new().map_err(|never| match never {});
+        let mut ctx = context_for(backend, http::Request::new(body.boxed_unsync()));
+        ctx.events = CompositeEventSink::new(vec![sink as Arc<dyn EventSink>]);
+        assert_eq!(ScgiStage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
+        assert!(!ctx.waits_for_backend);
+        match ctx.res.take() {
+            Some(HttpResponse::BuiltinError(status, None)) => status,
+            Some(HttpResponse::Custom(response)) => response.status().as_u16(),
+            _ => panic!("the stage did not answer"),
+        }
+    });
+    let failures = std::mem::take(&mut *failures.0.lock());
+    (status, failures)
+}
+
+// Requirement: RFC 9110 section 15.6.3, a response that is not valid is a 502, and so is none at
+// all.
 #[test]
 fn an_invalid_response_is_a_bad_gateway() {
     for (output, expected) in [
@@ -341,6 +392,7 @@ fn an_invalid_response_is_a_bad_gateway() {
         ("Status: 100\n\nbody", 502),
         ("Content-Length: x\n\nbody", 502),
         ("Content-Type: text/plain\n", 502),
+        ("", 502),
         ("Status: 404 Not Found\n\nbody", 404),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -350,18 +402,36 @@ fn an_invalid_response_is_a_bad_gateway() {
             read_variables(&mut socket);
             socket.write_all(output.as_bytes()).unwrap();
         });
-        let status = run(async move {
-            let body = http_body_util::Empty::new().map_err(|never| match never {});
-            let mut ctx = context(address, http::Request::new(body.boxed_unsync()));
-            assert_eq!(ScgiStage.run(&mut ctx).await.unwrap(), StageOutcome::Stop);
-            assert!(!ctx.waits_for_backend);
-            match ctx.res.take() {
-                Some(HttpResponse::BuiltinError(status, None)) => status,
-                Some(HttpResponse::Custom(response)) => response.status().as_u16(),
-                _ => panic!("the stage did not answer"),
-            }
-        });
+        let (status, failures) = outcome(format!("tcp://{address}"));
         application.join().unwrap();
         assert_eq!(status, expected, "{output:?}");
+        assert_eq!(failures.len(), usize::from(expected == 502), "{output:?}");
     }
+}
+
+// Requirement: each request that gets no response of the application is counted with the reason.
+#[test]
+fn every_failure_is_counted() {
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let refused = format!("tcp://{}", closed.local_addr().unwrap());
+    drop(closed);
+
+    let resetting = TcpListener::bind("127.0.0.1:0").unwrap();
+    let resets = format!("tcp://{}", resetting.local_addr().unwrap());
+    let application = std::thread::spawn(move || {
+        // Unread data turns the end of the connection into a reset.
+        let mut socket = accept(&resetting);
+        socket.read_exact(&mut [0]).unwrap();
+    });
+
+    for (backend, status, error_type) in [
+        (refused, 503, "service_unavailable"),
+        (resets, 502, "no_response"),
+        ("tcp://no-port".to_owned(), 500, "invalid_url"),
+        ("http://127.0.0.1:1".to_owned(), 500, "invalid_url"),
+    ] {
+        let answer = outcome(backend.clone());
+        assert_eq!(answer, (status, vec![error_type.to_owned()]), "{backend}");
+    }
+    application.join().unwrap();
 }

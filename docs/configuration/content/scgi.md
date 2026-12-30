@@ -37,11 +37,25 @@ example.com {
 }
 ```
 
-TCP URLs must include a host and a port. Unix socket paths must be absolute.
+Give the URL here or as the argument of `scgi`, not in both places. Without a URL, or with one that isn't valid, Ferric refuses the configuration. TCP URLs must include a host and a port, and nothing else. Unix socket paths must be absolute, and are not percent-decoded.
 
-When the connection fails, for example with connection refused or an unreachable host, Ferric logs an error and returns `503 Service Unavailable`. The request stops there: later stages, such as `proxy`, don't run.
+The URL supports interpolation. Ferric checks a URL with a variable of the request, such as `{{request.host}}`, only when it has the request.
 
-Ferric logs an error and returns `502 Bad Gateway` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Status` that doesn't start with a number of three digits, such as `Status: OK`, a `Content-Length` that is not a number, or several that differ.
+A block can have one `scgi` directive; only `scgi false` may follow it. An `scgi` in a `location` or another inner block replaces the outer one as a whole, `environment` included.
+
+If Ferric gets no usable response, it logs the reason, and the client gets one of these statuses. The request stops there: later stages, such as `proxy`, don't run.
+
+| Failure                                                                   | Status | `error.type`          |
+| ------------------------------------------------------------------------- | ------ | --------------------- |
+| Nothing listens at the address, or the host is unreachable                | `503`  | `service_unavailable` |
+| The backend did not accept the connection in time                         | `504`  | `connect_timeout`     |
+| The connection failed for another reason, such as missing permissions     | `502`  | `connect_failed`      |
+| The backend closed the connection without a response                      | `502`  | `no_response`         |
+| The headers of the response are not valid                                 | `502`  | `invalid_response`    |
+| The upload of the client broke off before a response                      | `400`  | `request_body_error`  |
+| The URL has a variable of the request in it, and is not valid with it     | `500`  | `invalid_url`         |
+
+Headers of a response are not valid if they do not end with an empty line, or take more than 16 KiB. This includes a `Status` that doesn't start with a number of three digits, such as `Status: OK`, a `Content-Length` that is not a number, or several that differ.
 
 If an upload ends early, Ferric resets a TCP connection, so that the application gets an error instead of the end of the body. This covers a client that disconnects or cancels the request, an upload that stalls or reaches the [`timeout`](/docs/configuration/server/host#timeout) of the request, and the end of Ferric itself.
 
@@ -185,18 +199,18 @@ This gives end-to-end distributed tracing for SCGI backend applications. No per-
 
 ### Logs
 
-`ERROR`: a connection to the SCGI backend fails. The message includes the connection error.
+`ERROR`: a request gets no usable response. The message includes the reason. If the client broke its upload off, the level is `WARN`.
 
 | Event                    | Level | Attributes                                      |
 | ------------------------ | ----- | ----------------------------------------------- |
-| SCGI service unavailable | ERROR | `upstream.address` (string): backend server URL. |
+| For example, SCGI service unavailable | ERROR | `upstream.address` (string): backend server URL. |
 
 ### Metrics
 
 | Metric                          | Type      | Attributes                                                        | Description                                       |
 | ------------------------------- | --------- | ----------------------------------------------------------------- | ------------------------------------------------- |
 | `ferric.scgi.requests`          | Counter   | none                                                              | SCGI requests processed.                          |
-| `ferric.scgi.failures`          | Counter   | `error.type` (`service_unavailable`, `invalid_response`), `ferric.scgi.backend_url` | Requests that failed before the backend responded. |
+| `ferric.scgi.failures`          | Counter   | `error.type` (see [`backend`](#backend)), `ferric.scgi.backend_url` | Requests that failed before the backend responded. |
 | `ferric.scgi.upstream.duration` | Histogram | `ferric.scgi.backend_url`                                         | Backend request processing time.                  |
 
 ### Access log fields

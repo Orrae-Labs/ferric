@@ -1,7 +1,9 @@
 //! What a request passes to CGI, `FastCGI` and SCGI programs.
 
+mod backend;
 mod environment;
 
+pub use backend::{BackendAddress, BackendFailure, InvalidBackendUrl, validate_backend};
 pub use environment::{environment, validate_environment};
 
 use std::net::IpAddr;

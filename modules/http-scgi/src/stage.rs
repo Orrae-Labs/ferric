@@ -1,17 +1,20 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use cegla_scgi::client::InvalidResponse;
+use bytes::Bytes;
+use cegla_scgi::client::{InvalidResponse, UploadBrokenOff};
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::cgi::{BackendAddress, BackendFailure};
 use ferric_http::span::HttpContextSpanExt;
-use ferric_http::{HttpContext, HttpResponse};
+use ferric_http::{HttpContext, HttpRequest, HttpResponse};
 use ferric_observability::{
     Event, LogAttributeValue, LogEvent, Measurement, MetricAttributeValue, MetricEvent,
     TraceAttributeValue, UnsignedOrFloat,
 };
 use http::Response;
 use http_body_util::BodyExt;
+use http_body_util::combinators::UnsyncBoxBody;
 
 use crate::config::ScgiConfiguration;
 use crate::util::{ConnectedSocket, SendWrapBody};
@@ -82,77 +85,20 @@ impl Stage<HttpContext> for ScgiStage {
             config.passes_authorization,
         );
 
-        let scgi_to_fixed = if let Some(stripped) = config.backend_server.strip_prefix("unix:///") {
-            // hyper::Uri fails to parse a string if there is an empty authority, so add an "ignore" authority to Unix socket URLs
-            &format!("unix://ignore/{stripped}")
-        } else {
-            &config.backend_server
-        };
-
         let request_start = Instant::now();
-
-        let scgi_to_url = scgi_to_fixed
-            .parse::<http::Uri>()
-            .map_err(|e| PipelineError::custom(e.to_string()))?;
-        let scheme_str = scgi_to_url.scheme_str();
-
-        let (connect_result, upstream_address) = match scheme_str {
-            Some("tcp") => {
-                let Some(host) = scgi_to_url.host() else {
-                    return Err(PipelineError::custom(
-                        "The SCGI URL doesn't include the host",
-                    ));
-                };
-
-                let Some(port) = scgi_to_url.port_u16() else {
-                    return Err(PipelineError::custom(
-                        "The SCGI URL doesn't include the port",
-                    ));
-                };
-
-                let addr = format!("{host}:{port}");
-                ctx.waits_for_backend = true;
-                (ConnectedSocket::connect_tcp(&addr).await, addr)
-            }
-            Some("unix") => {
-                let path = scgi_to_url.path();
-                ctx.waits_for_backend = true;
-                (ConnectedSocket::connect_unix(path).await, path.to_string())
-            }
-            _ => {
-                return Err(PipelineError::custom(
-                    "Only TCP and Unix socket URLs are supported.",
-                ));
-            }
-        };
-        ctx.waits_for_backend = false;
-        let connected_socket = match connect_result {
-            Ok(socket) => socket,
-            Err(err) if is_service_unavailable(&err) => {
-                let failure = Failure::ServiceUnavailable(&err);
-                respond_with_failure(ctx, &failure, upstream_address, scgi_to_fixed);
-                // The 503 is the response; later stages must not replace it.
-                return Ok(StageOutcome::Stop);
-            }
-            Err(err) => return Err(PipelineError::custom(err.to_string())),
-        };
-
-        // The SCGI client future is large, so it lives on the heap instead of in this stage's future.
         ctx.waits_for_backend = true;
-        let answer = Box::pin(cegla_scgi::client::client_handle_scgi(
-            request,
-            connected_socket,
-            env_builder,
-        ))
-        .await;
+        // The exchange is a large future, so it lives on the heap instead of in this stage's
+        // future.
+        let answer = Box::pin(exchange(request, &config.backend_server, env_builder)).await;
         ctx.waits_for_backend = false;
         let response = match answer {
             Ok(response) => response,
-            Err(err) => return failed_exchange(ctx, &err, upstream_address, scgi_to_fixed),
+            Err(failure) => {
+                respond_with_failure(ctx, &failure, &config.backend_server);
+                // The error is the response; later stages must not replace it.
+                return Ok(StageOutcome::Stop);
+            }
         };
-
-        let (parts, body) = response.into_parts();
-        let response = Response::from_parts(parts, SendWrapBody::new(body).boxed_unsync());
 
         let status_code = response.status().as_u16();
         ctx.res = Some(HttpResponse::Custom(response));
@@ -161,7 +107,7 @@ impl Stage<HttpContext> for ScgiStage {
             ctx,
             status_code,
             request_start.elapsed().as_secs_f64(),
-            scgi_to_fixed,
+            &config.backend_server,
         );
 
         Ok(StageOutcome::Stop)
@@ -235,87 +181,48 @@ fn build_environment<B>(
     env_builder
 }
 
-/// Returns whether a connect error means the backend is down, which is answered with a 503.
-fn is_service_unavailable(err: &std::io::Error) -> bool {
-    matches!(
-        err.kind(),
-        std::io::ErrorKind::ConnectionRefused
-            | std::io::ErrorKind::NotFound
-            | std::io::ErrorKind::HostUnreachable
-    )
-}
-
-/// Answers with a 502 if the application sent an invalid response.
+/// Sends a request to the application and waits for the head of its response.
 ///
 /// # Errors
 ///
-/// Returns any other error of the exchange.
-fn failed_exchange(
-    ctx: &mut HttpContext,
-    err: &std::io::Error,
-    upstream_address: String,
+/// Returns why there is no response.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+)]
+async fn exchange(
+    request: HttpRequest,
     backend_url: &str,
-) -> Result<StageOutcome, PipelineError> {
-    if !InvalidResponse::is_reason_of(err) {
-        return Err(PipelineError::custom(err.to_string()));
-    }
-    let failure = Failure::InvalidResponse(err);
-    respond_with_failure(ctx, &failure, upstream_address, backend_url);
-    Ok(StageOutcome::Stop)
-}
-
-/// Why a request got no response that the client can have.
-enum Failure<'a> {
-    ServiceUnavailable(&'a std::io::Error),
-    InvalidResponse(&'a std::io::Error),
-}
-
-impl Failure<'_> {
-    /// The status for the client (RFC 9110 sections 15.6.3 and 15.6.4).
-    const fn status(&self) -> u16 {
-        match self {
-            Self::ServiceUnavailable(_) => 503,
-            Self::InvalidResponse(_) => 502,
-        }
-    }
-
-    const fn error_type(&self) -> &'static str {
-        match self {
-            Self::ServiceUnavailable(_) => "service_unavailable",
-            Self::InvalidResponse(_) => "invalid_response",
-        }
-    }
-
-    const fn summary(&self) -> &'static str {
-        match self {
-            Self::ServiceUnavailable(_) => "SCGI service unavailable",
-            Self::InvalidResponse(_) => "SCGI response invalid",
-        }
-    }
-
-    fn message(&self) -> String {
-        match self {
-            Self::ServiceUnavailable(error) => format!("Service unavailable: {error}"),
-            Self::InvalidResponse(error) => format!("Bad gateway: {error}"),
-        }
-    }
+    env_builder: cegla_scgi::client::CgiBuilder,
+) -> Result<Response<UnsyncBoxBody<Bytes, std::io::Error>>, BackendFailure> {
+    let address = BackendAddress::parse(backend_url).map_err(BackendFailure::InvalidUrl)?;
+    let socket = ConnectedSocket::connect(&address)
+        .await
+        .map_err(BackendFailure::of_connecting)?;
+    let response = cegla_scgi::client::client_handle_scgi(request, socket, env_builder)
+        .await
+        .map_err(|error| {
+            if UploadBrokenOff::is_reason_of(&error) {
+                BackendFailure::UploadBrokenOff(error)
+            } else if InvalidResponse::is_reason_of(&error) {
+                BackendFailure::InvalidResponse(error)
+            } else {
+                BackendFailure::NoResponse(error)
+            }
+        })?;
+    Ok(response.map(|body| SendWrapBody::new(body).boxed_unsync()))
 }
 
 /// Logs and counts a failed request, and answers it with an error.
-fn respond_with_failure(
-    ctx: &mut HttpContext,
-    failure: &Failure<'_>,
-    upstream_address: String,
-    backend_url: &str,
-) {
+fn respond_with_failure(ctx: &mut HttpContext, failure: &BackendFailure, backend_url: &str) {
     ctx.events.emit(Event::Log(LogEvent {
-        level: ferric_observability::LogLevel::Error,
-        message: failure.message(),
-        summary: failure.summary().into(),
+        level: failure.log_level(),
+        message: format!("SCGI {}: {failure}", failure.summary()),
+        summary: format!("SCGI {}", failure.summary()).into(),
         target: "ferric-http-scgi",
         attributes: vec![(
             "upstream.address",
-            LogAttributeValue::String(upstream_address),
+            LogAttributeValue::String(backend_url.to_string()),
         )],
         trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
