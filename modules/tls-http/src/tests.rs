@@ -249,20 +249,37 @@ fn a_refused_hostname_has_a_background_error() {
     );
 }
 
-// Requirement: a host block without a name is `*` in logs and metrics.
+/// Keeps the hosts of the expiry metrics.
+#[derive(Default)]
+struct ReportedHosts(parking_lot::Mutex<Vec<String>>);
+
+impl ferric_observability::EventSink for ReportedHosts {
+    fn emit(&self, event: ferric_observability::Event) {
+        if let ferric_observability::Event::Metric(metric) = event
+            && metric.name == ferric_tls::observability::METRIC_NAME
+        {
+            self.0.lock().push(format!("{:?}", metric.attributes));
+        }
+    }
+}
+
+// Requirement: a certificate that a host kept over a reload is reported to the
+// sinks of the new configuration, which do not know it.
 #[test]
-fn a_block_for_all_hosts_has_a_name() {
-    let filters = |ip: Option<&str>, host: Option<&str>| ServerConfigurationHostFilters {
-        ip: ip.map(|ip| ip.parse().unwrap()),
-        host: host.map(ToString::to_string),
-    };
-    assert_eq!(crate::host_name(&filters(None, None)), "*");
-    assert_eq!(
-        crate::host_name(&filters(Some("::ffff:192.0.2.1"), None)),
-        "192.0.2.1"
-    );
-    assert_eq!(
-        crate::host_name(&filters(None, Some("example.com"))),
-        "example.com"
-    );
+fn a_kept_certificate_is_reported_after_a_reload() {
+    let fixture = Fixture::new().unwrap();
+    let resolver = fixture.load("*.example.com", 443, "kept").unwrap();
+    assert!(!Fixture::handshake(&*resolver, "a.example.com").unwrap());
+    assert!(fixture.eventually(|| Fixture::handshake(&*resolver, "a.example.com").unwrap()));
+
+    let state = &fixture.provider.state;
+    for (name, count) in [("kept", 1), ("changed", 0)] {
+        state.loaded_hosts.lock().clear();
+        let _reloaded = fixture.load("*.example.com", 443, name).unwrap();
+        let reported = Arc::new(ReportedHosts::default());
+        state.report_kept_certificates(&Arc::new(ferric_observability::CompositeEventSink::new(
+            vec![reported.clone()],
+        )));
+        assert_eq!(reported.0.lock().len(), count, "{name}");
+    }
 }

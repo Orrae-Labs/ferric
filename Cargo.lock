@@ -2205,8 +2205,10 @@ dependencies = [
  "ferric-observability",
  "ferric-ocsp",
  "ferric-tls",
+ "rcgen",
  "rustls",
  "rustls-pki-types",
+ "tempfile",
 ]
 
 [[package]]

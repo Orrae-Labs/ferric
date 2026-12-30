@@ -17,5 +17,13 @@ ferric-ocsp = { path = "../../types/ocsp" }
 ferric-tls = { path = "../../types/tls", features = ["observability"] }
 rustls-pki-types = "1.14.0"
 
+[dev-dependencies]
+rcgen = { version = "0.14.1", default-features = false, features = [
+    "crypto",
+    "aws_lc_rs",
+    "pem",
+] }
+tempfile = "3"
+
 [lints]
 workspace = true

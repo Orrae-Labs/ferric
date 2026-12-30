@@ -21,7 +21,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - A `TempDir` guard is dropped early, leaving a path that no longer exists.
 - `unwrap_or_default` on the host can produce an empty SAN set.
 - The loopback check matches substrings, and a second loopback rule duplicates it.
-- The global `EVENT_SINK` `OnceLock` keeps the first sink across reloads.
 
 ### ferron-fmt
 
@@ -225,11 +224,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `utils/serve/src/main.rs:207` (medium confidence): If ferron-serve is terminated by a signal that does not reach the child (for example SIGTERM to the parent only, or SIGKILL), the ferron child keeps running, keeps the port, and is left pointing at a temp config file whose cleanup never ran. Nothing ties the child's lifetime to the caller.
 
-### ferron-tls-manual
-
-- `modules/tls-manual/src/lib.rs:66` (high confidence): A missing or invalid `key` parameter is reported as "'cert' TLS parameter missing or invalid" (copy-paste), which points the operator at the wrong directive.
-- `modules/tls-manual/src/lib.rs:88` (high confidence): keys_match (rustls-0.23.49/src/crypto/signer.rs:190-207) returns NoCertificatesPresented for an empty chain, InconsistentKeys::Unknown when the key cannot give its public key, and KeyMismatch. All three become 'do not match'. A cert file with no PEM certificates (load_certs returns Ok(vec![])) therefore reports a key mismatch. CertifiedKey::new documents that the chain must not be empty (signer.rs:177-178).
-
 ## Batch 2
 
 ### FIXME left in code
@@ -418,7 +412,6 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - Upstreams with `cert` or `ca` do not resume TLS sessions.
 - `environment` cannot override some CGI variables.
 - After a reload, open WebSocket connections and streams keep the configuration they started with.
-- The certificate expiry metric is sent only while a configuration loads, so it can be missing after a reload.
 - A CGI program is stopped when its client leaves or it is silent for too long, but not the processes that it started.
 - After a reload with other Redis settings, the rate limiter keeps the old connection open until a restart (one per different setting). No request uses it.
 - The environment directives of `scgi` and `fcgi` in separate blocks replace each other.

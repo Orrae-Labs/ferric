@@ -11,7 +11,7 @@ fn test_local_tls_provisioning() {
     let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
     let filters = localhost_filters();
 
-    let certified_key = provision_local_cert(&cache, &filters, None).unwrap();
+    let certified_key = provision_local_cert(&cache, &filters).unwrap();
     assert_ne!(
         certified_key.cert,
         [] as [rustls_pki_types::CertificateDer<'_>; 0]
@@ -42,8 +42,8 @@ fn test_local_tls_cache_reuse() {
     let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
     let filters = localhost_filters();
 
-    let first_result = provision_local_cert(&cache, &filters, None).unwrap();
-    let second_result = provision_local_cert(&cache, &filters, None).unwrap();
+    let first_result = provision_local_cert(&cache, &filters).unwrap();
+    let second_result = provision_local_cert(&cache, &filters).unwrap();
 
     assert_eq!(first_result.cert, second_result.cert);
 }
@@ -61,7 +61,10 @@ fn a_loaded_certificate_is_queued_for_ocsp() {
         resolver: None,
         registry: ferric_core::registry::RegistryBuilder::new().build(),
     };
-    crate::TlsLocalProvider::new(temp_dir.path().to_path_buf())
+    let mounted = std::sync::Arc::new(ferric_tls::observability::MountedCertificates::new(
+        ferric_tls::observability::CertificateProvider::Local,
+    ));
+    crate::TlsLocalProvider::new(temp_dir.path().to_path_buf(), mounted)
         .execute(&mut ctx)
         .unwrap();
 
@@ -90,7 +93,7 @@ fn test_local_tls_issues_ml_dsa_certificates() {
     let temp_dir = tempdir().unwrap();
     let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
 
-    let certified_key = provision_local_cert(&cache, &localhost_filters(), None).unwrap();
+    let certified_key = provision_local_cert(&cache, &localhost_filters()).unwrap();
 
     assert!(crate::mldsa::is_ml_dsa_leaf(&certified_key.cert[0]));
     let ca_key_pem = cache.get_ca_key().unwrap().unwrap();
@@ -101,7 +104,7 @@ fn test_local_tls_issues_ml_dsa_certificates() {
 fn test_local_tls_reuses_cached_ml_dsa_ca() {
     let temp_dir = tempdir().unwrap();
     let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
-    provision_local_cert(&cache, &localhost_filters(), None).unwrap();
+    provision_local_cert(&cache, &localhost_filters()).unwrap();
     let ca_before = cache.get_ca_cert().unwrap().unwrap();
 
     // A second host loads the cached CA key from PEM to sign its leaf.
@@ -109,7 +112,7 @@ fn test_local_tls_reuses_cached_ml_dsa_ca() {
         host: Some("example.test".to_string()),
         ip: None,
     };
-    let certified_key = provision_local_cert(&cache, &other, None).unwrap();
+    let certified_key = provision_local_cert(&cache, &other).unwrap();
 
     assert_eq!(cache.get_ca_cert().unwrap().unwrap(), ca_before);
     assert!(crate::mldsa::is_ml_dsa_leaf(&certified_key.cert[0]));
@@ -146,7 +149,7 @@ fn test_local_tls_replaces_cached_ecdsa_certificates() {
         )
         .unwrap();
 
-    let certified_key = provision_local_cert(&cache, &localhost_filters(), None).unwrap();
+    let certified_key = provision_local_cert(&cache, &localhost_filters()).unwrap();
 
     assert_ne!(cache.get_ca_cert().unwrap().unwrap(), ecdsa_ca.pem());
     assert!(crate::mldsa::is_ml_dsa_leaf(&certified_key.cert[0]));
@@ -164,7 +167,7 @@ fn test_local_tls_handshake_with_ml_dsa_certificate() {
 
     let temp_dir = tempdir().unwrap();
     let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
-    let certified_key = provision_local_cert(&cache, &localhost_filters(), None).unwrap();
+    let certified_key = provision_local_cert(&cache, &localhost_filters()).unwrap();
 
     let server_config = ferric_tls::builder::server_config_builder()
         .unwrap()
@@ -232,7 +235,7 @@ fn test_local_tls_rejects_non_ia5_host() {
         ip: None,
     };
 
-    let error = provision_local_cert(&cache, &filters, None).unwrap_err();
+    let error = provision_local_cert(&cache, &filters).unwrap_err();
 
     // Requirement: a SAN that is not IA5 fails leaf generation with this text.
     assert_eq!(
@@ -302,7 +305,7 @@ fn test_unreadable_ca_is_not_replaced() {
             || ["ca.crt", "ca.key"].map(|file| std::fs::read(temp_dir.path().join(file)).unwrap());
         let before = read_files();
 
-        let error = provision_local_cert(&cache, &localhost_filters(), None).unwrap_err();
+        let error = provision_local_cert(&cache, &localhost_filters()).unwrap_err();
 
         assert!(error.to_string().contains(name), "{error}");
         assert_eq!(read_files(), before);
@@ -336,8 +339,8 @@ fn test_mismatched_leaf_pair_is_replaced() {
     let other_dir = tempdir().unwrap();
     let other_cache = LocalTlsCache::new(other_dir.path().to_path_buf());
     let filters = localhost_filters();
-    provision_local_cert(&cache, &filters, None).unwrap();
-    provision_local_cert(&other_cache, &filters, None).unwrap();
+    provision_local_cert(&cache, &filters).unwrap();
+    provision_local_cert(&other_cache, &filters).unwrap();
     let san_hash = compute_san_hash(&normalize_san_set(&filters));
     let key_name = format!("{san_hash}.key");
     std::fs::copy(
@@ -346,7 +349,7 @@ fn test_mismatched_leaf_pair_is_replaced() {
     )
     .unwrap();
 
-    let certified_key = provision_local_cert(&cache, &filters, None).unwrap();
+    let certified_key = provision_local_cert(&cache, &filters).unwrap();
 
     assert!(certified_key.keys_match().is_ok());
 }

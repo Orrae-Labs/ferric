@@ -3,8 +3,6 @@ use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ferric_observability::CompositeEventSink;
-use ferric_tls::observability;
 use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, IsCa, KeyIdMethod, SanType};
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::pem::PemObject;
@@ -56,30 +54,6 @@ pub fn is_outside_renewal_window(
     Ok(false)
 }
 
-fn emit_cert_metric(
-    event_sink: Option<&Arc<CompositeEventSink>>,
-    host: &str,
-    certified_key: &CertifiedKey,
-) {
-    if let (Some(sink), Some(leaf)) = (event_sink, certified_key.cert.first()) {
-        observability::emit_certificate_not_after(
-            sink,
-            observability::CertificateProvider::Local,
-            host,
-            leaf,
-        );
-    }
-}
-
-/// The host name or IP address of a host block, for logs and metrics.
-pub(crate) fn host_name(filters: &ServerConfigurationHostFilters) -> String {
-    filters
-        .host
-        .clone()
-        .or_else(|| filters.ip.map(|i| i.to_canonical().to_string()))
-        .unwrap_or_default()
-}
-
 /// Returns the cached leaf certificate for the host filters, or issues a new
 /// one from the local CA (created on first use).
 ///
@@ -89,10 +63,7 @@ pub(crate) fn host_name(filters: &ServerConfigurationHostFilters) -> String {
 pub fn provision_local_cert(
     cache: &LocalTlsCache,
     filters: &ServerConfigurationHostFilters,
-    event_sink: Option<&Arc<CompositeEventSink>>,
 ) -> Result<Arc<CertifiedKey>, ProvisionError> {
-    let host = host_name(filters);
-
     let san_set = normalize_san_set(filters);
     let san_hash = compute_san_hash(&san_set);
 
@@ -105,7 +76,6 @@ pub fn provision_local_cert(
             is_ml_dsa_leaf(c) && is_outside_renewal_window(c, chrono::Utc::now()).unwrap_or(false)
         })
     {
-        emit_cert_metric(event_sink, &host, &certified_key);
         return Ok(Arc::new(certified_key));
     }
 
@@ -116,10 +86,8 @@ pub fn provision_local_cert(
         cache.ca_path().display()
     );
 
-    generate_leaf_cert(
-        cache, &ca_params, ca_key, san_set, &san_hash, event_sink, &host,
-    )
-    .map_err(ProvisionError::LeafGeneration)
+    generate_leaf_cert(cache, &ca_params, ca_key, san_set, &san_hash)
+        .map_err(ProvisionError::LeafGeneration)
 }
 
 fn generate_leaf_cert(
@@ -128,8 +96,6 @@ fn generate_leaf_cert(
     ca_key: MlDsaSigningKey,
     san_set: BTreeSet<String>,
     san_hash: &str,
-    event_sink: Option<&Arc<CompositeEventSink>>,
-    host: &str,
 ) -> Result<Arc<CertifiedKey>, LeafGenerationError> {
     let mut leaf_cert_params = CertificateParams::default();
     leaf_cert_params.not_before = OffsetDateTime::now_utc().saturating_sub(Duration::days(1));
@@ -173,7 +139,6 @@ fn generate_leaf_cert(
 
     let certified_key =
         parse_certified_key(&cert_pem, &key_pem).map_err(LeafGenerationError::CertifiedKey)?;
-    emit_cert_metric(event_sink, host, &certified_key);
     Ok(Arc::new(certified_key))
 }
 

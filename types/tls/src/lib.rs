@@ -78,6 +78,17 @@ pub struct TlsContext {
     pub registry: Arc<ferric_core::registry::Registry>,
 }
 
+/// The host name or IP address of a host block, for logs and metrics. `*` is the
+/// block for all hosts.
+#[must_use]
+pub fn host_name(filters: &ServerConfigurationHostFilters) -> String {
+    filters
+        .host
+        .clone()
+        .or_else(|| filters.ip.map(|ip| ip.to_canonical().to_string()))
+        .unwrap_or_else(|| "*".to_string())
+}
+
 /// Resolves TLS configuration for incoming connections.
 ///
 /// Implement this trait to provide per-host or per-connection TLS
@@ -229,5 +240,24 @@ impl std::os::windows::io::AsRawSocket for TlsInnerSocket {
         match self {
             Self::Tcp(s) => s.as_raw_socket(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a host block without a name is `*` in logs and metrics.
+    #[test]
+    fn a_block_for_all_hosts_has_a_name() {
+        let name = |ip: Option<&str>, host: Option<&str>| {
+            host_name(&ServerConfigurationHostFilters {
+                ip: ip.map(|ip| ip.parse().unwrap()),
+                host: host.map(ToString::to_string),
+            })
+        };
+        assert_eq!(name(None, None), "*");
+        assert_eq!(name(Some("::ffff:192.0.2.1"), None), "192.0.2.1");
+        assert_eq!(name(None, Some("example.com")), "example.com");
     }
 }

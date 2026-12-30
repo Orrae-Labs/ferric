@@ -201,6 +201,66 @@ pub fn emit_handshake_total(event_sink: &CompositeEventSink, host: &str, result:
     }));
 }
 
+/// The certificates that a provider mounted while a configuration loaded. Their
+/// expiry is reported when the modules start, as the event sinks of a new
+/// configuration exist only after its hosts are loaded.
+pub struct MountedCertificates {
+    provider: CertificateProvider,
+    /// The host and the leaf certificate.
+    leaves: parking_lot::Mutex<Vec<(String, CertificateDer<'static>)>>,
+}
+
+impl MountedCertificates {
+    #[must_use]
+    pub const fn new(provider: CertificateProvider) -> Self {
+        Self {
+            provider,
+            leaves: parking_lot::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Forgets the certificates of the previous configuration. For
+    /// [`ModuleLoader::prepare_configuration`](ferric_core::loader::ModuleLoader::prepare_configuration).
+    pub fn begin_load(&self) {
+        self.leaves.lock().clear();
+    }
+
+    pub fn add(&self, host: String, chain: &[CertificateDer<'static>]) {
+        if let Some(leaf) = chain.first() {
+            self.leaves.lock().push((host, leaf.clone()));
+        }
+    }
+}
+
+/// Reports the expiry of [`MountedCertificates`] when a configuration starts.
+pub struct ExpiryReport {
+    pub certificates: Arc<MountedCertificates>,
+    /// The sink of the configuration that starts.
+    pub event_sink: Arc<CompositeEventSink>,
+}
+
+impl ExpiryReport {
+    fn emit(&self) {
+        for (host, leaf) in &*self.certificates.leaves.lock() {
+            emit_certificate_not_after(&self.event_sink, self.certificates.provider, host, leaf);
+        }
+    }
+}
+
+impl ferric_core::Module for ExpiryReport {
+    fn name(&self) -> &'static str {
+        "tls-certificate-expiry"
+    }
+
+    fn start(
+        &self,
+        _runtime: &mut ferric_core::runtime::Runtime,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.emit();
+        Ok(())
+    }
+}
+
 /// Counts a TLS connection as active until the guard is dropped.
 pub fn hold_active_connection(event_sink: &CompositeEventSink, host: &str) -> LevelGuard {
     // Clients choose the names, so nothing stays of one that is not in use.
@@ -218,6 +278,50 @@ pub fn hold_active_connection(event_sink: &CompositeEventSink, host: &str) -> Le
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keeps the hosts of the expiry metrics.
+    #[derive(Default)]
+    struct ReportedHosts(parking_lot::Mutex<Vec<String>>);
+
+    impl ferric_observability::EventSink for ReportedHosts {
+        fn emit(&self, event: Event) {
+            if let Event::Metric(metric) = event
+                && metric.name == METRIC_NAME
+            {
+                for (name, value) in metric.attributes {
+                    if let ("ferric.host", MetricAttributeValue::String(host)) = (name, value) {
+                        self.0.lock().push(host);
+                    }
+                }
+            }
+        }
+    }
+
+    // Requirement: each configuration reports the expiry of its certificates to
+    // its own sinks, and not that of certificates it does not have.
+    #[test]
+    fn the_expiry_is_reported_for_each_configuration() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .unwrap();
+        let chain = [certificate.der().clone()];
+        let certificates = Arc::new(MountedCertificates::new(CertificateProvider::Manual));
+        for hosts in [vec!["a.example", "b.example"], vec!["b.example"]] {
+            certificates.begin_load();
+            for host in &hosts {
+                certificates.add((*host).to_string(), &chain);
+            }
+            certificates.add("no-certificate.example".to_string(), &[]);
+            let reported = Arc::new(ReportedHosts::default());
+            ExpiryReport {
+                certificates: certificates.clone(),
+                event_sink: Arc::new(CompositeEventSink::new(vec![reported.clone()])),
+            }
+            .emit();
+            assert_eq!(*reported.0.lock(), hosts);
+        }
+    }
 
     // Requirement: dashboards select on these attribute values.
     #[test]

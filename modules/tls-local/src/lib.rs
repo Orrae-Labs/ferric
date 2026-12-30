@@ -1,16 +1,17 @@
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use ferric_core::config_validator_scoped_key;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
 use ferric_core::registry::RegistryBuilder;
-use ferric_observability::{CompositeEventSink, build_composite_sink};
+use ferric_observability::build_composite_sink;
 use ferric_tls::builder::{SessionResumption, build_server_config_builder};
 use ferric_tls::config::TlsServerConfig;
-use ferric_tls::{TlsContext, TlsResolver};
+use ferric_tls::observability::{CertificateProvider, ExpiryReport, MountedCertificates};
+use ferric_tls::{TlsContext, TlsResolver, host_name};
 use rustls::ServerConfig;
 use rustls::server::ResolvesServerCert;
 use rustls::sign::CertifiedKey;
@@ -28,22 +29,7 @@ mod tests;
 mod validator;
 
 use crate::cache::LocalTlsCache;
-use crate::provision::{host_name, provision_local_cert};
-
-/// Global event sink for the `tls-local` module, populated from
-/// [`LocalTlsModuleLoader::register_modules`] and read by
-/// [`TlsLocalProvider::execute`].
-static EVENT_SINK: OnceLock<Arc<CompositeEventSink>> = OnceLock::new();
-
-/// Set the event sink for the `tls-local` module. Call during module
-/// initialization. Multiple calls are ignored; only the first one wins.
-pub fn set_event_sink(event_sink: Arc<CompositeEventSink>) {
-    let _first_sink_kept = EVENT_SINK.set(event_sink);
-}
-
-fn event_sink() -> Option<Arc<CompositeEventSink>> {
-    EVENT_SINK.get().cloned()
-}
+use crate::provision::provision_local_cert;
 
 #[derive(Debug)]
 struct LocalSingleCertResolver(Arc<CertifiedKey>);
@@ -67,12 +53,14 @@ impl TlsResolver for TlsLocalResolver {
 
 pub struct TlsLocalProvider {
     cache: Arc<LocalTlsCache>,
+    mounted: Arc<MountedCertificates>,
 }
 
 impl TlsLocalProvider {
     #[must_use]
-    pub fn new(cache_path: PathBuf) -> Self {
+    pub fn new(cache_path: PathBuf, mounted: Arc<MountedCertificates>) -> Self {
         Self {
+            mounted,
             cache: Arc::new(LocalTlsCache::new(cache_path)),
         }
     }
@@ -86,7 +74,9 @@ impl Provider<TlsContext> for TlsLocalProvider {
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
         let tls_config = TlsServerConfig::from_config(&ctx.config)?;
 
-        let certified_key = provision_local_cert(&self.cache, &ctx.domain, event_sink().as_ref())?;
+        let certified_key = provision_local_cert(&self.cache, &ctx.domain)?;
+        let host = host_name(&ctx.domain);
+        self.mounted.add(host.clone(), &certified_key.cert);
 
         let config_builder =
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
@@ -113,11 +103,7 @@ impl Provider<TlsContext> for TlsLocalProvider {
             config_with_tickets.cert_resolver =
                 Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, ocsp_handle));
         }
-        ferric_ocsp::on_certificate_installed(
-            ocsp_handle.as_ref(),
-            &host_name(&ctx.domain),
-            &certified_key.cert,
-        );
+        ferric_ocsp::on_certificate_installed(ocsp_handle.as_ref(), &host, &certified_key.cert);
 
         ctx.resolver = Some(Arc::new(TlsLocalResolver {
             config: Arc::new(config_with_tickets),
@@ -127,7 +113,17 @@ impl Provider<TlsContext> for TlsLocalProvider {
     }
 }
 
-pub struct LocalTlsModuleLoader;
+pub struct LocalTlsModuleLoader {
+    mounted: Arc<MountedCertificates>,
+}
+
+impl Default for LocalTlsModuleLoader {
+    fn default() -> Self {
+        Self {
+            mounted: Arc::new(MountedCertificates::new(CertificateProvider::Local)),
+        }
+    }
+}
 
 impl ModuleLoader for LocalTlsModuleLoader {
     fn register_providers(&mut self, mut registry: RegistryBuilder) -> RegistryBuilder {
@@ -146,8 +142,9 @@ impl ModuleLoader for LocalTlsModuleLoader {
             })
             .unwrap_or_else(|| PathBuf::from(".ferric-local-tls"));
 
+        let mounted = self.mounted.clone();
         registry = registry.with_provider::<TlsContext, _>(move || {
-            Arc::new(TlsLocalProvider::new(cache_path.clone()))
+            Arc::new(TlsLocalProvider::new(cache_path.clone(), mounted.clone()))
         });
         registry
     }
@@ -165,14 +162,24 @@ impl ModuleLoader for LocalTlsModuleLoader {
         );
     }
 
+    fn prepare_configuration(
+        &mut self,
+        _config: &ferric_core::config::ServerConfiguration,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.mounted.begin_load();
+        Ok(())
+    }
+
     fn register_modules(
         &mut self,
         registry: Arc<ferric_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
         config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let event_sink = build_composite_sink(&registry, &config.global_config, None);
-        set_event_sink(event_sink);
+        modules.push(Arc::new(ExpiryReport {
+            certificates: self.mounted.clone(),
+            event_sink: build_composite_sink(&registry, &config.global_config, None),
+        }));
         Ok(())
     }
 }

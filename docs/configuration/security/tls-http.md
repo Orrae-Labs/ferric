@@ -205,7 +205,7 @@ In OTLP log records, the `summary` field becomes the log body. The `attributes` 
 | `ferric.tls.certificate_not_after`             | Gauge     | `ferric.host`, `ferric.tls.provider` (`http`), `crypto.certificate.serial_number` | Certificate `notAfter` as Unix epoch seconds    |
 | `ferric.tls_http.next_refresh_seconds`         | Gauge     | None                                                                              | Seconds until next certificate refresh          |
 
-All TLS providers share the certificate expiration gauge (manual, ACME, HTTP, and local). Ferric emits the gauge each time it mounts a certificate into the in-memory context.
+All TLS providers share the certificate expiration gauge (manual, ACME, HTTP, and local). Ferric emits the gauge when it starts to use a certificate, and again for the certificates that are still in use after a reload.
 
 ## See also
 

@@ -4,7 +4,6 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-use ferric_core::config::ServerConfigurationHostFilters;
 use ferric_core::config_validator_scoped_key;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
@@ -36,6 +35,8 @@ struct TlsHttpState {
     polled_rx: async_channel::Receiver<(PolledHost, Arc<CancellationToken>)>,
     /// On-demand hosts of the configurations in use, and of the one being loaded.
     on_demand_hosts: parking_lot::Mutex<Vec<Weak<OnDemandHost>>>,
+    /// The ones of the configuration that was loaded last.
+    loaded_hosts: parking_lot::Mutex<Vec<Weak<OnDemandHost>>>,
     on_demand_tx: async_channel::Sender<OnDemandRequest>,
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
     event_sink: EventSinkLock,
@@ -51,6 +52,7 @@ impl TlsHttpState {
             polled_tx,
             polled_rx,
             on_demand_hosts: parking_lot::Mutex::new(Vec::new()),
+            loaded_hosts: parking_lot::Mutex::new(Vec::new()),
             on_demand_tx,
             on_demand_rx,
             event_sink: Arc::new(parking_lot::RwLock::new(Arc::new(CompositeEventSink::new(
@@ -81,6 +83,14 @@ impl TlsHttpState {
         hosts.push(Arc::downgrade(&host));
         drop(hosts);
         Ok(host)
+    }
+
+    /// Reports the expiry of the certificates that on-demand hosts of the loaded
+    /// configuration have.
+    fn report_kept_certificates(&self, event_sink: &Arc<CompositeEventSink>) {
+        for host in self.loaded_hosts.lock().iter().filter_map(Weak::upgrade) {
+            host.report_expiry(event_sink);
+        }
     }
 }
 
@@ -174,6 +184,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     port: ctx.port,
                     is_ocsp_enabled: tls_config.ocsp.enabled,
                 })?;
+                self.state.loaded_hosts.lock().push(Arc::downgrade(&host));
                 let resolver = crate::fetch::OnDemandCertResolver::new(
                     host.clone(),
                     self.state.on_demand_tx.clone(),
@@ -196,7 +207,7 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     endpoint: http_config.endpoint,
                     certified_key: Arc::default(),
                     error_message: Arc::default(),
-                    host: host_name(&ctx.domain),
+                    host: ferric_tls::host_name(&ctx.domain),
                     ocsp_handle: ocsp_handle.clone(),
                 };
                 let resolver = crate::fetch::PolledCertResolver::new(polled.certified_key.clone());
@@ -219,16 +230,6 @@ impl Provider<TlsContext> for TlsHttpProvider {
 
         Ok(())
     }
-}
-
-/// The host name or IP address of a host block, for logs and metrics. `*` is the
-/// block for all hosts.
-fn host_name(filters: &ServerConfigurationHostFilters) -> String {
-    filters
-        .host
-        .clone()
-        .or_else(|| filters.ip.map(|ip| ip.to_canonical().to_string()))
-        .unwrap_or_else(|| "*".to_string())
 }
 
 /// Polls each host until its configuration is replaced.
@@ -258,6 +259,8 @@ impl ferric_core::Module for TlsHttpModule {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let state = &self.state;
         *state.event_sink.write() = self.event_sink.clone();
+        // The new sinks do not know the certificates that a host kept.
+        state.report_kept_certificates(&self.event_sink);
         // The tasks serve every configuration, because each message has the
         // settings that it is for.
         if !state.is_started.swap(true, Ordering::Relaxed) {
@@ -298,6 +301,14 @@ impl ModuleLoader for TlsHttpModuleLoader {
                 state: state.clone(),
             })
         })
+    }
+
+    fn prepare_configuration(
+        &mut self,
+        _config: &ferric_core::config::ServerConfiguration,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.state.loaded_hosts.lock().clear();
+        Ok(())
     }
 
     fn register_modules(

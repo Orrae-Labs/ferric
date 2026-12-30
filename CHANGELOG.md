@@ -964,6 +964,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`provider http` refuses unusable responses**: Ferric replaced a working certificate with a response that had no certificate, or a private key for another certificate. It now keeps the old one and logs a warning. A response can have up to 1 MiB.
 - **No failed handshakes while `provider http` stores a certificate**: hostnames with a certificate could get none while Ferric stored that of another hostname.
 - **`provider http` with `no_verification` connects to endpoints with an ML-DSA certificate**, such as those of the `local` provider.
+- **The expiry metric covers every certificate**: `ferric.tls.certificate_not_after` was missing for certificates of the `manual` and `local` providers after a start, and went to the observability providers of the old configuration after a reload. On-demand certificates of `provider http` that stayed in use were missing after a reload too.
+- **Clear errors for manual certificates**: a missing `key` was reported as a missing `cert`, a certificate file without a certificate as a key mismatch, and a file that cannot be read without its name.
 
 #### Admin API and Prometheus endpoint
 

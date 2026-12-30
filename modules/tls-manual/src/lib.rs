@@ -1,32 +1,20 @@
 #![forbid(unsafe_code)]
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use ferric_core::config::validator::{ConfigurationValidationError, ConfigurationValidator};
 use ferric_core::config_validator_scoped_key;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
-use ferric_observability::{CompositeEventSink, build_composite_sink};
+use ferric_observability::build_composite_sink;
 use ferric_tls::builder::{SessionResumption, build_server_config_builder};
 use ferric_tls::config::TlsServerConfig;
-use ferric_tls::{TlsContext, TlsResolver, observability, validate_tls_common};
+use ferric_tls::observability::{CertificateProvider, ExpiryReport, MountedCertificates};
+use ferric_tls::{TlsContext, TlsResolver, host_name, validate_tls_common};
 use rustls::ServerConfig;
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-
-/// Global event sink for the `tls-manual` module, populated from
-/// [`TlsManualModuleLoader::register_modules`] and read by
-/// [`TlsManualProvider::execute`].
-static EVENT_SINK: OnceLock<Arc<CompositeEventSink>> = OnceLock::new();
-
-fn resolve_host(ctx: &TlsContext) -> String {
-    ctx.domain
-        .host
-        .clone()
-        .or_else(|| ctx.domain.ip.map(|i| i.to_canonical().to_string()))
-        .unwrap_or_default()
-}
 
 pub struct TlsManualResolver {
     config: Arc<ServerConfig>,
@@ -40,7 +28,9 @@ impl TlsResolver for TlsManualResolver {
     }
 }
 
-pub struct TlsManualProvider;
+pub struct TlsManualProvider {
+    mounted: Arc<MountedCertificates>,
+}
 
 impl Provider<TlsContext> for TlsManualProvider {
     fn name(&self) -> &'static str {
@@ -55,33 +45,21 @@ impl Provider<TlsContext> for TlsManualProvider {
 
         let resumption = SessionResumption::from_config(&ctx.config, &ctx.registry)?;
 
-        let certs = load_certs(&tls_config.cert_path.ok_or_else(|| {
+        let host = host_name(&ctx.domain);
+        let cert_path = required(tls_config.cert_path, "cert")?;
+        let certs = load_certs(&cert_path).map_err(|error| {
             std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "'cert' TLS parameter missing or invalid".to_string(),
+                error.kind(),
+                format!("Error while loading TLS certificate \"{cert_path}\": {error}"),
             )
-        })?)
-        .map_err(|e| std::io::Error::other(format!("Error while loading TLS certificate: {e}")))?;
-
-        let private_key = load_private_key(&tls_config.key_path.ok_or_else(|| {
+        })?;
+        let key_path = required(tls_config.key_path, "key")?;
+        let private_key = load_private_key(&key_path).map_err(|error| {
             std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "'cert' TLS parameter missing or invalid".to_string(),
+                error.kind(),
+                format!("Error while loading TLS private key \"{key_path}\": {error}"),
             )
-        })?)
-        .map_err(|e| std::io::Error::other(format!("Error while loading TLS private key: {e}")))?;
-
-        // Emit the unified `ferric.tls.certificate_not_after` gauge for the
-        // leaf certificate that is about to be mounted into the in-memory
-        // rustls context.
-        if let (Some(sink), Some(leaf)) = (EVENT_SINK.get(), certs.first()) {
-            observability::emit_certificate_not_after(
-                sink,
-                observability::CertificateProvider::Manual,
-                &resolve_host(ctx),
-                leaf,
-            );
-        }
+        })?;
 
         let certified_key = CertifiedKey::new(
             certs,
@@ -90,15 +68,12 @@ impl Provider<TlsContext> for TlsManualProvider {
                 .key_provider
                 .load_private_key(private_key)?,
         );
-        if certified_key.keys_match().is_err() {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "Certificate and private key do not match for \"{}\" host",
-                    resolve_host(ctx)
-                ),
-            ))?;
-        }
+        certified_key.keys_match().map_err(|error| {
+            invalid_input(format!(
+                "Cannot use the certificate and the private key of \"{host}\" together: {error}"
+            ))
+        })?;
+        self.mounted.add(host.clone(), &certified_key.cert);
 
         let resolver: Arc<SingleCertAndKey> = Arc::new(certified_key.clone().into());
         let mut config_with_tickets = config_builder.with_cert_resolver(resolver);
@@ -119,26 +94,8 @@ impl Provider<TlsContext> for TlsManualProvider {
             let inner_resolver = config_with_tickets.cert_resolver.clone();
             config_with_tickets.cert_resolver =
                 Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, ocsp_handle));
-
-            if let Some(leaf) = certified_key.cert.first() {
-                // The same leaf is being mounted into the OCSP service; emit
-                // the unified cert expiration gauge a second time so
-                // observers can see that preload as a distinct mount.
-                if let Some(sink) = EVENT_SINK.get() {
-                    observability::emit_certificate_not_after(
-                        sink,
-                        observability::CertificateProvider::Manual,
-                        &resolve_host(ctx),
-                        leaf,
-                    );
-                }
-            }
         }
-        ferric_ocsp::on_certificate_installed(
-            ocsp_handle.as_ref(),
-            &resolve_host(ctx),
-            &certified_key.cert,
-        );
+        ferric_ocsp::on_certificate_installed(ocsp_handle.as_ref(), &host, &certified_key.cert);
 
         let config = Arc::new(config_with_tickets);
 
@@ -148,14 +105,26 @@ impl Provider<TlsContext> for TlsManualProvider {
     }
 }
 
-/// Loads a public certificate from file
+fn required(path: Option<String>, parameter: &str) -> std::io::Result<String> {
+    path.ok_or_else(|| invalid_input(format!("'{parameter}' TLS parameter missing or invalid")))
+}
+
+fn invalid_input(message: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, message)
+}
+
+/// Loads a certificate chain from file
 ///
 /// # Errors
 ///
-/// Returns an error when the file cannot be read or holds invalid PEM.
+/// Returns an error when the file cannot be read, holds invalid PEM, or has no
+/// certificate.
 pub fn load_certs(filename: &str) -> std::io::Result<Vec<CertificateDer<'static>>> {
     let mut certfile = std::fs::File::open(filename)?;
     match CertificateDer::pem_reader_iter(&mut certfile).collect::<Result<Vec<_>, _>>() {
+        Ok(certs) if certs.is_empty() => Err(invalid_input(
+            "the file has no PEM-encoded certificate".to_string(),
+        )),
         Ok(certs) => Ok(certs),
         Err(rustls_pki_types::pem::Error::Io(err)) => Err(err),
         Err(err) => Err(std::io::Error::other(err)),
@@ -190,15 +159,29 @@ impl ConfigurationValidator for TlsManualConfigurationValidator {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct TlsManualModuleLoader;
+pub struct TlsManualModuleLoader {
+    mounted: Arc<MountedCertificates>,
+}
+
+impl Default for TlsManualModuleLoader {
+    fn default() -> Self {
+        Self {
+            mounted: Arc::new(MountedCertificates::new(CertificateProvider::Manual)),
+        }
+    }
+}
 
 impl ModuleLoader for TlsManualModuleLoader {
     fn register_providers(
         &mut self,
         registry: ferric_core::registry::RegistryBuilder,
     ) -> ferric_core::registry::RegistryBuilder {
-        registry.with_provider::<TlsContext, _>(|| Arc::new(TlsManualProvider))
+        let mounted = self.mounted.clone();
+        registry.with_provider::<TlsContext, _>(move || {
+            Arc::new(TlsManualProvider {
+                mounted: mounted.clone(),
+            })
+        })
     }
 
     fn register_scoped_configuration_validators(
@@ -214,15 +197,103 @@ impl ModuleLoader for TlsManualModuleLoader {
         );
     }
 
+    fn prepare_configuration(
+        &mut self,
+        _config: &ferric_core::config::ServerConfiguration,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.mounted.begin_load();
+        Ok(())
+    }
+
     fn register_modules(
         &mut self,
         registry: Arc<ferric_core::registry::Registry>,
-        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        modules: &mut Vec<Arc<dyn ferric_core::Module>>,
         config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let event_sink = build_composite_sink(&registry, &config.global_config, None);
-        // Only the first sink is kept; a later call changes nothing.
-        let _first_sink_kept = EVENT_SINK.set(event_sink);
+        modules.push(Arc::new(ExpiryReport {
+            certificates: self.mounted.clone(),
+            event_sink: build_composite_sink(&registry, &config.global_config, None),
+        }));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ferric_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+        ServerConfigurationHostFilters, ServerConfigurationValue,
+    };
+
+    use super::*;
+
+    fn load(directives: &[(&str, &std::path::Path)]) -> Result<(), String> {
+        let directives = directives.iter().map(|(name, path)| {
+            let path = path.to_str().unwrap().to_string();
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![ServerConfigurationValue::String(path, None)],
+                ..Default::default()
+            };
+            ((*name).to_string(), vec![entry])
+        });
+        let mut ctx = TlsContext {
+            config: ServerConfigurationBlock {
+                directives: Arc::new(directives.collect()),
+                ..Default::default()
+            },
+            alpn: None,
+            domain: ServerConfigurationHostFilters {
+                ip: None,
+                host: Some("example.com".to_string()),
+            },
+            port: 443,
+            resolver: None,
+            registry: ferric_core::registry::RegistryBuilder::new().build(),
+        };
+        let mounted = Arc::new(MountedCertificates::new(CertificateProvider::Manual));
+        TlsManualProvider { mounted }
+            .execute(&mut ctx)
+            .map_err(|error| error.to_string())
+    }
+
+    // Requirement: an error names the parameter or the file that is wrong.
+    #[test]
+    fn errors_name_what_is_wrong() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, content: String| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            path
+        };
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .unwrap();
+        let cert_path = write("cert.pem", certificate.pem());
+        let key_path = write("key.pem", key.serialize_pem());
+        let other_key = rcgen::KeyPair::generate().unwrap();
+        let other_key_path = write("other.pem", other_key.serialize_pem());
+
+        load(&[("cert", &cert_path), ("key", &key_path)]).unwrap();
+        for (directives, expected) in [
+            (vec![("key", &key_path)], "'cert' TLS parameter"),
+            (vec![("cert", &cert_path)], "'key' TLS parameter"),
+            (
+                vec![("cert", &key_path), ("key", &key_path)],
+                "no PEM-encoded certificate",
+            ),
+            (
+                vec![("cert", &cert_path), ("key", &other_key_path)],
+                "together",
+            ),
+        ] {
+            let directives: Vec<_> = directives
+                .into_iter()
+                .map(|(name, path)| (name, path.as_path()))
+                .collect();
+            let error = load(&directives).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
     }
 }

@@ -395,6 +395,13 @@ impl OnDemandHost {
         self.errors.write().remove(sni);
     }
 
+    /// Reports the expiry of the certificates that this host has.
+    pub(crate) fn report_expiry(&self, event_sink: &Arc<CompositeEventSink>) {
+        for (sni, certified_key) in &*self.certificates.read() {
+            report_expiry(event_sink, sni, certified_key);
+        }
+    }
+
     /// Requests the certificate of `sni`, with the hostname in the query.
     async fn fetch(
         &self,
@@ -569,15 +576,7 @@ async fn handle_on_demand_request(
         }
     };
 
-    if let Some(first_cert) = certified_key.cert.first() {
-        observability::emit_certificate_not_after(
-            event_sink,
-            observability::CertificateProvider::Http,
-            sni_hostname,
-            first_cert,
-        );
-    }
-
+    report_expiry(event_sink, sni_hostname, &certified_key);
     host.install(sni_hostname, certified_key);
 
     emit_log(
@@ -688,8 +687,7 @@ async fn refresh_on_demand_cert_loop(
     }
 }
 
-/// Logs and counts a certificate that replaced the one of `host`.
-fn report_refresh(event_sink: &Arc<CompositeEventSink>, host: &str, certified_key: &CertifiedKey) {
+fn report_expiry(event_sink: &Arc<CompositeEventSink>, host: &str, certified_key: &CertifiedKey) {
     if let Some(leaf) = certified_key.cert.first() {
         observability::emit_certificate_not_after(
             event_sink,
@@ -698,6 +696,11 @@ fn report_refresh(event_sink: &Arc<CompositeEventSink>, host: &str, certified_ke
             leaf,
         );
     }
+}
+
+/// Logs and counts a certificate that replaced the one of `host`.
+fn report_refresh(event_sink: &Arc<CompositeEventSink>, host: &str, certified_key: &CertifiedKey) {
+    report_expiry(event_sink, host, certified_key);
     emit_log(
         event_sink,
         LogLevel::Info,
