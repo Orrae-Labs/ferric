@@ -11,12 +11,22 @@ use ferric_core::validate_directive;
 
 use crate::brute_force::BruteForceLimits;
 use crate::config::turns_login_off;
+use crate::password_hash::PasswordHash;
 
 /// Recognized directives inside a `basic_auth { ... }` block.
 const BASICAUTH_DIRECTIVES: &[&str] = &["realm", "users", "brute_force_protection"];
 
 /// Recognized directives inside a `brute_force_protection { ... }` block.
 const BRUTE_FORCE_DIRECTIVES: &[&str] = &["max_attempts", "lockout_duration", "window"];
+
+#[cfg(not(feature = "fips"))]
+const SUPPORTED_HASHES: &str = "Supported formats: Argon2 ($argon2id$, $argon2i$, $argon2d$), \
+    PBKDF2 ($pbkdf2$, $pbkdf2-sha256$, $pbkdf2-sha384$, $pbkdf2-sha512$), \
+    bcrypt ($2a$, $2b$, $2x$, $2y$), or scrypt ($scrypt$). \
+    Plaintext passwords are not allowed for security reasons.";
+#[cfg(feature = "fips")]
+const SUPPORTED_HASHES: &str = "Supported formats: PBKDF2 ($pbkdf2-sha256$, $pbkdf2-sha384$, \
+    $pbkdf2-sha512$). Plaintext passwords are not allowed for security reasons.";
 
 #[derive(Default)]
 #[expect(
@@ -102,7 +112,7 @@ impl BasicAuthValidator {
         if let Some(entries) = block.directives.get("realm") {
             used_subdirectives.insert("realm".to_string());
             for entry in entries {
-                Self::validate_single_string_entry(entry, "realm")?;
+                Self::validate_realm(entry)?;
             }
         }
 
@@ -166,72 +176,23 @@ impl BasicAuthValidator {
 
         for (username, entries) in block.directives.iter() {
             for entry in entries {
-                Self::validate_single_string_entry(entry, &format!("user '{username}'"))?;
-
-                if let Some(value) = entry.args.first()
-                    && let Some(hash_str) = value.as_str()
-                {
-                    Self::validate_password_hash(hash_str, username)?;
-                    if !hash_str.starts_with("$argon2id$") {
-                        ctx.add_best_practice_violation(
-                                format!(
-                                    "Password hash for user '{username}' does not use Argon2id; prefer Argon2id for new Basic Auth credentials"
-                                ),
-                                entry_span(entry),
-                            );
-                    }
+                let hash = Self::single_string(entry, &format!("user '{username}'"))?;
+                hash.parse::<PasswordHash>().map_err(|error| {
+                    ConfigurationValidationError::from(format!(
+                        "Invalid `basic_auth` - the password hash of user '{username}' cannot be \
+                         used: {error}. {SUPPORTED_HASHES}"
+                    ))
+                    .with_span(entry_span(entry))
+                })?;
+                if !hash.starts_with("$argon2id$") {
+                    ctx.add_best_practice_violation(
+                        format!(
+                            "Password hash for user '{username}' does not use Argon2id; prefer Argon2id for new Basic Auth credentials"
+                        ),
+                        entry_span(entry),
+                    );
                 }
             }
-        }
-
-        Ok(())
-    }
-
-    fn validate_password_hash(
-        hash: &str,
-        username: &str,
-    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-        // FIXME: this checks only the prefix, and `validate_users_block` skips
-        // interpolated values, so a truncated hash or a plaintext value from the
-        // environment passes validation and then fails at every login. Parse into
-        // a typed hash that `password_hash::verify_password` also takes.
-        #[cfg(not(feature = "fips"))]
-        let is_valid = hash.starts_with("$argon2id$")
-            || hash.starts_with("$argon2i$")
-            || hash.starts_with("$argon2d$")
-            || hash.starts_with("$pbkdf2$")
-            || hash.starts_with("$pbkdf2-sha256$")
-            || hash.starts_with("$pbkdf2-sha384$")
-            || hash.starts_with("$pbkdf2-sha512$")
-            || hash.starts_with("$scrypt$")
-            || hash.starts_with("$2a$")
-            || hash.starts_with("$2b$")
-            || hash.starts_with("$2x$")
-            || hash.starts_with("$2y$");
-        // STUB: Intentional FIPS stub allowlist. Only FIPS-compliant PBKDF2 variants
-        // are accepted under `fips`; the full allowlist is the `#[cfg(not(feature = "fips"))]`
-        // variant above.
-        #[cfg(feature = "fips")]
-        let is_valid = hash.starts_with("$pbkdf2-sha256$")
-            || hash.starts_with("$pbkdf2-sha384$")
-            || hash.starts_with("$pbkdf2-sha512$");
-
-        if !is_valid {
-            #[cfg(not(feature = "fips"))]
-            return Err(ConfigurationValidationError::from(format!(
-                "Invalid `basic_auth` — password for user '{username}' must be a hashed value. \
-                 Supported formats: Argon2 ($argon2id$, $argon2i$, $argon2d$), \
-                 PBKDF2 ($pbkdf2$, $pbkdf2-sha256$, $pbkdf2-sha384$, $pbkdf2-sha512$), \
-                 bcrypt ($2a$, $2b$, $2x$, $2y$), \
-                 or scrypt ($scrypt$). \
-                 Plaintext passwords are not allowed for security reasons."
-            )));
-            #[cfg(feature = "fips")]
-            return Err(ConfigurationValidationError::from(format!(
-                "Invalid `basic_auth` — password for user '{username}' must be a hashed value. \
-                 Supported formats: PBKDF2 ($pbkdf2-sha256$, $pbkdf2-sha384$, $pbkdf2-sha512$). \
-                 Plaintext passwords are not allowed for security reasons."
-            )));
         }
 
         Ok(())
@@ -283,34 +244,56 @@ impl BasicAuthValidator {
         Ok(())
     }
 
-    fn validate_single_string_entry(
-        entry: &ServerConfigurationDirectiveEntry,
+    /// The only argument of `entry`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for no argument and for several.
+    fn single_argument<'entry>(
+        entry: &'entry ServerConfigurationDirectiveEntry,
         name: &str,
-    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-        let value = entry.args.first().ok_or_else(|| {
-            ConfigurationValidationError::from(format!(
-                "Invalid `basic_auth` — {name} must have a value"
-            ))
-            .with_span(entry_span(entry))
-        })?;
-
-        let Some(resolved) = value.as_string_with_interpolations(&HashMap::new()) else {
+    ) -> Result<&'entry ServerConfigurationValue, ConfigurationValidationError> {
+        let [value] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
-                "Invalid `basic_auth` — {name} must be a string value"
+                "Invalid `basic_auth` - {name} needs exactly one value"
             ))
             .with_span(entry_span(entry)));
         };
+        Ok(value)
+    }
 
+    /// The only argument of `entry`, a string. Environment variables are resolved. Variables of
+    /// a request stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for another number or type of arguments.
+    fn single_string(
+        entry: &ServerConfigurationDirectiveEntry,
+        name: &str,
+    ) -> Result<String, ConfigurationValidationError> {
+        Self::single_argument(entry, name)?
+            .as_string_with_interpolations(&HashMap::new())
+            .ok_or_else(|| {
+                ConfigurationValidationError::from(format!(
+                    "Invalid `basic_auth` — {name} must be a string value"
+                ))
+                .with_span(entry_span(entry))
+            })
+    }
+
+    fn validate_realm(
+        entry: &ServerConfigurationDirectiveEntry,
+    ) -> Result<(), ConfigurationValidationError> {
         // The value is embedded in a `WWW-Authenticate` or `Proxy-Authenticate`
         // challenge, so it must be usable as a header value.
-        if !is_valid_header_value(&resolved) {
-            return Err(ConfigurationValidationError::from(format!(
-                "Invalid `basic_auth` — {name} is not a valid authentication challenge header \
-                 value; it must not contain control bytes or line breaks"
-            ))
+        if !is_valid_header_value(&Self::single_string(entry, "realm")?) {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `basic_auth` — realm is not a valid authentication challenge header \
+                 value; it must not contain control bytes or line breaks",
+            )
             .with_span(entry_span(entry)));
         }
-
         Ok(())
     }
 
@@ -318,12 +301,7 @@ impl BasicAuthValidator {
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-        let value = entry.args.first().ok_or_else(|| {
-            ConfigurationValidationError::from(format!(
-                "Invalid `basic_auth` — {name} must have a value"
-            ))
-            .with_span(entry_span(entry))
-        })?;
+        let value = Self::single_argument(entry, name)?;
 
         let number = value.as_number().ok_or_else(|| {
             ConfigurationValidationError::from(format!(
@@ -346,12 +324,7 @@ impl BasicAuthValidator {
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-        let value = entry.args.first().ok_or_else(|| {
-            ConfigurationValidationError::from(format!(
-                "Invalid `basic_auth` — {name} must have a value"
-            ))
-            .with_span(entry_span(entry))
-        })?;
+        let value = Self::single_argument(entry, name)?;
 
         // A float was never accepted here.
         let duration = match value {
@@ -466,6 +439,58 @@ mod tests {
         ] {
             let error = validate(value).unwrap_err();
             assert!(error.contains("`brute_force_protection`"), "{error}");
+        }
+    }
+
+    // Requirement: a password that fails at every login is an error at validation, also when it
+    // comes from the environment. The error does not tell the value.
+    #[test]
+    fn a_password_must_be_a_usable_hash() {
+        use ferric_core::config::ServerConfigurationInterpolatedStringPart as Part;
+
+        let string = |value: &str| ServerConfigurationValue::String(value.to_owned(), None);
+        let variable = |name: &str| {
+            ServerConfigurationValue::InterpolatedString(vec![Part::Variable(name.into())], None)
+        };
+        let validate = |args| {
+            let users = directive("users", vec![], Some(directive("alice", args, None)));
+            validate(&directive("basic_auth", vec![], Some(users)))
+        };
+        let valid = "$pbkdf2-sha256$600000$q/OlsSBToMqk35bOAlik5w$2hVHUFyEgG0urpqr2/JjQaMbLvlFUncpwoqRx0j1Kbk";
+        assert_eq!(validate(vec![string(valid)]), Ok(()));
+        for args in [
+            vec![string("$pbkdf2-sha256$600000$q/OlsSBToMqk35bOAlik5w")],
+            vec![string("secret")],
+            // Every test has it, and it is no hash.
+            vec![variable("env.CARGO_PKG_NAME")],
+            vec![variable("remote.ip")],
+            vec![string(valid), string("extra")],
+            vec![],
+        ] {
+            let error = validate(args).unwrap_err();
+            assert!(error.contains("alice"), "{error}");
+            assert!(!error.contains("secret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn settings_take_one_value() {
+        let number = || ServerConfigurationValue::Number(5, None);
+        for name in ["max_attempts", "lockout_duration", "window"] {
+            for (count, is_valid) in [(0, false), (1, true), (2, false)] {
+                let args = std::iter::repeat_with(number).take(count).collect();
+                let entry = ServerConfigurationDirectiveEntry {
+                    args,
+                    children: None,
+                    span: None,
+                };
+                let result = if name == "max_attempts" {
+                    BasicAuthValidator::validate_positive_number_entry(&entry, name)
+                } else {
+                    BasicAuthValidator::validate_duration_entry(&entry, name)
+                };
+                assert_eq!(result.is_ok(), is_valid, "{name} {count}");
+            }
         }
     }
 

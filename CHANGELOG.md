@@ -756,6 +756,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A lost password check is no longer a wrong password**: when the check itself failed, for example because its worker thread was gone, the user got a 401, and it counted for the lockout and for `brute_force_threshold`. Ferron now answers with a 500, logs an error, records the result `error` and counts nothing.
 - **`handle_error` does not count a login twice**: with a `handle_error` block for `401`, Ferron handles the request again and checked the password again, so one wrong password counted as two failed logins, and a client was locked out after half of `max_attempts`. It now counts once, also if the block has a `basic_auth` with another password, which Ferron still checks.
 - **A `realm` can contain quotes and backslashes**: with a realm such as `Bob "Admin" area`, the `WWW-Authenticate` header was malformed, and a browser could show the wrong name or no login prompt. Ferric now escapes these characters.
+- **A password hash that can never match is an error in the configuration**: Ferric only looked at the first characters, so a truncated hash, or a plain password from an environment variable, passed validation, and then every login failed. The same goes for scrypt hashes that need more than 32 MiB of memory.
+- **`realm` can have variables**: Ferric sent the default realm `Restricted Access` instead.
+- **Extra values are errors**: Ferric ignored everything after the first value of a user, `realm`, `max_attempts`, `lockout_duration` and `window`.
+- **Unreadable credentials count as `failure`**: an `Authorization` header with bytes outside of ASCII was logged as `skip`, which means that the client sent none.
 
 #### Observability
 

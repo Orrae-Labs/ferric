@@ -374,7 +374,7 @@ example.com {
     }
     basic_auth {
         users {
-            user "$argon2id$..."
+            user "$argon2id$v=19$m=19456,t=2,p=1$..."
         }
     }
 }

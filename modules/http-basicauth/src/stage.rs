@@ -390,7 +390,7 @@ impl Stage<HttpContext> for BasicAuthStage {
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
         // `config` borrows from this handle, so that `ctx` stays free to be changed.
         let configuration = ctx.configuration.clone();
-        let Some(config) = parse_basicauth_config(&configuration) else {
+        let Some(config) = parse_basicauth_config(&configuration, ctx) else {
             return Ok(StageOutcome::Continue);
         };
 
@@ -401,18 +401,22 @@ impl Stage<HttpContext> for BasicAuthStage {
 
         let credentials = ctx.req.as_ref().and_then(|request| {
             let header = credentials_header(ctx, request);
-            let value = request.headers().get(&header)?.to_str().ok()?;
+            let value = request.headers().get(&header)?;
             Some((header, value))
         });
 
         let Some((header, credentials)) = credentials else {
-            ctx.res = Some(Self::make_auth_challenge_response(ctx, config.realm));
+            ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
             record_auth_result(ctx, AuthResult::Skip);
             return Ok(StageOutcome::Stop);
         };
 
-        let Some((username, password)) = Self::parse_basic_auth_header(credentials) else {
-            ctx.res = Some(Self::make_auth_challenge_response(ctx, config.realm));
+        let credentials = credentials
+            .to_str()
+            .ok()
+            .and_then(Self::parse_basic_auth_header);
+        let Some((username, password)) = credentials else {
+            ctx.res = Some(Self::make_auth_challenge_response(ctx, &config.realm));
             record_auth_result(ctx, AuthResult::Failure);
             return Ok(StageOutcome::Stop);
         };
@@ -473,7 +477,7 @@ impl Stage<HttpContext> for BasicAuthStage {
                 } else {
                     Self::reject_unknown_user
                 };
-                reject(ctx, counting, ip, &username, config.realm);
+                reject(ctx, counting, ip, &username, &config.realm);
                 ctx.insert::<FailedLogin>(FailedLogin {
                     stored_hash,
                     counted_by: config.brute_force,
@@ -759,6 +763,36 @@ mod tests {
 
         assert_eq!(result, StageOutcome::Stop, "should stop pipeline");
         assert_auth_challenge(&ctx);
+    }
+
+    // Requirement: only a request without credentials counts as `skip`.
+    #[tokio::test]
+    async fn unreadable_credentials_are_a_failure() {
+        let results = |header: Option<&[u8]>| {
+            let config = make_basicauth_config(vec![("alice", FAKE_HASH)]);
+            let mut ctx = make_test_context_with_auth_header(None, Some(config));
+            if let (Some(header), Some(request)) = (header, &mut ctx.req) {
+                let value = HeaderValue::from_bytes(header).unwrap();
+                request
+                    .headers_mut()
+                    .insert(http::header::AUTHORIZATION, value);
+            }
+            async move {
+                BasicAuthStage::new(Arc::default())
+                    .run(&mut ctx)
+                    .await
+                    .unwrap();
+                assert_auth_challenge(&ctx);
+                let result = ctx.get_span_attributes().get("ferric.basicauth.result");
+                match result {
+                    Some(TraceAttributeValue::StaticStr(result)) => Some(*result),
+                    _ => None,
+                }
+            }
+        };
+        assert_eq!(results(None).await, Some("skip"));
+        assert_eq!(results(Some(b"Basic \xe9")).await, Some("failure"));
+        assert_eq!(results(Some(b"Bearer token")).await, Some("failure"));
     }
 
     // `ferric validate` rejects these; a request must not get through either.

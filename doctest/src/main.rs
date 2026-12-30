@@ -19,6 +19,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             let temp_file = tempfile::NamedTempFile::new()?;
+            // The examples leave the salt and the hash of a password out.
+            let block = block.replace(
+                "$...\"",
+                concat!("$", "MDEyMzQ1Njc4OWFiY2RlZg", "$MDEyMzQ1Njc4OWFiY2RlZg\""),
+            );
             std::fs::write(&temp_file, block)?;
 
             let output = std::process::Command::new(get_ferric_bin_path())

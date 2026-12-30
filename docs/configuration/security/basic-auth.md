@@ -110,7 +110,9 @@ Ferric supports these hash formats:
 
 - Use `ferric-passwd`, which ships with Ferric, to create password hashes. `ferric-passwd --stdin` reads one password per line and stops with an error at a line that is blank or not valid UTF-8.
 - Ferric embeds `realm` in the authentication challenge header, so it must not contain control bytes or line breaks. `ferric validate` reports an unusable value.
-- Configuration validation fails if any password value is not a recognized hash format.
+- `realm` can have variables. Ferric resolves them for each request.
+- Configuration validation fails if any password value is not a complete hash in one of these formats. This includes values from environment variables, which must be set when Ferric validates the configuration. Variables that only a request has don't work here.
+- Ferric also refuses hashes that need too many resources to check: Argon2 with more than 4 GiB of memory, 32768 iterations or 512 lanes, and scrypt with more than 32 MiB of memory (`ln=14,r=8,p=1` fits).
 - Base64 salt and hash fields accept padded and unpadded encodings.
 - PBKDF2 hashes accept a bare iteration count (`$pbkdf2-sha256$600000$...`) or the PHC parameter form (`$pbkdf2-sha256$i=600000,l=32$...`).
 

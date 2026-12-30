@@ -200,22 +200,11 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### FIXME left in code
 
-- `modules/http-basicauth/src/validator.rs:184`: A typed PasswordHash in the validator would reject configurations that are accepted at present (truncated hashes, interpolated plaintext values). FIXME left.
-- `modules/http-basicauth/src/config.rs:83`: The validator accepts an interpolated realm, but the parser reads it with as_str and falls back to the default realm. FIXME left.
 - `modules/http-canary/src/lib.rs:419`: Hash affinity requires the variable to be in ctx.variables, so built-in variables such as request.uri.query.<param> and request.cookie.<name>, which the docs tell users to use, always fall back to the client IP. Fixing it changes variant assignment. FIXME added.
 - `modules/http-canary/src/validator.rs:97`: The validator accepts an interpolated canary name, but the parser reads it with as_str, so the whole block is silently ignored. Rejecting or resolving it changes accepted config. FIXME added.
 - `modules/http-canary/src/validator.rs:279`: The validator accepts an interpolated affinity name, but the parser ignores it and falls back to ip affinity. Changes accepted config. FIXME added.
 - `modules/http-canary/src/lib.rs:173`: set_cookie is not registered in the directive registry, so `ferron directives` omits it. Adding it changes command output. FIXME added.
 - `docs/configuration/routing/canary.md`: The ttl row says to omit ttl to keep the browser-session default, but omitting it gives a persistent 7-day cookie, as the same page says elsewhere. Docs are outside this refactor unit; not changed.
-
-### ferron-http-basicauth
-
-- `modules/http-basicauth/src/stage.rs:237` (high confidence): For CONNECT the stage answers 407 with Proxy-Authenticate, but it only ever reads Authorization. A standard proxy client answers a 407 with Proxy-Authorization, which is ignored, so authentication gets 407 again (e.g. `curl -x http://user:pass@proxy https://...`). No other stage in the tree maps Proxy-Authorization to Authorization. Non-CONNECT forward-proxy requests also get 401 instead of 407.
-- `modules/http-basicauth/src/config.rs:75` (high confidence): The validator accepts an interpolated realm (validate_single_string_entry uses as_string_with_interpolations), but the runtime uses as_str(), which returns None for InterpolatedString. A realm such as "{{env.REALM}}" passes validation and is silently replaced by 'Restricted Access'.
-- `modules/http-basicauth/src/brute_force.rs:95` (high confidence): No success path calls clear(). It is only called when an expired lockout is found, so earlier typos still count against a user who has since authenticated successfully.
-- `modules/http-basicauth/src/validator.rs:267` (high confidence): Only args.first() is examined, so extra arguments are accepted and ignored (`alice "$argon2id$..." junk`). validate_positive_number_entry claims 'exactly one' the same way.
-- `modules/http-basicauth/src/stage.rs:120` (high confidence): The realm is placed in an RFC 7235 quoted-string without escaping. HeaderValue::from_str accepts `"` and `\`, so a realm containing a quote produces a malformed challenge that passes validation.
-- `modules/http-basicauth/src/stage.rs:238` (high confidence): An Authorization header with non-visible-ASCII bytes becomes None and is recorded as `skip` (no credentials sent), while other malformed credentials are recorded as `failure`.
 
 ### ferron-http-canary
 

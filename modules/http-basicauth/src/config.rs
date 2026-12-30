@@ -18,7 +18,7 @@ use crate::brute_force::BruteForceLimits;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct BasicAuthConfig<'a> {
-    pub realm: &'a str,
+    pub realm: String,
     /// Later blocks override a user of the same name.
     blocks: Vec<&'a ServerConfigurationBlock>,
     /// `None` if brute-force protection is disabled.
@@ -61,6 +61,8 @@ fn resolve_password_hash(
 ///
 /// `basic_auth false` turns off the blocks of the scopes outside its own.
 ///
+/// Resolves the variables in the realm with `vars`.
+///
 /// Returns `None` if no `basic_auth` block applies. Validation requires at
 /// least one user, and without any usable one every login fails, so a broken
 /// configuration never leaves the host open.
@@ -68,7 +70,10 @@ fn resolve_password_hash(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn parse_basicauth_config(config: &LayeredConfiguration) -> Option<BasicAuthConfig<'_>> {
+pub(crate) fn parse_basicauth_config<'config>(
+    config: &'config LayeredConfiguration,
+    vars: &impl Variables,
+) -> Option<BasicAuthConfig<'config>> {
     let entries = config.get_entries("basic_auth", false);
     let is_in_scope = |entry: &ServerConfigurationDirectiveEntry| {
         entries.iter().any(|&used| std::ptr::eq(used, entry))
@@ -100,13 +105,15 @@ pub(crate) fn parse_basicauth_config(config: &LayeredConfiguration) -> Option<Ba
         .filter_map(|entry| entry.children.as_ref())
         .collect();
 
-    // FIXME: the validator accepts an interpolated `realm`, but `as_str` skips it,
-    // so the default realm is sent instead.
     let realm = blocks
         .iter()
         .rev()
-        .find_map(|block| block.get_value("realm")?.as_str())
-        .unwrap_or(BasicAuthConfig::DEFAULT_REALM);
+        .find_map(|block| {
+            block
+                .get_value("realm")?
+                .as_string_with_interpolations(vars)
+        })
+        .unwrap_or_else(|| BasicAuthConfig::DEFAULT_REALM.to_owned());
     let brute_force = parse_brute_force_limits(&blocks);
 
     Some(BasicAuthConfig {
@@ -304,7 +311,7 @@ mod tests {
             ],
         ]);
         let vars = HashMap::new();
-        let config = parse_basicauth_config(&config).unwrap();
+        let config = parse_basicauth_config(&config, &HashMap::new()).unwrap();
 
         let hash = |username| config.password_hash(username, &vars);
         assert_eq!(hash("alice").as_deref(), Some("hash-a"));
@@ -323,7 +330,7 @@ mod tests {
             ])],
         ]);
         let vars = HashMap::new();
-        let config = parse_basicauth_config(&config).unwrap();
+        let config = parse_basicauth_config(&config, &HashMap::new()).unwrap();
 
         assert_eq!(
             config.password_hash("alice", &vars).as_deref(),
@@ -349,7 +356,7 @@ mod tests {
         config.mark_current_skip_noinherit();
         config.add_layer(Arc::clone(&inner.layers[0]));
         let vars = HashMap::new();
-        let config = parse_basicauth_config(&config).unwrap();
+        let config = parse_basicauth_config(&config, &HashMap::new()).unwrap();
 
         assert_eq!(config.realm, "Inner");
         let hash = |username| config.password_hash(username, &vars);
@@ -379,7 +386,7 @@ mod tests {
             config.mark_current_skip_noinherit();
             config.add_layer(Arc::new(block(inner)));
             let vars = HashMap::new();
-            parse_basicauth_config(&config).map(|config| {
+            parse_basicauth_config(&config, &HashMap::new()).map(|config| {
                 let mut names = vec!["alice", "bob"];
                 names.retain(|name| config.password_hash(name, &vars).is_some());
                 names
@@ -407,7 +414,7 @@ mod tests {
         );
         let config = layered(vec![vec![users(vec![("alice", entry(vec![hash], None))])]]);
         let vars = HashMap::from([("alice_hash".to_string(), "resolved".to_string())]);
-        let config = parse_basicauth_config(&config).unwrap();
+        let config = parse_basicauth_config(&config, &HashMap::new()).unwrap();
 
         assert_eq!(
             config.password_hash("alice", &vars).as_deref(),
@@ -420,22 +427,37 @@ mod tests {
         let alice = || users(vec![("alice", string("hash"))]);
 
         let config = layered(vec![vec![alice()]]);
-        let config = parse_basicauth_config(&config).unwrap();
+        let config = parse_basicauth_config(&config, &HashMap::new()).unwrap();
         assert_eq!(config.realm, "Restricted Access");
 
         let config = layered(vec![vec![alice(), ("realm", string("Staff"))]]);
-        let config = parse_basicauth_config(&config).unwrap();
+        let config = parse_basicauth_config(&config, &HashMap::new()).unwrap();
         assert_eq!(config.realm, "Staff");
+    }
+
+    #[test]
+    fn realm_variables_are_resolved() {
+        let realm = ServerConfigurationValue::InterpolatedString(
+            vec![
+                ServerConfigurationInterpolatedStringPart::String("Staff of ".to_string()),
+                ServerConfigurationInterpolatedStringPart::Variable("company".to_string()),
+            ],
+            None,
+        );
+        let config = layered(vec![vec![("realm", entry(vec![realm], None))]]);
+        let vars = HashMap::from([("company".to_string(), "Example".to_string())]);
+        let config = parse_basicauth_config(&config, &vars).unwrap();
+        assert_eq!(config.realm, "Staff of Example");
     }
 
     #[test]
     fn only_a_missing_directive_is_no_configuration() {
         let mut empty = LayeredConfiguration::new();
         empty.add_layer(Arc::new(ServerConfigurationBlock::default()));
-        assert!(parse_basicauth_config(&empty).is_none());
+        assert!(parse_basicauth_config(&empty, &HashMap::new()).is_none());
 
         let config = layered(vec![vec![("realm", string("Staff"))]]);
-        let config = parse_basicauth_config(&config).unwrap();
+        let config = parse_basicauth_config(&config, &HashMap::new()).unwrap();
         assert_eq!(config.password_hash("alice", &HashMap::new()), None);
     }
 }
