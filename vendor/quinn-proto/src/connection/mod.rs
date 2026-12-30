@@ -18,7 +18,7 @@ use crate::{
     Dir, Duration, EndpointConfig, Frame, Instant, MAX_CID_SIZE, MAX_STREAM_COUNT,
     MIN_INITIAL_SIZE, Side, StreamId, TIMER_GRANULARITY, TokenStore, Transmit, TransportError,
     TransportErrorCode, VarInt,
-    cast::{as_micros, to_u16},
+    cast::{as_micros, from_usize, to_u16},
     cid_generator::ConnectionIdGenerator,
     cid_queue::{CidQueue, InsertError},
     coding::BufMutExt,
@@ -32,8 +32,8 @@ use crate::{
     per::PerSpace,
     range_set::ArrayRangeSet,
     shared::{
-        ConnectionEvent, ConnectionEventInner, ConnectionId, DatagramConnectionEvent, EcnCodepoint,
-        EndpointEvent, EndpointEventInner, FourTuple,
+        Arrival, ConnectionEvent, ConnectionEventInner, ConnectionId, DatagramConnectionEvent,
+        EcnCodepoint, EndpointEvent, EndpointEventInner, FourTuple,
     },
     token::{ResetToken, Token, TokenPayload},
     transport_parameters::TransportParameters,
@@ -63,7 +63,7 @@ use packet_crypto::{PrevCrypto, ZeroRttCrypto};
 
 mod paths;
 pub use paths::RttEstimator;
-use paths::{PathData, PathResponses};
+use paths::{PathData, PathResponse, PathResponses};
 
 mod send_buffer;
 
@@ -479,13 +479,17 @@ impl Connection {
         // Position in `buf` of the first byte of the current UDP datagram. When coalescing QUIC
         // packets, this can be earlier than the start of the current QUIC packet.
         let mut datagram_start = 0;
-        let mut segment_size = usize::from(self.path.current_mtu());
-        // The peer's maximum UDP payload size can reduce the path MTU below our configured minimum.
-        let min_mtu = Ord::min(self.config.min_mtu, self.path.current_mtu());
 
         if let Some(challenge) = self.send_path_challenge(now, buf) {
             return Some(challenge);
         }
+
+        // An address that is not validated may get only a part of a datagram
+        let budget = u16::try_from(self.path.amplification_budget()).unwrap_or(u16::MAX);
+        let max_datagram_size = budget.min(self.path.current_mtu());
+        let mut segment_size = usize::from(max_datagram_size);
+        // The peer's maximum UDP payload size can reduce the path MTU below our configured minimum.
+        let min_mtu = Ord::min(self.config.min_mtu, max_datagram_size);
 
         // If we need to send a probe, make sure we have something to send.
         for space in SpaceId::iter() {
@@ -582,18 +586,24 @@ impl Connection {
                     break;
                 }
 
-                // Anti-amplification is only based on `total_sent`, which gets
-                // updated at the end of this method. Therefore we pass the amount
-                // of bytes for datagrams that are already created, as well as 1 byte
-                // for starting another datagram. If there is any anti-amplification
-                // budget left, we always allow a full MTU to be sent
-                // (see https://github.com/quinn-rs/quinn/issues/1082)
-                if self
-                    .path
-                    .anti_amplification_blocked(segment_size as u64 * (num_datagrams as u64) + 1)
+                // `total_sent` gets updated at the end of this method, so the datagrams that
+                // are already created count here.
+                let bytes_after = from_usize(segment_size) * (from_usize(num_datagrams) + 1);
+                if self.anti_amplification_blocked()
+                    || self.path.amplification_budget() < bytes_after
                 {
                     trace!("blocked by anti-amplification");
                     break;
+                }
+                // A server expands datagrams with these packets to 1200 bytes (RFC 9000
+                // section 14.1)
+                if space_id == SpaceId::Initial
+                    && ack_eliciting
+                    && max_datagram_size < MIN_INITIAL_SIZE
+                {
+                    trace!("Initial packet blocked by anti-amplification");
+                    space_idx += 1;
+                    continue;
                 }
 
                 // Congestion control and pacing checks
@@ -745,7 +755,7 @@ impl Connection {
                 }
             }
 
-            debug_assert!(buf_capacity - buf.len() >= MIN_PACKET_SPACE);
+            debug_assert!(buf_capacity - buf.len() + tag_len >= self.min_datagram_space());
 
             //
             // From here on, we've determined that a packet will definitely be sent.
@@ -824,11 +834,11 @@ impl Connection {
             // validation can occur while the link is saturated.
             if space_id == SpaceId::Data
                 && num_datagrams == 1
-                && let Some((token, remote)) = self.path_responses.pop_off_path(self.path.remote)
+                && let Some(response) = self.path_responses.pop_off_path(self.path.remote)
             {
                 // The packet was started just above
                 let builder = builder_storage.take()?;
-                return Some(self.send_path_response(now, builder, token, remote, buf));
+                return Some(self.send_path_response(now, builder, response, buf));
             }
 
             let sent =
@@ -887,8 +897,8 @@ impl Connection {
 
         self.app_limited = buf.is_empty() && !congestion_blocked;
 
-        // Send MTU probe if necessary
-        if buf.is_empty() && self.state.is_established() {
+        // Send MTU probe if necessary, but not before we know who gets it
+        if buf.is_empty() && self.state.is_established() && self.path.validated {
             self.write_mtu_probe(now, buf)?;
             num_datagrams = 1;
         }
@@ -949,15 +959,22 @@ impl Connection {
         &mut self,
         now: Instant,
         mut builder: PacketBuilder,
-        token: u64,
-        destination: SocketAddr,
+        response: PathResponse,
         buf: &mut Vec<u8>,
     ) -> Transmit {
+        let PathResponse {
+            token,
+            remote: destination,
+            is_expandable,
+            ..
+        } = response;
         trace!("PATH_RESPONSE {:08x} (off-path)", token);
         buf.write(frame::FrameType::PATH_RESPONSE);
         buf.write(token);
         self.stats.frame_tx.path_response += 1;
-        builder.pad_to(MIN_INITIAL_SIZE);
+        if is_expandable {
+            builder.pad_to(MIN_INITIAL_SIZE);
+        }
         builder.finish_and_track(
             now,
             self,
@@ -1158,25 +1175,35 @@ impl Connection {
                     return;
                 }
 
-                let was_anti_amplification_blocked = self.path.anti_amplification_blocked(1);
+                let was_anti_amplification_blocked = self.anti_amplification_blocked();
 
+                let datagram_len =
+                    first_decode.len() + remaining.as_ref().map_or(0, bytes::BytesMut::len);
+                let arrival = Arrival {
+                    now,
+                    remote,
+                    ecn,
+                    datagram_len,
+                };
                 self.stats.udp_rx.datagrams += 1;
-                self.stats.udp_rx.bytes += first_decode.len() as u64;
-                let data_len = first_decode.len();
+                self.stats.udp_rx.bytes += from_usize(datagram_len);
 
-                self.handle_decode(now, remote, ecn, first_decode);
-                // The current `path` might have changed inside `handle_decode`,
-                // since the packet could have triggered a migration. Make sure
-                // the data received is accounted for the most recent path by accessing
-                // `path` after `handle_decode`.
-                self.path.total_recvd = self.path.total_recvd.saturating_add(data_len as u64);
-
+                self.handle_decode(arrival, first_decode);
                 if let Some(data) = remaining {
-                    self.stats.udp_rx.bytes += data.len() as u64;
-                    self.handle_coalesced(now, remote, ecn, data);
+                    self.handle_coalesced(arrival, data);
                 }
 
-                if was_anti_amplification_blocked {
+                // A packet of the datagram may have triggered a migration, so this can be another
+                // path than before
+                let is_anti_amplification_blocked = self.anti_amplification_blocked();
+                if remote == self.path.remote {
+                    self.path.total_recvd = self
+                        .path
+                        .total_recvd
+                        .saturating_add(from_usize(datagram_len));
+                }
+
+                if was_anti_amplification_blocked || is_anti_amplification_blocked {
                     // A prior attempt to set the loss detection timer may have failed due to
                     // anti-amplification, so ensure it's set now. Prevents a handshake deadlock if
                     // the server's first flight is lost.
@@ -1883,7 +1910,7 @@ impl Connection {
             return;
         }
 
-        if self.path.anti_amplification_blocked(1) {
+        if self.anti_amplification_blocked() {
             // We wouldn't be able to send anything, so don't bother.
             self.timers.stop(Timer::LossDetection);
             return;
@@ -1903,6 +1930,20 @@ impl Connection {
         } else {
             self.timers.stop(Timer::LossDetection);
         }
+    }
+
+    /// The space that the smallest datagram needs, with its cryptographic tag
+    const fn min_datagram_space(&self) -> usize {
+        if self.state.is_established() {
+            MIN_1RTT_DATAGRAM_SPACE
+        } else {
+            MIN_PACKET_SPACE + TAG_LEN
+        }
+    }
+
+    /// Whether not even the smallest datagram may go to the address of the current path
+    fn anti_amplification_blocked(&self) -> bool {
+        self.path.amplification_budget() < from_usize(self.min_datagram_space())
     }
 
     /// Probe Timeout
@@ -1991,9 +2032,7 @@ impl Connection {
     /// efficient.
     pub(crate) fn handle_first_packet(
         &mut self,
-        now: Instant,
-        remote: SocketAddr,
-        ecn: Option<EcnCodepoint>,
+        arrival: Arrival,
         packet_number: u64,
         packet: InitialPacket,
         remaining: Option<BytesMut>,
@@ -2001,8 +2040,13 @@ impl Connection {
         let span = trace_span!("first recv");
         let _guard = span.enter();
         debug_assert!(self.side.is_server());
-        let len = packet.header_data.len() + packet.payload.len();
-        self.path.total_recvd = len as u64;
+        let Arrival {
+            now,
+            remote,
+            ecn,
+            datagram_len,
+        } = arrival;
+        self.path.total_recvd = from_usize(datagram_len);
 
         // A new connection starts in this state
         if let State::Handshake(state) = &mut self.state {
@@ -2020,7 +2064,7 @@ impl Connection {
 
         self.process_decrypted_packet(now, remote, Some(packet_number), packet.into())?;
         if let Some(data) = remaining {
-            self.handle_coalesced(now, remote, ecn, data);
+            self.handle_coalesced(arrival, data);
         }
 
         Ok(())
@@ -2196,14 +2240,7 @@ impl Connection {
         self.set_loss_detection_timer(now);
     }
 
-    fn handle_coalesced(
-        &mut self,
-        now: Instant,
-        remote: SocketAddr,
-        ecn: Option<EcnCodepoint>,
-        data: BytesMut,
-    ) {
-        self.path.total_recvd = self.path.total_recvd.saturating_add(data.len() as u64);
+    fn handle_coalesced(&mut self, arrival: Arrival, data: BytesMut) {
         let mut remaining = Some(data);
         while let Some(data) = remaining {
             match PartialDecode::new(
@@ -2214,7 +2251,7 @@ impl Connection {
             ) {
                 Ok((partial_decode, rest)) => {
                     remaining = rest;
-                    self.handle_decode(now, remote, ecn, partial_decode);
+                    self.handle_decode(arrival, partial_decode);
                 }
                 Err(e) => {
                     trace!("malformed header: {}", e);
@@ -2224,31 +2261,21 @@ impl Connection {
         }
     }
 
-    fn handle_decode(
-        &mut self,
-        now: Instant,
-        remote: SocketAddr,
-        ecn: Option<EcnCodepoint>,
-        partial_decode: PartialDecode,
-    ) {
+    fn handle_decode(&mut self, arrival: Arrival, partial_decode: PartialDecode) {
         if let Some(decoded) = packet_crypto::unprotect_header(
             partial_decode,
             &self.spaces,
             self.zero_rtt_crypto.as_ref(),
             self.peer_params.stateless_reset_token,
         ) {
-            self.handle_packet(now, remote, ecn, decoded.packet, decoded.stateless_reset);
+            self.handle_packet(arrival, decoded.packet, decoded.stateless_reset);
         }
     }
 
-    fn handle_packet(
-        &mut self,
-        now: Instant,
-        remote: SocketAddr,
-        ecn: Option<EcnCodepoint>,
-        packet: Option<Packet>,
-        stateless_reset: bool,
-    ) {
+    fn handle_packet(&mut self, arrival: Arrival, packet: Option<Packet>, stateless_reset: bool) {
+        let Arrival {
+            now, remote, ecn, ..
+        } = arrival;
         self.stats.udp_rx.ios += 1;
         if let Some(ref packet) = packet {
             trace!(
@@ -2304,24 +2331,7 @@ impl Connection {
                 };
                 let _guard = span.enter();
 
-                let is_duplicate = |n| self.spaces[packet.header.space()].dedup.insert(n);
-                if number.is_some_and(is_duplicate) {
-                    debug!("discarding possible duplicate packet");
-                    return;
-                } else if self.state.is_handshake() && packet.header.is_short() {
-                    // TODO: SHOULD buffer these to improve reordering tolerance.
-                    trace!("dropping short packet during handshake");
-                    return;
-                }
-                if let Header::Initial(InitialHeader { ref token, .. }) = packet.header
-                    && let State::Handshake(ref hs) = self.state
-                    && self.side.is_server()
-                    && token != &hs.expected_token
-                {
-                    // Clients must send the same retry token in every Initial. Initial
-                    // packets can be spoofed, so we discard rather than killing the
-                    // connection.
-                    warn!("discarding Initial with invalid retry token");
+                if self.discards(&packet.header, number) {
                     return;
                 }
 
@@ -2364,6 +2374,32 @@ impl Connection {
         if let State::Closed(_) = self.state {
             self.close = remote == self.path.remote;
         }
+    }
+
+    /// Whether a packet with this header is of no use, although its protection is right
+    fn discards(&mut self, header: &Header, number: Option<u64>) -> bool {
+        let is_duplicate = |n| self.spaces[header.space()].dedup.insert(n);
+        if number.is_some_and(is_duplicate) {
+            debug!("discarding possible duplicate packet");
+            return true;
+        }
+        if self.state.is_handshake() && header.is_short() {
+            // TODO: SHOULD buffer these to improve reordering tolerance.
+            trace!("dropping short packet during handshake");
+            return true;
+        }
+        if let Header::Initial(InitialHeader { token, .. }) = header
+            && let State::Handshake(ref hs) = self.state
+            && self.side.is_server()
+            && token != &hs.expected_token
+        {
+            // Clients must send the same retry token in every Initial. Initial
+            // packets can be spoofed, so we discard rather than killing the
+            // connection.
+            warn!("discarding Initial with invalid retry token");
+            return true;
+        }
+        false
     }
 
     fn process_decrypted_packet(
@@ -2832,7 +2868,7 @@ impl Connection {
             }
             Frame::Padding | Frame::Ping | Frame::Close(_) => {}
             Frame::PathChallenge(token) => {
-                self.process_path_challenge(number, token, remote);
+                self.process_path_challenge(number, payload_len, token, remote);
             }
             Frame::PathResponse(token) => {
                 self.process_path_response(token, remote);
@@ -3048,8 +3084,20 @@ impl Connection {
     }
 
     /// The peer wants to know whether a path works
-    fn process_path_challenge(&mut self, number: u64, token: u64, remote: SocketAddr) {
-        self.path_responses.push(number, token, remote);
+    fn process_path_challenge(
+        &mut self,
+        number: u64,
+        payload_len: usize,
+        token: u64,
+        remote: SocketAddr,
+    ) {
+        self.path_responses.push(PathResponse {
+            packet: number,
+            token,
+            remote,
+            // The datagram was at least as long as the payload of this packet
+            is_expandable: payload_len.saturating_mul(3) >= usize::from(MIN_INITIAL_SIZE),
+        });
         if remote == self.path.remote {
             // PATH_CHALLENGE on active path, possible off-path packet forwarding
             // attack. Send a non-probing packet to recover the active path.
@@ -3707,6 +3755,35 @@ impl Connection {
         self.path.in_flight.bytes
     }
 
+    /// Builds a datagram with one packet that holds `frames`, whatever they are
+    #[cfg(test)]
+    pub(crate) fn encode_packet(
+        &mut self,
+        now: Instant,
+        space_id: SpaceId,
+        frames: &[u8],
+        size: u16,
+    ) -> BytesMut {
+        let mut buf = Vec::new();
+        let mut builder = PacketBuilder::new(
+            &PacketStart {
+                now,
+                space_id,
+                dst_cid: self.rem_cids.active(),
+                buffer_capacity: 1452,
+                datagram_start: 0,
+                ack_eliciting: true,
+            },
+            &mut buf,
+            self,
+        )
+        .unwrap();
+        buf.extend_from_slice(frames);
+        builder.pad_to(size);
+        builder.finish(self, &mut buf);
+        buf.as_slice().into()
+    }
+
     /// Number of bytes worth of non-ack-only packets that may be sent
     #[cfg(test)]
     pub(crate) fn congestion_window(&self) -> u64 {
@@ -4164,6 +4241,13 @@ const MAX_BACKOFF_EXPONENT: u32 = 16;
 /// datagram (because we coalesce in ascending packet space order and the only reason to split a
 /// packet is when packet space changes).
 const MIN_PACKET_SPACE: usize = MAX_HANDSHAKE_OR_0RTT_HEADER_SIZE + 32;
+
+/// Length of the cryptographic tag of a packet (RFC 9001 section 5.3)
+const TAG_LEN: usize = 16;
+
+/// The space that a datagram with a 1-RTT packet needs: flags, connection ID, packet number and
+/// tag, a `PATH_CHALLENGE` and a short ACK
+const MIN_1RTT_DATAGRAM_SPACE: usize = 1 + MAX_CID_SIZE + 4 + TAG_LEN + 9 + 11;
 
 /// Largest amount of space that could be occupied by a Handshake or 0-RTT packet's header
 ///

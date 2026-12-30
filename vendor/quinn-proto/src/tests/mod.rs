@@ -34,6 +34,7 @@ use crate::{
 pub(crate) mod util;
 use util::*;
 
+mod hostile;
 mod token;
 
 #[test]

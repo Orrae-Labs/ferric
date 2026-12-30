@@ -29,6 +29,15 @@ pub(crate) struct DatagramConnectionEvent {
     pub(crate) remaining: Option<BytesMut>,
 }
 
+/// The datagram that a packet came in
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Arrival {
+    pub(crate) now: Instant,
+    pub(crate) remote: SocketAddr,
+    pub(crate) ecn: Option<EcnCodepoint>,
+    pub(crate) datagram_len: usize,
+}
+
 /// Events sent from a Connection to an Endpoint
 #[derive(Debug)]
 pub struct EndpointEvent(pub(crate) EndpointEventInner);

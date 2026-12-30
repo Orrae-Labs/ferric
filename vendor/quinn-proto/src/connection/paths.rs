@@ -143,10 +143,14 @@ impl PathData {
         );
     }
 
-    /// Indicates whether we're a server that hasn't validated the peer's address and hasn't
-    /// received enough data from the peer to permit sending `bytes_to_send` additional bytes
-    pub(super) const fn anti_amplification_blocked(&self, bytes_to_send: u64) -> bool {
-        !self.validated && self.total_recvd * 3 < self.total_sent + bytes_to_send
+    /// How many more bytes may go to the address of this path (RFC 9000 section 8.1)
+    pub(super) const fn amplification_budget(&self) -> u64 {
+        if self.validated {
+            return u64::MAX;
+        }
+        self.total_recvd
+            .saturating_mul(3)
+            .saturating_sub(self.total_sent)
     }
 
     /// Returns the path's current MTU
@@ -257,14 +261,10 @@ pub(super) struct PathResponses {
 }
 
 impl PathResponses {
-    pub(crate) fn push(&mut self, packet: u64, token: u64, remote: SocketAddr) {
+    pub(crate) fn push(&mut self, response: PathResponse) {
         /// Arbitrary permissive limit to prevent abuse
         const MAX_PATH_RESPONSES: usize = 16;
-        let response = PathResponse {
-            packet,
-            token,
-            remote,
-        };
+        let PathResponse { packet, remote, .. } = response;
         let existing = self.pending.iter_mut().find(|x| x.remote == remote);
         if let Some(existing) = existing {
             // Update a queued response
@@ -282,7 +282,7 @@ impl PathResponses {
         }
     }
 
-    pub(crate) fn pop_off_path(&mut self, remote: SocketAddr) -> Option<(u64, SocketAddr)> {
+    pub(crate) fn pop_off_path(&mut self, remote: SocketAddr) -> Option<PathResponse> {
         let response = *self.pending.last()?;
         if response.remote == remote {
             // We don't bother searching further because we expect that the on-path response will
@@ -290,7 +290,7 @@ impl PathResponses {
             return None;
         }
         self.pending.pop();
-        Some((response.token, response.remote))
+        Some(response)
     }
 
     pub(crate) fn pop_on_path(&mut self, remote: SocketAddr) -> Option<u64> {
@@ -310,12 +310,14 @@ impl PathResponses {
 }
 
 #[derive(Copy, Clone)]
-struct PathResponse {
+pub(super) struct PathResponse {
     /// The packet number the corresponding `PATH_CHALLENGE` was received in
-    packet: u64,
-    token: u64,
+    pub(super) packet: u64,
+    pub(super) token: u64,
     /// The address the corresponding `PATH_CHALLENGE` was received from
-    remote: SocketAddr,
+    pub(super) remote: SocketAddr,
+    /// Whether a datagram of full size stays within the amplification limit
+    pub(super) is_expandable: bool,
 }
 
 /// Summary statistics of packets that have been sent on a particular path, but which have not yet

@@ -30,8 +30,8 @@ use crate::{
         PacketNumber, PartialDecode, ProtectedInitialHeader,
     },
     shared::{
-        ConnectionEvent, ConnectionEventInner, ConnectionId, DatagramConnectionEvent, EcnCodepoint,
-        EndpointEvent, EndpointEventInner, FourTuple, IssuedCid,
+        Arrival, ConnectionEvent, ConnectionEventInner, ConnectionId, DatagramConnectionEvent,
+        EcnCodepoint, EndpointEvent, EndpointEventInner, FourTuple, IssuedCid,
     },
     token::{IncomingToken, Token, TokenPayload},
     transport_parameters::{PreferredAddress, TransportParameters},
@@ -573,6 +573,7 @@ impl Endpoint {
             received_at: event.now,
             addresses,
             ecn: event.ecn,
+            datagram_len,
             packet: InitialPacket {
                 header,
                 header_data: packet.header_data,
@@ -672,9 +673,12 @@ impl Endpoint {
         self.index.insert_initial(dst_cid, ch);
 
         match conn.handle_first_packet(
-            incoming.received_at,
-            incoming.addresses.remote,
-            incoming.ecn,
+            Arrival {
+                now: incoming.received_at,
+                remote: incoming.addresses.remote,
+                ecn: incoming.ecn,
+                datagram_len: incoming.datagram_len,
+            },
             packet_number,
             incoming.packet,
             incoming.rest,
@@ -1220,6 +1224,7 @@ pub struct Incoming {
     received_at: Instant,
     addresses: FourTuple,
     ecn: Option<EcnCodepoint>,
+    datagram_len: usize,
     packet: InitialPacket,
     rest: Option<BytesMut>,
     crypto: Keys,
