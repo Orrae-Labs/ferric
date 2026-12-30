@@ -9,7 +9,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use proto::{ClosedStream, FinishError, StreamId, Written};
+use proto::{ClosedStream, FinishError, ResetAtError, StreamId, Written};
 use tokio::sync::Notify;
 
 use crate::{
@@ -25,7 +25,7 @@ pub use error::{StoppedError, WriteError};
 ///
 /// If dropped, streams that haven't been explicitly [`reset()`] will be implicitly [`finish()`]ed,
 /// continuing to (re)transmit previously written data until it has been fully acknowledged or the
-/// connection is closed.
+/// connection is closed. After [`reset_at()`], this goes for the data that it still delivers.
 ///
 /// # Cancellation
 ///
@@ -36,6 +36,7 @@ pub use error::{StoppedError, WriteError};
 /// cancel-safe.
 ///
 /// [`reset()`]: SendStream::reset
+/// [`reset_at()`]: SendStream::reset_at
 /// [`finish()`]: SendStream::finish
 #[derive(Debug)]
 pub struct SendStream {
@@ -229,6 +230,8 @@ impl SendStream {
     /// previously transmitted data will no longer be retransmitted if lost. If an attempt has
     /// already been made to finish the stream, the peer may still receive all written data.
     ///
+    /// To still deliver the start of the stream, see [`reset_at()`](Self::reset_at).
+    ///
     /// # Errors
     ///
     /// If the stream was reset, or its end was acknowledged, before. The error is harmless.
@@ -242,6 +245,42 @@ impl SendStream {
         self.is_reset = true;
         // Nothing tells when the peer has received the reset.
         wake_stream_notify(self.stream.id, &mut conn.stopped);
+        drop(conn);
+        Ok(())
+    }
+
+    /// Close the send stream, but still deliver its first `reliable_size` bytes
+    ///
+    /// No new data can be written after calling this method. The peer gets at least
+    /// `reliable_size` bytes from the start of the stream before it learns of the reset, which
+    /// [`reset()`](Self::reset) does not promise for any data. The data beyond that is dropped as
+    /// it is there.
+    ///
+    /// This can be called again to deliver less, but the error code stays the first one. With a
+    /// size of 0, or if the peer has stopped the stream, this is the same as `reset()`.
+    ///
+    /// The peer must support this extension of QUIC (draft-ietf-quic-reliable-stream-reset), see
+    /// [`Connection::peer_supports_reset_at()`](crate::Connection::peer_supports_reset_at).
+    ///
+    /// # Errors
+    ///
+    /// If the peer does not support it, if less than `reliable_size` was written or left by an
+    /// earlier call, or if the stream was reset, or its end was acknowledged, before. The stream
+    /// is then as it was.
+    pub fn reset_at(&mut self, error_code: VarInt, reliable_size: u64) -> Result<(), ResetAtError> {
+        if reliable_size == 0 {
+            return self
+                .reset(error_code)
+                .map_err(|_| ResetAtError::ClosedStream);
+        }
+        let mut conn = self.stream.conn.state.lock();
+        if self.stream.is_refused(&conn) {
+            return Ok(());
+        }
+        conn.inner
+            .send_stream(self.stream.id)
+            .reset_at(error_code, reliable_size)?;
+        conn.wake();
         drop(conn);
         Ok(())
     }
@@ -286,7 +325,8 @@ impl SendStream {
     /// local side [`finish()`](Self::finish)es the stream and then the peer acknowledges receipt
     /// of all stream data (although not necessarily the processing of it), after which the peer
     /// closing the stream is no longer meaningful. The same holds once the local side
-    /// [`reset()`](Self::reset)s the stream.
+    /// [`reset()`](Self::reset)s the stream. After [`reset_at()`](Self::reset_at), it yields `None`
+    /// when the peer has acknowledged the reset and all data that it still delivers.
     ///
     /// For a variety of reasons, the peer may not send acknowledgements immediately upon receiving
     /// data. As such, relying on `stopped` to know when the peer has read a stream to completion

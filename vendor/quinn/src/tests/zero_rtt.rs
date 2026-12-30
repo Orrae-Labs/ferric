@@ -122,6 +122,8 @@ async fn streams_of_refused_0rtt_leave_the_new_ones_alone() {
     old_send.finish().unwrap_err();
     old_send.set_priority(1).unwrap_err();
     old_send.priority().unwrap_err();
+    // Its data does not matter any more, as for `reset`.
+    old_send.reset_at(1u32.into(), 3).unwrap();
     assert_eq!(send.priority(), Ok(0));
     send.write_all(b"new").await.unwrap();
     let (waker, wake_counter) = new_count_waker();

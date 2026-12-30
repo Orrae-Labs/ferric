@@ -327,6 +327,10 @@ impl RecvStream {
     /// [`finish()`](crate::SendStream::finish)ed by the peer and all data has been received, after
     /// which it is no longer meaningful for the stream to be reset.
     ///
+    /// The peer can reset a stream and still deliver its start, see
+    /// [`SendStream::reset_at()`](crate::SendStream::reset_at). This then completes only when that
+    /// data has been read. An application that does not read has to limit how long it waits.
+    ///
     /// This operation is cancel-safe.
     ///
     /// # Errors

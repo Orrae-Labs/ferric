@@ -27,7 +27,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Configuration identity and listener port for modules**: `HttpContext` has the new fields `configuration_id`, which tells which host, `location`, `if` and `if_not` blocks matched a request, and `listener_port`, the port that accepted the connection whatever a PROXY header says. Modules can use them as part of a key for stored responses.
 - **Background requests for modules**: a stage can answer the client and set `HttpContext::background`, and the HTTP server then runs the rest of the pipeline for that request without a client.
 - **Reliable resets of HTTP/3 streams**: Ferric tells the other side of a QUIC connection that it understands the `RESET_STREAM_AT` frame (draft-ietf-quic-reliable-stream-reset). A client can then abandon a stream and still have the start of its data delivered.
-- **Reliable resets for modules**: for authors of Rust modules: `SendStream` of `quinn-proto` has the new method `reset_at()`, which abandons a stream but still delivers as many bytes from its start as it is told. The other side has to support it, which `Connection::peer_supports_reset_at()` tells.
+- **Reliable resets for modules**: for authors of Rust modules: `SendStream` of `quinn` and `quinn-proto` has the new method `reset_at()`, which abandons a stream but still delivers as many bytes from its start as it is told. The other side has to support it, which `Connection::peer_supports_reset_at()` tells.
 
 #### Reverse proxy
 

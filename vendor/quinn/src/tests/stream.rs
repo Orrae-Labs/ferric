@@ -13,7 +13,10 @@ use super::{
     EndpointFactory, connect_to_itself, echo::gen_data, endpoint, endpoint_with_config,
     new_count_waker, soon, subscribe,
 };
-use crate::{ReadError, ReadToEndError, TransportConfig};
+use crate::{
+    Connection, ReadError, ReadExactError, ReadToEndError, RecvStream, ResetAtError, SendStream,
+    TransportConfig, WriteError,
+};
 
 #[tokio::test]
 async fn a_stream_that_ends_makes_room_for_another() {
@@ -334,4 +337,120 @@ async fn read_to_end_within_limit() {
         assert_eq!(unordered, Err(ReadError::IllegalOrderedRead));
         assert_eq!(recv.read_to_end(limit).await, expected);
     }
+}
+
+/// A stream with `data` of which only the first 5000 bytes are delivered
+async fn partly_reset_stream(
+    client: &Connection,
+    server: &Connection,
+    data: &[u8],
+) -> (SendStream, RecvStream) {
+    let mut send = client.open_uni().await.unwrap();
+    send.write_all(data).await.unwrap();
+    // Nothing is acknowledged before the next wait.
+    send.reset_at(7u32.into(), 5000).unwrap();
+    let too_large = send.reset_at(8u32.into(), 5001);
+    assert_eq!(too_large, Err(ResetAtError::TooLarge { limit: 5000 }));
+    let recv = soon(server.accept_uni()).await.unwrap();
+    (send, recv)
+}
+
+// Requirement: every way to read gets the promised data first, and then the error of the reset, each
+// time (draft-ietf-quic-reliable-stream-reset Section 5).
+#[tokio::test]
+async fn a_reliable_reset_is_told_after_its_data() {
+    let _guard = subscribe();
+    let endpoint = endpoint();
+    let (client, server) = soon(connect_to_itself(&endpoint)).await;
+    assert!(client.peer_supports_reset_at() && server.peer_supports_reset_at());
+    let data = gen_data(20_000, 7);
+    let code = 7u32.into();
+    let reset = ReadError::Reset(code);
+
+    let (_send, mut recv) = partly_reset_stream(&client, &server, &data).await;
+    let mut read = Vec::new();
+    let mut buffer = [0; 900];
+    while let Ok(length) = soon(recv.read(&mut buffer)).await {
+        read.extend_from_slice(&buffer[..length.unwrap()]);
+    }
+    assert_eq!(read, data[..5000]);
+    assert_eq!(soon(recv.read(&mut buffer)).await, Err(reset.clone()));
+    assert_eq!(soon(recv.received_reset()).await, Ok(Some(code)));
+
+    let (_send, mut recv) = partly_reset_stream(&client, &server, &data).await;
+    let mut buffer = [0; 5000];
+    soon(recv.read_exact(&mut buffer)).await.unwrap();
+    assert_eq!(buffer, data[..5000]);
+    let more = soon(recv.read_exact(&mut buffer[..1])).await;
+    assert_eq!(more, Err(ReadExactError::ReadError(reset.clone())));
+
+    let (_send, mut recv) = partly_reset_stream(&client, &server, &data).await;
+    let all = soon(recv.read_to_end(data.len())).await;
+    assert_eq!(all, Err(ReadToEndError::Read(reset)));
+
+    // The wait for a reset is not over while there is data to read.
+    let (_send, mut recv) = partly_reset_stream(&client, &server, &data).await;
+    recv.read_exact(&mut buffer[..4999]).await.unwrap();
+    timeout(Duration::from_millis(50), recv.received_reset())
+        .await
+        .unwrap_err();
+    recv.read_exact(&mut buffer[..1]).await.unwrap();
+    assert_eq!(soon(recv.received_reset()).await, Ok(Some(code)));
+}
+
+// Requirement: a sender learns when the peer has all that was promised, or that it stopped the
+// stream, and it can drop the stream before that.
+#[tokio::test]
+async fn end_of_a_reliably_reset_stream() {
+    let _guard = subscribe();
+    let mut config = TransportConfig::default();
+    config.max_concurrent_uni_streams(1u32.into());
+    let endpoint = endpoint_with_config(config);
+    let (client, server) = soon(connect_to_itself(&endpoint)).await;
+    let data = gen_data(20_000, 7);
+    let mut buffer = [0; 5000];
+
+    // Each new stream needs the slot of the one before.
+    let (mut send, mut recv) = soon(partly_reset_stream(&client, &server, &data)).await;
+    let written = send.write(b"more").await;
+    assert_eq!(written, Err(WriteError::ClosedStream));
+    send.finish().unwrap_err();
+    assert_eq!(soon(send.stopped()).await, Ok(None));
+    let closed = send.reset_at(8u32.into(), 1);
+    assert_eq!(closed, Err(ResetAtError::ClosedStream));
+    let closed = send.reset_at(8u32.into(), 0);
+    assert_eq!(closed, Err(ResetAtError::ClosedStream));
+    soon(recv.read_exact(&mut buffer)).await.unwrap();
+    assert_eq!(soon(recv.received_reset()).await, Ok(Some(7u32.into())));
+
+    let (send, mut recv) = soon(partly_reset_stream(&client, &server, &data)).await;
+    drop(send);
+    soon(recv.read_exact(&mut buffer)).await.unwrap();
+    assert_eq!(buffer, data[..5000]);
+    assert_eq!(soon(recv.received_reset()).await, Ok(Some(7u32.into())));
+
+    // Dropping the unread stream stops it.
+    let (send, recv) = soon(partly_reset_stream(&client, &server, &data)).await;
+    drop((send, recv));
+
+    // As the size is 0, nobody waits for an acknowledgment.
+    let mut send = soon(client.open_uni()).await.unwrap();
+    send.write_all(b"hello").await.unwrap();
+    let stopped = tokio::spawn(send.stopped());
+    tokio::task::yield_now().await;
+    send.reset_at(9u32.into(), 0).unwrap();
+    assert_eq!(soon(stopped).await.unwrap(), Ok(None));
+    let mut recv = soon(server.accept_uni()).await.unwrap();
+    let reset = Err(ReadError::Reset(9u32.into()));
+    assert_eq!(soon(recv.read(&mut buffer)).await, reset);
+
+    // The peer stops a stream before it is reset.
+    let mut send = soon(client.open_uni()).await.unwrap();
+    send.write_all(b"hello").await.unwrap();
+    let mut recv = soon(server.accept_uni()).await.unwrap();
+    recv.stop(3u32.into()).unwrap();
+    assert_eq!(soon(send.stopped()).await, Ok(Some(3u32.into())));
+    send.reset_at(4u32.into(), 5).unwrap();
+    drop(send);
+    soon(client.open_uni()).await.unwrap();
 }

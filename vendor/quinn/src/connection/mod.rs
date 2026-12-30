@@ -220,6 +220,15 @@ impl Connection {
         self.0.state.lock().inner.congestion_state().clone_box()
     }
 
+    /// Whether [`SendStream::reset_at()`](crate::SendStream::reset_at) can be used
+    ///
+    /// During 0-RTT, this is what the server supported before. If it then refuses 0-RTT, this can
+    /// change.
+    #[must_use]
+    pub fn peer_supports_reset_at(&self) -> bool {
+        self.0.state.lock().inner.peer_supports_reset_at()
+    }
+
     /// Parameters negotiated during the handshake
     ///
     /// Guaranteed to return `Some` on fully established connections or after
