@@ -471,11 +471,6 @@ impl Header {
             | VersionNegotiate { dst_cid, .. } => dst_cid,
         }
     }
-
-    /// Whether the payload of this packet contains QUIC frames
-    pub(crate) const fn has_frames(&self) -> bool {
-        !matches!(*self, Self::Retry { .. } | Self::VersionNegotiate { .. })
-    }
 }
 
 pub(crate) struct PartialEncode {

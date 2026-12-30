@@ -155,19 +155,14 @@ fn version_negotiate_client() {
         .unwrap();
     let now = Instant::now();
     let mut buf = Vec::with_capacity(to_usize(client.config().get_max_udp_payload_size()));
-    let opt_event = client.handle(
-        now,
-        server_addr,
-        None,
-        None,
-        // Version negotiation packet for reserved version, with empty DCID
-        hex!(
-            "80 00000000 00 04 00000000
-             0a1a2a3a"
-        )[..]
-            .into(),
-        &mut buf,
-    );
+    assert!(client_ch.poll_transmit(now, 1, &mut buf).is_some());
+    // Version negotiation packet for reserved version, with empty DCID, and with the DCID of the
+    // client as SCID
+    let mut packet = BytesMut::from(hex!("80 00000000 00").as_slice());
+    packet.extend_from_slice(&buf[5..=5 + usize::from(buf[5])]);
+    packet.extend_from_slice(&hex!("0a1a2a3a"));
+    buf.clear();
+    let opt_event = client.handle(now, server_addr, None, None, packet, &mut buf);
     if let Some(DatagramEvent::ConnectionEvent(_, event)) = opt_event {
         client_ch.handle_event(event);
     }

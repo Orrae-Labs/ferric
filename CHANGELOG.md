@@ -830,6 +830,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A listener that does not start says why**: if a thread could not use a listener, the log had only `Failed to clone listener` or `Failed to convert listener to zincio`. It now has the error of the system, and says whether the listener is a TCP or a Unix socket.
 - **HTTP/3 control stream on a full connection**: when a client left no room for the control stream, and Ferric had more to send on it by then, it sent the first part twice, and the client closed the connection. Data of HTTP/3 responses is also copied once less.
 - **QUIC addresses that are not confirmed get less data**: until a client has shown that it can receive at its address, a server may send three times as many bytes there as came from it. Ferric counted whole datagrams in some places, and did not count the search for the packet size, so it could send more (RFC 9000 sections 8.1, 8.2 and 9.3).
+- **Stray QUIC packets do not disturb a connection**: Ferric ended the handshake of a client when a Retry packet came in, and packets of the kinds Retry and Version Negotiation, which have no protection, counted as a sign of life. Those that do not belong to the handshake are now discarded (RFC 9000 sections 6.2 and 17.2.5).
 
 #### HTTP basic authentication
 

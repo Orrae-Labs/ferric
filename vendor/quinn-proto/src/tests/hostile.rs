@@ -1,7 +1,7 @@
 //! What a peer that breaks the rules, or somebody who only sees or sends packets, can do
 
 use super::*;
-use crate::packet::SpaceId;
+use crate::{crypto::ServerConfig as _, packet::SpaceId};
 
 const PING: &[u8] = &[0x01];
 const SMALL: u16 = 40;
@@ -152,4 +152,152 @@ fn handshake_does_not_exceed_amplification_limit() {
     let amount = bytes_to(client, &drain(&mut pair.server));
     assert!(amount >= 2 * received);
     assert!(amount <= 3 * received, "{amount} bytes for {received}");
+}
+
+/// A Version Negotiation packet in answer to `initial`, for a client of version 1
+fn version_negotiation(initial: &[u8], versions: &[u8]) -> BytesMut {
+    let (dst_cid, src_cid) = connection_ids(initial);
+    let mut packet = BytesMut::from([0xc0, 0, 0, 0, 0].as_slice());
+    push_id(&mut packet, src_cid);
+    push_id(&mut packet, dst_cid);
+    packet.extend_from_slice(versions);
+    packet
+}
+
+/// The destination and the source connection ID of a packet with a long header
+fn connection_ids(packet: &[u8]) -> (&[u8], &[u8]) {
+    let id_at = |at: usize| &packet[at + 1..=at + usize::from(packet[at])];
+    let dst_cid = id_at(5);
+    (dst_cid, id_at(6 + dst_cid.len()))
+}
+
+fn push_id(packet: &mut BytesMut, id: &[u8]) {
+    packet.extend_from_slice(&[u8::try_from(id.len()).unwrap()]);
+    packet.extend_from_slice(id);
+}
+
+fn retry_packet(dst_cid: &[u8], src_cid: &[u8], rest: &[u8]) -> BytesMut {
+    let mut packet = BytesMut::from([0xf0, 0, 0, 0, 1].as_slice());
+    push_id(&mut packet, dst_cid);
+    push_id(&mut packet, src_cid);
+    packet.extend_from_slice(rest);
+    packet
+}
+
+/// RFC 9000 sections 6.2 and 17.2.5: packets that anybody can send do not count as a sign of the
+/// server, so that it can still ask for an address validation.
+#[test]
+fn unprotected_packets_do_not_hide_retry() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    pair.server.handle_incoming = Box::new(validate_incoming);
+    let client_ch = pair.begin_connect(client_config());
+    pair.drive_client();
+    let initial = pair.server.inbound[0].2.clone();
+    let (dst_cid, src_cid) = connection_ids(&initial);
+    let (now, server) = (pair.time, pair.server.addr);
+    for _ in 0..3 {
+        // The version that the client uses is among them
+        let packet = version_negotiation(&initial, &[0, 0, 0, 1]);
+        deliver(&mut pair.client, now, server, packet);
+        let packet = retry_packet(src_cid, dst_cid, &[7; 40]);
+        deliver(&mut pair.client, now, server, packet);
+    }
+    pair.drive();
+    let server_ch = pair.server.assert_accept();
+    pair.finish_connect(client_ch, server_ch);
+}
+
+/// RFC 9000 section 17.2.1: a Version Negotiation packet echoes the connection IDs of the client.
+#[test]
+fn version_negotiation_needs_connection_ids_of_client() {
+    let _guard = subscribe();
+    for (is_echo, version) in [(false, [0, 0, 0, 2]), (true, [0, 0, 0, 2])] {
+        let mut pair = Pair::default();
+        let client_ch = pair.begin_connect(client_config());
+        pair.drive_client();
+        let mut initial = pair.server.inbound[0].2.clone();
+        if !is_echo {
+            // The first byte of the connection ID that the client chose for the server
+            initial[6] ^= 1;
+        }
+        let packet = version_negotiation(&initial, &version);
+        let (now, server) = (pair.time, pair.server.addr);
+        deliver(&mut pair.client, now, server, packet);
+        assert_eq!(pair.client_conn_mut(client_ch).is_closed(), is_echo);
+    }
+}
+
+/// RFC 9000 section 10.1: only packets that were processed restart the idle timeout.
+#[test]
+fn unprotected_packets_do_not_keep_connection_alive() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let client_ch = pair.begin_connect(client_config());
+    pair.drive_client();
+    let initial = pair.server.inbound.pop_front().unwrap().2;
+    let server = pair.server.addr;
+    let start = pair.time;
+    for second in (0..120).step_by(5) {
+        let packet = version_negotiation(&initial, &[0, 0, 0, 1]);
+        let now = start + Duration::from_secs(second);
+        deliver(&mut pair.client, now, server, packet);
+    }
+    assert!(pair.client_conn_mut(client_ch).is_closed());
+}
+
+/// RFC 9000 section 17.2.5: only clients process Retry packets, and only during the handshake.
+#[test]
+fn unexpected_retry_is_discarded() {
+    let _guard = subscribe();
+    // A Retry for a server that is still in the handshake
+    let mut pair = Pair::default();
+    let client_ch = pair.begin_connect(client_config());
+    pair.drive_client();
+    let (now, client) = (pair.time, pair.client.addr);
+    pair.server.drive(now, client);
+    let server_ch = pair.server.assert_accept();
+    let reply = pair.server.outbound[0].1.clone();
+    let (_, server_cid) = connection_ids(&reply);
+    let packet = retry_packet(server_cid, &[1; 8], &[7; 40]);
+    pair.server.inbound.push_back((now, None, packet));
+    pair.drive();
+    pair.finish_connect(client_ch, server_ch);
+
+    // One whose payload looks like a CONNECTION_CLOSE, for a server that is closing
+    pair.server_conn_mut(server_ch)
+        .close(now, VarInt(1), Bytes::new());
+    pair.server.drive(now, client);
+    assert_eq!(drain(&mut pair.server).len(), 1);
+    let mut close = vec![0x1c, 0, 0, 0];
+    close.resize(40, 0);
+    let packet = retry_packet(server_cid, &[1; 8], &close);
+    assert_eq!(deliver(&mut pair.server, now, client, packet), []);
+    assert_eq!(
+        pair.server_conn_mut(server_ch)
+            .stats()
+            .frame_rx
+            .connection_close,
+        0
+    );
+}
+
+/// RFC 9000 section 17.2.5.1: a Retry packet brings another connection ID for the server.
+#[test]
+fn retry_needs_another_connection_id() {
+    let _guard = subscribe();
+    for is_same in [true, false] {
+        let mut pair = Pair::default();
+        pair.begin_connect(client_config());
+        pair.drive_client();
+        let initial = pair.server.inbound[0].2.clone();
+        let (dst_cid, src_cid) = connection_ids(&initial);
+        let new_cid = if is_same { dst_cid } else { &[1; 8] };
+        let mut packet = retry_packet(src_cid, new_cid, b"token");
+        let tag = server_crypto().retry_tag(&ConnectionId::new(dst_cid), &packet);
+        packet.extend_from_slice(&tag);
+        let (now, server) = (pair.time, pair.server.addr);
+        let sent = deliver(&mut pair.client, now, server, packet);
+        assert_eq!(sent.is_empty(), is_same);
+    }
 }

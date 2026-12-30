@@ -1964,6 +1964,9 @@ impl Connection {
         spin: bool,
         is_1rtt: bool,
     ) {
+        let Some(packet) = packet else {
+            return;
+        };
         self.total_authed_packets += 1;
         self.reset_keep_alive(now);
         self.reset_idle_timeout(now, space_id);
@@ -1978,9 +1981,6 @@ impl Connection {
             }
         }
 
-        let Some(packet) = packet else {
-            return;
-        };
         if self.side.is_server() {
             if self.spaces[SpaceId::Initial].crypto.is_some() && space_id == SpaceId::Handshake {
                 // A server stops sending and processing Initial packets when it receives its first Handshake packet.
@@ -2378,6 +2378,11 @@ impl Connection {
 
     /// Whether a packet with this header is of no use, although its protection is right
     fn discards(&mut self, header: &Header, number: Option<u64>) -> bool {
+        if !header.is_protected() && (self.side.is_server() || !self.state.is_handshake()) {
+            // Anybody can send these, so they say nothing about the peer
+            debug!("discarding unexpected packet without protection");
+            return true;
+        }
         let is_duplicate = |n| self.spaces[header.space()].dedup.insert(n);
         if number.is_some_and(is_duplicate) {
             debug!("discarding possible duplicate packet");
@@ -2415,10 +2420,7 @@ impl Connection {
                     (SpaceId::Data, Some(number)) => {
                         self.process_payload(now, remote, number, packet)?;
                     }
-                    _ if packet.header.has_frames() => self.process_early_payload(now, packet)?,
-                    _ => {
-                        trace!("discarding unexpected pre-handshake packet");
-                    }
+                    _ => self.process_early_payload(now, packet)?,
                 }
                 return Ok(());
             }
@@ -2453,7 +2455,10 @@ impl Connection {
         match packet.header {
             Header::Retry {
                 src_cid: rem_cid, ..
-            } => self.process_retry(now, rem_cid, packet),
+            } => {
+                self.process_retry(now, rem_cid, packet);
+                Ok(())
+            }
             Header::Long {
                 ty: LongType::Handshake,
                 src_cid: rem_cid,
@@ -2471,8 +2476,12 @@ impl Connection {
                 }
                 Ok(())
             }
-            Header::VersionNegotiate { .. } => {
-                if self.total_authed_packets > 1 {
+            Header::VersionNegotiate { src_cid, .. } => {
+                if self.total_authed_packets > 0
+                    || self.retry_src_cid.is_some()
+                    || src_cid != self.initial_dst_cid
+                {
+                    trace!("discarding late or forged Version Negotiation");
                     return Ok(());
                 }
                 let supported = packet
@@ -2494,17 +2503,9 @@ impl Connection {
     }
 
     /// Starts over with the token of a Retry packet
-    fn process_retry(
-        &mut self,
-        now: Instant,
-        rem_cid: ConnectionId,
-        packet: Packet,
-    ) -> Result<(), ConnectionError> {
-        if self.side.is_server() {
-            return Err(TransportError::PROTOCOL_VIOLATION("client sent Retry").into());
-        }
-
-        if self.total_authed_packets > 1
+    fn process_retry(&mut self, now: Instant, rem_cid: ConnectionId, packet: Packet) {
+        if self.total_authed_packets > 0
+                    || rem_cid == self.rem_cids.active()
                     || packet.payload.len() <= 16 // token + 16 byte tag
                     || !self.crypto.is_valid_retry(
                         &self.rem_cids.active(),
@@ -2520,16 +2521,19 @@ impl Connection {
             //   field.
             // - Clients MUST discard Retry packets that have a Retry Integrity Tag
             //   that cannot be validated
-            return Ok(());
+            // - A client MUST discard a Retry packet that contains a Source
+            //   Connection ID field that is identical to the Destination
+            //   Connection ID field of its Initial packet.
+            return;
         }
 
         trace!("retrying with CID {}", rem_cid);
         let State::Handshake(state) = &mut self.state else {
-            return Ok(());
+            return;
         };
         // The first of these packets took it, and later ones are discarded above
         let Some(client_hello) = state.client_hello.take() else {
-            return Ok(());
+            return;
         };
         self.retry_src_cid = Some(rem_cid);
         self.rem_cids.update_initial_cid(rem_cid);
@@ -2568,7 +2572,6 @@ impl Connection {
             *token = packet.payload.freeze().split_to(token_len);
         }
         self.state = State::handshake(false);
-        Ok(())
     }
 
     /// Processes a Handshake packet while the handshake is not complete
