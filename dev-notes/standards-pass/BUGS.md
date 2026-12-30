@@ -23,8 +23,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 ### FIXME left in code
 
 - `modules/http-traceid/src/stage.rs:101`: ferron.traceid.injected = true is recorded even for HttpResponse::Abort, when no header is injected. Fixing it changes trace output, so it is left as is with a FIXME at the code.
-- `modules/http-variables/src/config.rs:145`: The validator accepts interpolated set_var source/regex/variable arguments and an interpolated log_field field name, but the parser's as_str()? drops those whole rules without a diagnostic. Marked with FIXMEs; no test asserts this behaviour.
-- `modules/http-variables/src/config.rs:197`: The validator accepts an interpolated `value` inside a set_var block, but the parser ignores it (as_str returns None) and the rule sets DEFAULT_SET_VAR_VALUE ("1"). Marked with a FIXME; no test asserts this behaviour.
 - `modules/http-rewrite/src/config.rs:126`: An interpolated replacement passes validation (the validator accepts InterpolatedString), but parse_rewrite_entry calls as_str(), which returns None for it, so the rule is silently dropped. Marked with a FIXME; no test pins the current behaviour.
 - `modules/http-rewrite/src/config.rs:276`: The double-slash collapse also runs on the query string: /a/b?u=<http://x> was rewritten to /c/b?u=http:/x (checked with a throwaway probe test). Marked with a FIXME; no test added.
 - `modules/http-rewrite/src/config.rs:301`: A non-origin-form target such as `*` (OPTIONS *) fails the starts_with('/') check even when no rule matched, so it returns a 400 (checked with a probe: run returned false with a response set). Marked with a FIXME; no test added.
@@ -85,13 +83,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `modules/http-traceid/src/config.rs:50` (high confidence): An invalid header_name (for example 'x trace' or a non-token character) is silently replaced by the default x-ferron-trace-id. The validator only checks that the value is a String (validator.rs:27), so the bad config is accepted with no diagnostic.
 
-### ferron-http-variables
-
-- `modules/http-variables/src/config.rs:113` (high confidence): The validator (validator.rs:52-63) accepts `InterpolatedString` for source, regex and variable. `ServerConfigurationValue::as_str` returns `None` for `InterpolatedString` (core/src/config/mod.rs:299-307), so this `?` drops the whole rule without any error. The same happens at line 128 (`.build().ok()?`), which drops a rule whose regex fails to compile. Example: `set_var request.uri.path "^/{{prefix}}" v` passes validation and never matches. The validator and the parser are two copies of one rule that disagree.
-- `modules/http-variables/src/config.rs:148` (high confidence): `validate_value_entry` (validator.rs:128-137) accepts an `InterpolatedString` value, but `as_str` returns `None` for it. The rule then keeps the default "1" without any error. Only the first `value`, `case_insensitive` or `negate` entry is read. Duplicates are neither rejected by the validator nor used.
-- `modules/http-variables/src/config.rs:91` (high confidence): `validate_log_field_entry` (validator.rs:177-186) accepts an `InterpolatedString` field name. `as_str` returns `None` for it, so the `log_field` rule is dropped without any error.
-- `modules/http-variables/src/config.rs:176` (medium confidence): An unresolvable source (for example a typo such as `request.header.usr_agent`) is treated as an empty string. With `negate`, that sets the variable on every request. "Unknown" cannot be told apart from "present and empty" (§5.1 unknown stays unknown, §5.2 `unwrap_or_default`). The validator does not check that the source name is known.
-- `modules/http-variables/src/validator.rs:6` (low confidence): The list of known sub-directives is written three times: this const (used only in the error text), the match arms at lines 88-97, and the directive registration in lib.rs:59-91. They can drift apart. The `_` arm at line 98 returns an error for the first unknown key in HashMap order, so which error is shown varies between runs. That makes the later `check_unused_subdirectives!` (line 108) dead for this block.
 
 ### ferron-metrics-process
 

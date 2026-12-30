@@ -1195,6 +1195,12 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Values that cannot work are configuration errors**: an origin such as `https://example.com/` never matched, and a method or header name with a space or a control character removed the whole CORS header without a message. Extra arguments of `header` were ignored.
 - **`Vary` of the application stays as it is**: with `origins`, Ferric rewrote the `Vary` header and left out values with bytes that are not UTF-8. It now adds a second `Vary: Origin`.
 
+#### Variable setting
+
+- **`set_var` and `log_field` of inner blocks win**: of several rules for one variable or field, the one of the outermost block won, so a `location` could not change a value of its host.
+- **`value` can have variables**: `value "{{request.host}}"` set the variable to `1`. The source of `set_var` can now be an interpolated string, too.
+- **Rules that never worked are configuration errors**: Ferric ignored a `set_var` whose regex or variable name has a variable, and a `log_field` whose field name has one. It also accepted a source such as `request.path`, which is always empty, and variables such as `request.host`, which only Ferric sets.
+
 #### Variable mapping
 
 - **The innermost `map` wins**: when `map` blocks at several levels had the same destination variable, the outermost one set it. The value now comes from the innermost block, as documented.

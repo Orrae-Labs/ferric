@@ -1,9 +1,10 @@
 use ferric_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, entry_span,
+    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
 };
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_http::variables::{check_custom_name, check_source};
 
-const SET_VAR_BLOCK_DIRECTIVES: &[&str] = &["value", "case_insensitive", "negate"];
+use crate::config::{SetVarOption, UnknownSetVarOption};
 
 #[derive(Default)]
 #[expect(
@@ -21,7 +22,7 @@ impl ConfigurationValidator for VariablesValidator {
         if let Some(entries) = config.directives.get("set_var") {
             ctx.used_directives.insert("set_var".to_string());
             for entry in entries {
-                Self::validate_set_var_entry(entry, ctx)?;
+                Self::validate_set_var_entry(entry)?;
             }
         }
 
@@ -39,7 +40,6 @@ impl ConfigurationValidator for VariablesValidator {
 impl VariablesValidator {
     fn validate_set_var_entry(
         entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
-        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
         let [source, regex, variable] = entry.args.as_slice() else {
             return Err(ConfigurationValidationError::from(format!(
@@ -49,30 +49,29 @@ impl VariablesValidator {
             .with_span(entry_span(entry)));
         };
 
-        for (label, arg) in [("source", source), ("regex", regex), ("variable", variable)] {
-            if !matches!(
-                arg,
-                ServerConfigurationValue::String(_, _)
-                    | ServerConfigurationValue::InterpolatedString(_, _)
-            ) {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `set_var` — the {label} argument must be a string"
-                ))
-                .with_span(entry_span(entry)));
-            }
-        }
-
-        if let ServerConfigurationValue::String(pattern, span) = regex
-            && let Err(e) = regex::Regex::new(pattern)
-        {
+        check_source(source).map_err(|error| {
+            ConfigurationValidationError::from(format!("Invalid source of `set_var`: {error}"))
+                .with_span(entry_span(entry))
+        })?;
+        let Some(pattern) = regex.as_str() else {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `set_var`: the regex must be a string without variables. Write `r\"...\"` if `{{` belongs to it",
+            )
+            .with_span(entry_span(entry)));
+        };
+        if let Err(e) = regex::Regex::new(pattern) {
             return Err(ConfigurationValidationError::from(format!(
                 "Invalid `set_var` — failed to compile regular expression: {e}"
             ))
-            .with_span(span.clone()));
+            .with_span(regex.span().cloned()));
         }
+        check_custom_name(variable).map_err(|error| {
+            ConfigurationValidationError::from(format!("Invalid variable of `set_var`: {error}"))
+                .with_span(entry_span(entry))
+        })?;
 
         if let Some(children) = &entry.children {
-            Self::validate_set_var_block(children, ctx)?;
+            Self::validate_set_var_block(children)?;
         }
 
         Ok(())
@@ -80,37 +79,25 @@ impl VariablesValidator {
 
     fn validate_set_var_block(
         block: &ServerConfigurationBlock,
-        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-        let mut sub = std::collections::HashSet::new();
         for (key, entries) in block.directives.iter() {
-            match key.as_str() {
-                "value" => {
-                    for entry in entries {
-                        Self::validate_value_entry(entry)?;
-                    }
-                }
-                "case_insensitive" | "negate" => {
-                    for entry in entries {
-                        Self::validate_boolean_entry(entry, key)?;
-                    }
-                }
-                _ => {
-                    return Err(ConfigurationValidationError::from(format!(
+            let option =
+                SetVarOption::try_from(key.as_str()).map_err(|UnknownSetVarOption| {
+                    ConfigurationValidationError::from(format!(
                         "Invalid `set_var` — unknown sub-directive `{key}` inside set_var block (recognized: {})",
-                        SET_VAR_BLOCK_DIRECTIVES.join(", ")
+                        SetVarOption::ALL.map(SetVarOption::name).join(", ")
                     ))
-                    .with_span(entries.first().and_then(entry_span)));
+                    .with_span(entries.first().and_then(entry_span))
+                })?;
+            for entry in entries {
+                match option {
+                    SetVarOption::Value => Self::validate_value_entry(entry)?,
+                    SetVarOption::CaseInsensitive | SetVarOption::Negate => {
+                        validate_flag(entry, option.name())?;
+                    }
                 }
             }
-            sub.insert(key.clone());
         }
-        ferric_core::check_unused_subdirectives!(
-            block,
-            sub,
-            &mut ctx.diagnostics,
-            ctx.scope.clone()
-        );
         Ok(())
     }
 
@@ -139,30 +126,6 @@ impl VariablesValidator {
         Ok(())
     }
 
-    fn validate_boolean_entry(
-        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
-        name: &str,
-    ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-        if !(0..=1).contains(&entry.args.len()) {
-            return Err(ConfigurationValidationError::from(format!(
-                "Invalid `{name}` inside set_var block — must have zero or one argument"
-            ))
-            .with_span(entry_span(entry)));
-        }
-
-        if !matches!(
-            entry.args.first(),
-            Some(ServerConfigurationValue::Boolean(_, _)) | None
-        ) {
-            return Err(ConfigurationValidationError::from(format!(
-                "Invalid `{name}` inside set_var block — must be a boolean"
-            ))
-            .with_span(entry_span(entry)));
-        }
-
-        Ok(())
-    }
-
     fn validate_log_field_entry(
         entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
@@ -174,28 +137,16 @@ impl VariablesValidator {
             .with_span(entry_span(entry)));
         };
 
-        if !matches!(
-            field_name,
-            ServerConfigurationValue::String(_, _)
-                | ServerConfigurationValue::InterpolatedString(_, _)
-        ) {
+        if field_name.as_str().is_none() {
             return Err(ConfigurationValidationError::from(
-                "Invalid `log_field` — the field name must be a string",
+                "Invalid `log_field` — the field name must be a string without variables",
             )
             .with_span(entry_span(entry)));
         }
 
-        if !matches!(
-            source,
-            ServerConfigurationValue::String(_, _)
-                | ServerConfigurationValue::InterpolatedString(_, _)
-        ) {
-            return Err(ConfigurationValidationError::from(
-                "Invalid `log_field` — the source must be a string or interpolated string",
-            )
-            .with_span(entry_span(entry)));
-        }
-
-        Ok(())
+        check_source(source).map_err(|error| {
+            ConfigurationValidationError::from(format!("Invalid source of `log_field`: {error}"))
+                .with_span(entry_span(entry))
+        })
     }
 }

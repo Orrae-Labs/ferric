@@ -12,7 +12,6 @@ mod validator;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferric_core::config::Variables;
 use ferric_core::config::validator::ConfigurationValidator;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
@@ -23,7 +22,7 @@ use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferric_http::span::HttpContextSpanExt;
 use ferric_observability::TraceAttributeValue;
 
-use crate::config::{LogFieldSource, parse_log_field_rules, parse_set_var_rules};
+use crate::config::{SetVarOption, evaluate_log_field_rules, evaluate_set_var_rules};
 use crate::validator::VariablesValidator;
 
 #[derive(Default)]
@@ -57,7 +56,7 @@ impl ModuleLoader for HttpVariablesModuleLoader {
             )
             .register(
                 Directive {
-                    name: "value",
+                    name: SetVarOption::Value.name(),
                     usage: "value <string>",
                     description: "This directive sets the variable value returned when set_var matches.",
                     applicable_protocols: Some(&["http"]),
@@ -68,7 +67,7 @@ impl ModuleLoader for HttpVariablesModuleLoader {
             )
             .register(
                 Directive {
-                    name: "case_insensitive",
+                    name: SetVarOption::CaseInsensitive.name(),
                     usage: "case_insensitive [bool]",
                     description: "This directive enables case-insensitive regex matching for set_var.",
                     applicable_protocols: Some(&["http"]),
@@ -79,7 +78,7 @@ impl ModuleLoader for HttpVariablesModuleLoader {
             )
             .register(
                 Directive {
-                    name: "negate",
+                    name: SetVarOption::Negate.name(),
                     usage: "negate [bool]",
                     description: "This directive inverts the set_var match condition.",
                     applicable_protocols: Some(&["http"]),
@@ -132,8 +131,7 @@ impl Stage<HttpContext> for VariablesStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        let rules = parse_set_var_rules(&ctx.configuration);
-        let mappings = config::evaluate_set_var_rules(rules, ctx);
+        let mappings = evaluate_set_var_rules(&ctx.configuration, ctx);
         let set_count = mappings.len();
         for (name, value) in mappings {
             ctx.variables.insert(name, value);
@@ -146,26 +144,10 @@ impl Stage<HttpContext> for VariablesStage {
     }
 
     async fn run_inverse(&self, ctx: &mut HttpContext) -> Result<(), PipelineError> {
-        let rules = parse_log_field_rules(&ctx.configuration);
-        if rules.is_empty() {
+        let resolved = evaluate_log_field_rules(&ctx.configuration, ctx);
+        if resolved.is_empty() {
             return Ok(());
         }
-
-        let resolved: Vec<(String, String)> = rules
-            .into_iter()
-            .filter_map(|rule| {
-                let value = match rule.source {
-                    LogFieldSource::Variable(name) => Variables::resolve(ctx, &name),
-                    LogFieldSource::Interpolated(parts) => {
-                        ferric_core::config::ServerConfigurationValue::InterpolatedString(
-                            parts, None,
-                        )
-                        .as_string_with_interpolations(ctx)
-                    }
-                };
-                value.map(|v| (rule.field_name, v))
-            })
-            .collect();
 
         let log_fields = custom_access_log_fields(ctx);
         for (field_name, value) in resolved {
@@ -552,7 +534,7 @@ mod tests {
         );
         assert_eq!(
             validate("set_var", make_entry(set_var_args(), Some(block))),
-            Err("Invalid `negate` inside set_var block — must be a boolean".to_string())
+            Err("Invalid `negate` - expected a boolean value".to_string())
         );
     }
 
@@ -594,10 +576,93 @@ mod tests {
                     None,
                 ),
             ),
-            Err(
-                "Invalid `log_field` — the source must be a string or interpolated string"
-                    .to_string()
-            )
+            Err("Invalid source of `log_field`: it must be a string".to_string())
         );
+    }
+
+    fn interpolated(name: &str) -> ServerConfigurationValue {
+        let part = ServerConfigurationInterpolatedStringPart::Variable(name.to_string());
+        ServerConfigurationValue::InterpolatedString(vec![part], None)
+    }
+
+    // Requirement: a rule that could never apply, or whose result nothing could read, is a
+    // configuration error.
+    #[test]
+    fn validator_refuses_arguments_that_cannot_work() {
+        for (index, value, is_valid) in [
+            (0, interpolated("request.host"), true),
+            (0, make_value_string("request.path"), false),
+            (1, interpolated("request.host"), false),
+            (2, interpolated("request.host"), false),
+            (2, make_value_string("request.host"), false),
+            (2, make_value_string("a b"), false),
+        ] {
+            let mut args = set_var_args();
+            args[index] = value.clone();
+            let result = validate("set_var", make_entry(args, None));
+            assert_eq!(result.is_ok(), is_valid, "{index} {value:?}");
+        }
+        for (field, source, is_valid) in [
+            (make_value_string("a"), interpolated("request.host"), true),
+            (
+                make_value_string("a"),
+                make_value_string("request.hots"),
+                false,
+            ),
+            (interpolated("request.host"), make_value_string("x"), false),
+        ] {
+            let result = validate("log_field", make_entry(vec![field, source], None));
+            assert_eq!(result.is_ok(), is_valid);
+        }
+    }
+
+    // Requirement (variables.md): `value` can have variables.
+    #[tokio::test]
+    async fn an_interpolated_value_is_resolved() {
+        let mut block = make_set_var_block(None, None, None);
+        Arc::make_mut(&mut block.directives).insert(
+            "value".to_string(),
+            vec![make_entry(vec![interpolated("request.uri.path")], None)],
+        );
+        let config = make_set_var_config("request.uri.path", "a", "x", Some(block));
+        let mut ctx = make_test_context("/a", Some(config));
+        VariablesStage.run(&mut ctx).await.unwrap();
+        assert_eq!(ctx.variables.get("x").map(String::as_str), Some("/a"));
+    }
+
+    // Requirement: the rules of an inner block come after those of the blocks around it, so
+    // that they win.
+    #[tokio::test]
+    async fn rules_of_inner_blocks_win() {
+        let mut config = LayeredConfiguration::new();
+        for scope in ["host", "location"] {
+            let block = make_set_var_block(Some(scope), None, None);
+            let set_var = make_set_var_config("request.uri.path", "a", "x", Some(block));
+            let log_field = make_log_field_config(vec![make_entry(
+                vec![
+                    make_value_string("scope"),
+                    ServerConfigurationValue::InterpolatedString(
+                        vec![ServerConfigurationInterpolatedStringPart::String(
+                            scope.to_string(),
+                        )],
+                        None,
+                    ),
+                ],
+                None,
+            )]);
+            let mut layer = ServerConfigurationBlock::clone(&set_var.layers[0]);
+            Arc::make_mut(&mut layer.directives).extend(
+                log_field.layers[0]
+                    .directives
+                    .iter()
+                    .map(|(name, entries)| (name.clone(), entries.clone())),
+            );
+            config.add_layer(Arc::new(layer));
+        }
+        let mut ctx = make_test_context("/a", Some(config));
+        VariablesStage.run(&mut ctx).await.unwrap();
+        assert_eq!(ctx.variables.get("x").map(String::as_str), Some("location"));
+        VariablesStage.run_inverse(&mut ctx).await.unwrap();
+        assert_eq!(string_log_field(&mut ctx, "scope"), Some("location"));
     }
 }

@@ -10,11 +10,11 @@ description: "The `set_var` and `log_field` directives for setting variables fro
 `set_var <source: string> <regex: string> <variable: string>` sets a variable when the source value matches the regular expression. On a match, the value defaults to `"1"`. Default: none.
 
 > [!note]
-> `set_var` is similar to Apache `SetEnvIf`. It evaluates a regex against a resolved variable and conditionally sets a new variable. Multiple `set_var` directives can target the same variable. Ferric evaluates them in declaration order, and the last match wins.
+> `set_var` is similar to Apache `SetEnvIf`. It evaluates a regex against a resolved variable and conditionally sets a new variable. Multiple `set_var` directives can target the same variable. Ferric evaluates those of outer blocks first and those of inner blocks, such as `location`, last, each in declaration order. The last match wins.
 
 | Sub-directive      | Arguments  | Description                                                             | Default |
 | ------------------ | ---------- | ----------------------------------------------------------------------- | ------- |
-| `value`            | `<string>` | Value to assign when the pattern matches.                               | `"1"`   |
+| `value`            | `<string>` | Value to assign when the pattern matches. It can have variables, such as `"{{request.host}}"`. | `"1"`   |
 | `case_insensitive` | `<bool>`   | Match the regex case-insensitively.                                     | `false` |
 | `negate`           | `<bool>`   | Set the variable when the pattern does not match.                       | `false` |
 
@@ -27,9 +27,15 @@ example.com {
 }
 ```
 
+The source is the name of a variable, or an interpolated string such as `"{{request.method}} {{request.uri.path}}"`. If a variable has no value, for example because the request does not have the header, the source is an empty string. These are configuration errors:
+
+- a source such as `request.path`, which looks like a built-in variable but is none
+- a regex with variables. Write one that contains `{{` as a raw string, such as `r"a{{2}}"`.
+- a variable name that is not a letter followed by letters, digits, `_`, `-`, and single dots, or that starts with `request.`, `server.`, `remote.`, `auth.`, `trace.`, `mtls.`, or `env.`
+
 ## `log_field`
 
-`log_field <field: string> <source: string>` maps a variable or interpolated value to a custom access log field. Ferric evaluates the field after it generates the response, so response-time variables are available. Default: none.
+`log_field <field: string> <source: string>` maps a variable or interpolated value to a custom access log field. Ferric evaluates the field after it generates the response, so response-time variables are available. If several rules have the same field, the last one of the innermost block wins. The field name cannot have variables. Default: none.
 
 > [!note]
 > The source can be a plain variable name such as `network_type`, or an interpolated string such as `"{{request.header.x_custom_header}}"`. Ferric resolves plain names through the `Variables` trait at runtime. It resolves interpolated strings at log time with the full variable resolution system, including request headers, URI components, and custom variables.
@@ -117,7 +123,7 @@ http * {
 
 ## Pipeline position
 
-`set_var` runs after client IP resolution and before URL rewriting and the `map` directive. Variables set by `set_var` are available for `map` evaluation, `rewrite` patterns, and all downstream pipeline stages.
+`set_var` runs after client IP resolution and before URL rewriting and the `map` directive. Variables set by `set_var` are available for `map` evaluation, `rewrite` replacements, and all downstream pipeline stages.
 
 `log_field` runs during the inverse (post-response) phase, after the content-generating stages such as reverse proxy, static file, and CGI have produced a response.
 
