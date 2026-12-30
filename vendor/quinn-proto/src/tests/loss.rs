@@ -1,4 +1,12 @@
+use std::any::Any;
+
+use parking_lot::Mutex;
+
 use super::*;
+use crate::{
+    congestion::{Controller, ControllerFactory, SendState},
+    connection::RttEstimator,
+};
 
 #[test]
 fn congestion() {
@@ -191,4 +199,102 @@ fn loss_probe_requests_immediate_ack() {
         stats_after_recovery.frame_tx.immediate_ack - stats_after_connect.frame_tx.immediate_ack,
         2
     );
+}
+
+/// The delivery rate of draft-cheng-iccrg-delivery-rate-estimation needs to know what is in flight
+/// when a packet is sent, and when the sender runs out of data (section 3.4).
+#[test]
+fn controller_hears_of_every_packet_and_of_missing_data() {
+    #[derive(Clone, Default)]
+    struct Recorder(Arc<Mutex<Vec<Event>>>);
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Event {
+        Sent { in_flight: u64 },
+        OutOfData { in_flight: u64 },
+        Acknowledged { bytes: u64 },
+    }
+
+    impl Controller for Recorder {
+        fn on_sent(&mut self, _now: Instant, _packet_number: u64, in_flight: u64) -> SendState {
+            self.0.lock().push(Event::Sent { in_flight });
+            SendState::default()
+        }
+
+        fn on_app_limited(&mut self, in_flight: u64) {
+            self.0.lock().push(Event::OutOfData { in_flight });
+        }
+
+        fn on_ack(
+            &mut self,
+            _now: Instant,
+            _sent: Instant,
+            bytes: u64,
+            _app_limited: bool,
+            _rtt: &RttEstimator,
+            _send_state: SendState,
+        ) {
+            self.0.lock().push(Event::Acknowledged { bytes });
+        }
+
+        fn on_congestion_event(&mut self, _: Instant, _: Instant, _: bool, _: u64) {}
+
+        fn on_mtu_update(&mut self, _new_mtu: u16) {}
+
+        fn window(&self) -> u64 {
+            WINDOW
+        }
+
+        fn clone_box(&self) -> Box<dyn Controller> {
+            Box::new(self.clone())
+        }
+
+        fn initial_window(&self) -> u64 {
+            WINDOW
+        }
+
+        fn into_any(self: Box<Self>) -> Box<dyn Any> {
+            self
+        }
+    }
+
+    impl ControllerFactory for Recorder {
+        fn build(self: Arc<Self>, _now: Instant, _current_mtu: u16) -> Box<dyn Controller> {
+            self.clone_box()
+        }
+    }
+
+    const WINDOW: u64 = 3600;
+
+    let _guard = subscribe();
+    let recorder = Recorder::default();
+    let mut transport = TransportConfig::default();
+    transport.mtu_discovery_config(None);
+    transport.congestion_controller_factory(Arc::new(recorder.clone()));
+    let mut config = client_config();
+    config.transport_config(Arc::new(transport));
+    let mut pair = Pair::default();
+    let (client_ch, _) = pair.connect_with(config);
+    pair.drive();
+    recorder.0.lock().clear();
+
+    // Four packets, of which three fit into the window
+    let stream = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
+    let written = pair.client_send(client_ch, stream).write(&[42; 4000]);
+    assert_eq!(written, Ok(4000));
+    pair.drive();
+    let events = mem::take(&mut *recorder.0.lock());
+    assert_eq!(
+        events.get(..4),
+        Some(
+            &[
+                Event::Sent { in_flight: 0 },
+                Event::Sent { in_flight: 1200 },
+                Event::Sent { in_flight: 2400 },
+                // The window was the limit until now
+                Event::Acknowledged { bytes: 1200 },
+            ][..]
+        )
+    );
+    assert_eq!(events.last(), Some(&Event::OutOfData { in_flight: 0 }));
 }

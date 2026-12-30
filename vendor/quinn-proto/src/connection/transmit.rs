@@ -131,6 +131,10 @@ impl Connection {
         let (mut num_datagrams, segment_size) = (batch.num_datagrams, batch.segment_size);
         self.finish_last_packet(now, batch, buf);
         self.app_limited = buf.is_empty() && !is_congestion_blocked;
+        if self.app_limited {
+            let in_flight = self.path.in_flight.bytes;
+            self.path.congestion.on_app_limited(in_flight);
+        }
 
         // Send MTU probe if necessary, but not before we know who gets it
         if buf.is_empty() && self.state.is_established() && self.path.validated {
@@ -515,11 +519,7 @@ impl Connection {
             builder.pad_to(to_u16(batch.segment_size));
         }
 
-        let last_packet_number = builder.exact_number;
         builder.finish_and_track(now, self, sent, buf);
-        self.path
-            .congestion
-            .on_sent(now, from_usize(buf.len()), last_packet_number);
     }
 
     /// Writes the frames of a packet that closes the connection

@@ -5,6 +5,7 @@ use tracing::{debug, trace, trace_span};
 use super::{Connection, spaces::SentPacket, write_frames::SentFrames};
 use crate::{
     ConnectionId, Instant, RESET_MIN_UNPREDICTABLE_LEN, TransportError, TransportErrorCode,
+    congestion::SendState,
     connection::ConnectionSide,
     frame::{self, Close, FrameStruct},
     packet::{
@@ -242,11 +243,18 @@ impl PacketBuilder {
             0
         };
 
+        let send_state = if size == 0 {
+            SendState::default()
+        } else {
+            let in_flight = conn.path.in_flight.bytes;
+            conn.path.congestion.on_sent(now, exact_number, in_flight)
+        };
         let packet = SentPacket {
             path_generation: conn.path.generation(),
             largest_acked: sent.largest_acked,
             time_sent: now,
             size,
+            send_state,
             ack_eliciting,
             is_ect: conn.path.sending_ecn && !sent.is_off_path,
             retransmits: sent.retransmits,

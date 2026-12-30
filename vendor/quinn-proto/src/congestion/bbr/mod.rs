@@ -11,7 +11,7 @@ use crate::congestion::bbr::min_max::MinMax;
 use crate::connection::RttEstimator;
 use crate::{Duration, Instant};
 
-use super::{BASE_DATAGRAM_SIZE, Controller, ControllerFactory};
+use super::{BASE_DATAGRAM_SIZE, Controller, ControllerFactory, SendState};
 
 mod bw_estimation;
 mod min_max;
@@ -27,7 +27,6 @@ pub struct Bbr {
     config: Arc<BbrConfig>,
     current_mtu: u64,
     max_bandwidth: BandwidthEstimation,
-    acked_bytes: u64,
     mode: Mode,
     loss_state: LossState,
     recovery_state: RecoveryState,
@@ -69,7 +68,6 @@ impl Bbr {
             config,
             current_mtu: u64::from(current_mtu),
             max_bandwidth: BandwidthEstimation::default(),
-            acked_bytes: 0,
             mode: Mode::Startup,
             loss_state: LossState::default(),
             recovery_state: RecoveryState::NotInRecovery,
@@ -312,8 +310,8 @@ impl Bbr {
         // time.
         if self.is_at_full_bandwidth {
             self.cwnd = target_window.min(self.cwnd + bytes_acked);
-        } else if (f64::from(self.cwnd_gain) < to_f64(target_window))
-            || (self.acked_bytes < self.init_cwnd)
+        } else if f64::from(self.cwnd_gain) < to_f64(target_window)
+            || self.max_bandwidth.delivered() < self.init_cwnd
         {
             // If the connection is not yet out of startup phase, do not decrease
             // the window.
@@ -382,69 +380,70 @@ impl Bbr {
 }
 
 impl Controller for Bbr {
-    fn on_sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64) {
-        self.max_sent_packet_number = last_packet_number;
-        self.max_bandwidth.on_sent(now, bytes);
+    fn on_sent(&mut self, now: Instant, packet_number: u64, in_flight: u64) -> SendState {
+        self.max_sent_packet_number = packet_number;
+        self.max_bandwidth.on_sent(now, in_flight)
+    }
+
+    fn on_app_limited(&mut self, in_flight: u64) {
+        // With less than a packet of room in the window, the window is the limit
+        if in_flight + self.current_mtu <= self.window() {
+            self.max_bandwidth.on_app_limited(in_flight);
+        }
     }
 
     fn on_ack(
         &mut self,
         now: Instant,
-        _sent: Instant,
+        sent: Instant,
         bytes: u64,
         app_limited: bool,
         rtt: &RttEstimator,
+        send_state: SendState,
     ) {
-        self.max_bandwidth
-            .on_ack(now, bytes, self.round_count, app_limited);
-        self.acked_bytes += bytes;
+        self.max_bandwidth.on_ack(now, sent, bytes, send_state);
         if self.is_min_rtt_expired(now, app_limited) || self.min_rtt > rtt.min() {
             self.min_rtt = rtt.min();
         }
     }
 
-    fn on_end_acks(
-        &mut self,
-        now: Instant,
-        in_flight: u64,
-        app_limited: bool,
-        largest_packet_num_acked: Option<u64>,
-    ) {
-        let bytes_acked = self.max_bandwidth.bytes_acked_this_window();
+    fn on_end_acks(&mut self, now: Instant, in_flight: u64, largest_packet_num_acked: Option<u64>) {
+        let Some(sample) = self.max_bandwidth.end_acks(now) else {
+            return;
+        };
+        let bytes_acked = sample.bytes;
+        if let Some(largest_acked_packet) = largest_packet_num_acked {
+            self.max_acked_packet_number = largest_acked_packet;
+        }
+
+        let is_round_start =
+            self.max_acked_packet_number > self.current_round_trip_end_packet_number;
+        if is_round_start {
+            self.current_round_trip_end_packet_number = self.max_sent_packet_number;
+            self.round_count += 1;
+        }
+
+        self.update_recovery_state(is_round_start);
+
+        self.max_bandwidth.update(&sample, self.round_count);
         let excess_acked = self.ack_aggregation.update_ack_aggregation_bytes(
             bytes_acked,
             now,
             self.round_count,
             self.max_bandwidth.get_estimate(),
         );
-        self.max_bandwidth.end_acks();
-        if let Some(largest_acked_packet) = largest_packet_num_acked {
-            self.max_acked_packet_number = largest_acked_packet;
-        }
-
-        let mut is_round_start = false;
-        if bytes_acked > 0 {
-            is_round_start =
-                self.max_acked_packet_number > self.current_round_trip_end_packet_number;
-            if is_round_start {
-                self.current_round_trip_end_packet_number = self.max_sent_packet_number;
-                self.round_count += 1;
-            }
-        }
-
-        self.update_recovery_state(is_round_start);
 
         if self.mode == Mode::ProbeBw {
             self.update_gain_cycle_phase(now, in_flight);
         }
 
         if is_round_start && !self.is_at_full_bandwidth {
-            self.check_if_full_bw_reached(app_limited);
+            self.check_if_full_bw_reached(sample.is_app_limited);
         }
 
         self.maybe_exit_startup_or_drain(now, in_flight);
 
-        self.maybe_enter_or_exit_probe_rtt(now, is_round_start, in_flight, app_limited);
+        self.maybe_enter_or_exit_probe_rtt(now, is_round_start, in_flight, sample.is_app_limited);
 
         // After the model is updated, recalculate the pacing rate and congestion window.
         self.calculate_pacing_rate();
@@ -642,10 +641,168 @@ const MIN_RTT_EXPIRY: Duration = Duration::from_secs(10);
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
     use super::*;
 
     fn bbr() -> Bbr {
         Bbr::new(Arc::new(BbrConfig::default()), 1200)
+    }
+
+    /// A path without loss, whose bottleneck lets one packet of 1200 bytes through in
+    /// `packet_time`, and a sender that always has data
+    struct Path {
+        now: Instant,
+        /// When a test has failed that waits for something
+        deadline: Instant,
+        packet_time: Duration,
+        round_trip_time: Duration,
+        packets_per_ack: usize,
+        /// When the bottleneck is done with the last packet
+        free_at: Instant,
+        in_flight: VecDeque<SentPacket>,
+        next_number: u64,
+    }
+
+    struct SentPacket {
+        number: u64,
+        sent: Instant,
+        send_state: SendState,
+        acknowledged: Instant,
+    }
+
+    impl Path {
+        /// 12 MB/s with a round-trip time of 50 ms, which has room for 500 packets
+        fn new() -> Self {
+            let now = Instant::now();
+            Self {
+                now,
+                deadline: now + Duration::from_mins(5),
+                packet_time: Duration::from_micros(100),
+                round_trip_time: Duration::from_millis(50),
+                packets_per_ack: 2,
+                free_at: now,
+                in_flight: VecDeque::new(),
+                next_number: 0,
+            }
+        }
+
+        fn send(&mut self, bbr: &mut Bbr) {
+            let send_state = bbr.on_sent(self.now, self.next_number, self.bytes_in_flight());
+            self.free_at = self.free_at.max(self.now) + self.packet_time;
+            self.in_flight.push_back(SentPacket {
+                number: self.next_number,
+                sent: self.now,
+                send_state,
+                acknowledged: self.free_at + self.round_trip_time,
+            });
+            self.next_number += 1;
+        }
+
+        /// The peer acknowledges some packets when the last of them arrives
+        fn acknowledge(&mut self, bbr: &mut Bbr) {
+            let count = self.packets_per_ack.min(self.in_flight.len());
+            self.now = self.in_flight[count - 1].acknowledged.max(self.now);
+            let rtt = RttEstimator::new(self.round_trip_time);
+            let mut largest = None;
+            for packet in self.in_flight.drain(..count) {
+                largest = Some(packet.number);
+                bbr.on_ack(
+                    self.now,
+                    packet.sent,
+                    PACKET,
+                    false,
+                    &rtt,
+                    packet.send_state,
+                );
+            }
+            bbr.on_end_acks(self.now, self.bytes_in_flight(), largest);
+        }
+
+        fn bytes_in_flight(&self) -> u64 {
+            PACKET * self.in_flight.len() as u64
+        }
+
+        fn run(&mut self, bbr: &mut Bbr, time: Duration) {
+            assert!(self.now < self.deadline, "still {:?}", bbr.mode);
+            let end = self.now + time;
+            while self.now < end {
+                let next_ack = self
+                    .in_flight
+                    .get(
+                        self.packets_per_ack
+                            .min(self.in_flight.len())
+                            .wrapping_sub(1),
+                    )
+                    .map(|packet| packet.acknowledged);
+                let has_room = self.bytes_in_flight() + PACKET <= bbr.window();
+                if has_room && next_ack.is_none_or(|next_ack| self.now <= next_ack) {
+                    self.send(bbr);
+                } else {
+                    self.acknowledge(bbr);
+                }
+            }
+        }
+    }
+
+    const PACKET: u64 = 1200;
+    /// The bandwidth-delay product of [`Path::new`]
+    const PATH_CAPACITY: u64 = 600_000;
+
+    fn is_close(value: u64, expected: u64) -> bool {
+        value.abs_diff(expected) <= expected / 20
+    }
+
+    /// Section 2.2 of the draft about delivery rates: the bandwidth is what arrived within a flight,
+    /// however many packets one acknowledgment covers.
+    #[test]
+    fn bandwidth_does_not_depend_on_the_packets_per_acknowledgment() {
+        for packets_per_ack in [1, 2, 10] {
+            let mut path = Path::new();
+            path.packets_per_ack = packets_per_ack;
+            let mut bbr = bbr();
+            path.run(&mut bbr, Duration::from_secs(3));
+            let estimate = bbr.max_bandwidth.get_estimate();
+            assert!(
+                is_close(estimate, 12_000_000),
+                "{packets_per_ack} per acknowledgment: {estimate}"
+            );
+        }
+    }
+
+    /// Section 4.1.1.2: the estimate is the maximum of the last 10 round trips.
+    #[test]
+    fn bandwidth_follows_the_path_in_both_directions() {
+        let mut path = Path::new();
+        let mut bbr = bbr();
+        path.run(&mut bbr, Duration::from_secs(3));
+        path.packet_time = Duration::from_millis(2);
+        path.run(&mut bbr, Duration::from_secs(60));
+        let estimate = bbr.max_bandwidth.get_estimate();
+        assert!(is_close(estimate, 600_000), "slower: {estimate}");
+        path.packet_time = Duration::from_micros(200);
+        path.run(&mut bbr, Duration::from_secs(60));
+        let estimate = bbr.max_bandwidth.get_estimate();
+        assert!(is_close(estimate, 6_000_000), "faster: {estimate}");
+    }
+
+    /// Section 4.1.1.4: what arrives while the sender has little to send does not lower the estimate.
+    #[test]
+    fn a_sender_without_data_keeps_the_estimate() {
+        let mut path = Path::new();
+        let mut bbr = bbr();
+        path.run(&mut bbr, Duration::from_secs(3));
+        while !path.in_flight.is_empty() {
+            path.acknowledge(&mut bbr);
+        }
+        let before = bbr.max_bandwidth.get_estimate();
+        assert!(is_close(before, 12_000_000), "{before}");
+        for _ in 0..50 {
+            bbr.on_app_limited(path.bytes_in_flight());
+            path.send(&mut bbr);
+            path.acknowledge(&mut bbr);
+        }
+        assert_eq!(bbr.max_bandwidth.get_estimate(), before);
     }
 
     /// A peer that acknowledges very fast and then does nothing for a day, on a path that seems to
@@ -655,45 +812,38 @@ mod tests {
         const PACKET: u64 = 65_535;
         let mut bbr = bbr();
         let mut now = Instant::now();
-        let mut rtt = RttEstimator::new(Duration::from_hours(1));
-        rtt.update(Duration::ZERO, Duration::from_hours(1));
+        let hour = Duration::from_hours(1);
+        let rtt = RttEstimator::new(hour);
         for number in 1..100 {
+            let sent = now;
+            let send_state = bbr.on_sent(sent, number, 0);
             now += Duration::from_nanos(1);
-            bbr.on_sent(now, PACKET, number);
-            bbr.on_ack(now, now, PACKET, false, &rtt);
-            bbr.on_end_acks(now, PACKET, false, Some(number));
+            bbr.on_ack(now, sent, PACKET, false, &rtt, send_state);
+            bbr.on_end_acks(now, 0, Some(number));
         }
         assert_eq!(
             bbr.max_bandwidth.get_estimate(),
             PACKET * 1_000_000_000,
             "one packet in a nanosecond"
         );
-        now += Duration::from_hours(24);
-        bbr.on_sent(now, PACKET, 100);
-        bbr.on_ack(now, now, PACKET, false, &rtt);
-        bbr.on_end_acks(now, PACKET, false, Some(100));
+        let send_state = bbr.on_sent(now, 100, 0);
+        bbr.on_ack(now + 24 * hour, now, PACKET, false, &rtt, send_state);
+        bbr.on_end_acks(now + 24 * hour, PACKET, Some(100));
         assert!(bbr.window() >= bbr.min_cwnd);
     }
 
     /// RFC 9002 section 7.6.2: persistent congestion takes the window to its minimum.
     #[test]
     fn persistent_congestion() {
-        let now = Instant::now();
+        let mut path = Path::new();
         let mut bbr = bbr();
         let before = bbr.window();
-        bbr.on_congestion_event(now, now, false, 1200);
+        bbr.on_congestion_event(path.now, path.now, false, 1200);
         assert_eq!(bbr.window(), before);
-        bbr.on_congestion_event(now, now, true, 1200);
+        bbr.on_congestion_event(path.now, path.now, true, 1200);
         assert_eq!(bbr.window(), bbr.min_cwnd);
         // It grows again with what is acknowledged
-        let rtt = RttEstimator::new(Duration::from_millis(100));
-        for number in 1..10 {
-            let now = now + number * Duration::from_millis(100);
-            bbr.on_sent(now, 60_000, number.into());
-            bbr.on_ack(now, now, 60_000, false, &rtt);
-            bbr.on_end_acks(now, 0, false, Some(number.into()));
-            assert!(bbr.window() <= bbr.min_cwnd + u64::from(number) * 60_000);
-        }
-        assert!(bbr.window() > bbr.min_cwnd);
+        path.run(&mut bbr, Duration::from_secs(3));
+        assert!(bbr.window() > PATH_CAPACITY, "{}", bbr.window());
     }
 }

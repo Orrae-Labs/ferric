@@ -2,7 +2,7 @@ use std::any::Any;
 use std::cmp;
 use std::sync::Arc;
 
-use super::{BASE_DATAGRAM_SIZE, Controller, ControllerFactory};
+use super::{BASE_DATAGRAM_SIZE, Controller, ControllerFactory, SendState};
 use crate::cast::{from_f64, to_f64};
 use crate::connection::RttEstimator;
 use crate::{Duration, Instant};
@@ -106,6 +106,7 @@ impl Controller for Cubic {
         bytes: u64,
         app_limited: bool,
         rtt: &RttEstimator,
+        _send_state: SendState,
     ) {
         if app_limited {
             self.state.app_limited_since.get_or_insert(now);
@@ -316,10 +317,24 @@ mod tests {
             let mut cubic = Cubic::new(Arc::new(CubicConfig::default()), start, MTU);
             cubic.on_congestion_event(start, start, false, 0);
             let limited = start + Duration::from_millis(100);
-            cubic.on_ack(limited, limited, BASE_DATAGRAM_SIZE, true, &rtt);
+            cubic.on_ack(
+                limited,
+                limited,
+                BASE_DATAGRAM_SIZE,
+                true,
+                &rtt,
+                SendState::default(),
+            );
             for number in 0..20 {
                 let now = limited + idle + number * Duration::from_millis(10);
-                cubic.on_ack(now, now, BASE_DATAGRAM_SIZE, false, &rtt);
+                cubic.on_ack(
+                    now,
+                    now,
+                    BASE_DATAGRAM_SIZE,
+                    false,
+                    &rtt,
+                    SendState::default(),
+                );
             }
             cubic.window
         };
@@ -336,7 +351,14 @@ mod tests {
         let window = cubic.window;
         let now = start + Duration::from_mins(1);
         for _ in 0..window / BASE_DATAGRAM_SIZE {
-            cubic.on_ack(now, now, BASE_DATAGRAM_SIZE, false, &rtt);
+            cubic.on_ack(
+                now,
+                now,
+                BASE_DATAGRAM_SIZE,
+                false,
+                &rtt,
+                SendState::default(),
+            );
         }
         assert!(cubic.window > window);
         assert!(cubic.window <= window * 3 / 2);
@@ -352,7 +374,14 @@ mod tests {
         cubic.on_congestion_event(start, start, false, 0);
         for number in 1..200 {
             let now = start + number * Duration::from_millis(1);
-            cubic.on_ack(now, now, BASE_DATAGRAM_SIZE, false, &rtt);
+            cubic.on_ack(
+                now,
+                now,
+                BASE_DATAGRAM_SIZE,
+                false,
+                &rtt,
+                SendState::default(),
+            );
             assert_eq!(cubic.window, from_f64(cubic.state.w_est));
         }
     }
@@ -368,7 +397,14 @@ mod tests {
         cubic.state.cwnd_inc = BASE_DATAGRAM_SIZE - 1;
         let window = cubic.window;
         let now = start + Duration::from_millis(1);
-        cubic.on_ack(now, now, BASE_DATAGRAM_SIZE, false, &rtt);
+        cubic.on_ack(
+            now,
+            now,
+            BASE_DATAGRAM_SIZE,
+            false,
+            &rtt,
+            SendState::default(),
+        );
         assert_eq!(cubic.window, window + BASE_DATAGRAM_SIZE);
         assert_ne!(cubic.state.cwnd_inc, 0);
     }
@@ -389,7 +425,14 @@ mod tests {
         // The increment must not overflow.
         let later = now + Duration::from_hours(240);
         for _ in 0..2 {
-            cubic.on_ack(later, later, BASE_DATAGRAM_SIZE, false, &rtt);
+            cubic.on_ack(
+                later,
+                later,
+                BASE_DATAGRAM_SIZE,
+                false,
+                &rtt,
+                SendState::default(),
+            );
         }
 
         assert_eq!(cubic.window, window + BASE_DATAGRAM_SIZE);

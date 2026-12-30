@@ -3,7 +3,9 @@ use std::{collections::BTreeMap, mem, ops::Bound};
 use thiserror::Error;
 
 use super::assembler::Assembler;
-use crate::{Instant, VarInt, connection::StreamsState, crypto::Keys, frame};
+use crate::{
+    Instant, VarInt, congestion::SendState, connection::StreamsState, crypto::Keys, frame,
+};
 
 mod dedup;
 mod packet_number_filter;
@@ -289,6 +291,8 @@ pub(super) struct SentPacket {
     /// framing overhead. Zero if this packet is not counted towards congestion control, i.e. not an
     /// "in flight" packet.
     pub(super) size: u16,
+    /// What the congestion controller wants to know when the packet is acknowledged
+    pub(super) send_state: SendState,
     /// Whether an acknowledgement is expected directly in response to this packet.
     pub(super) ack_eliciting: bool,
     /// Whether the packet was marked for ECN.

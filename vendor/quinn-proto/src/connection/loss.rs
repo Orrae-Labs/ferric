@@ -88,7 +88,6 @@ impl Connection {
         self.path.congestion.on_end_acks(
             now,
             self.path.in_flight.bytes,
-            self.app_limited,
             self.spaces[space].largest_acked_packet,
         );
 
@@ -179,6 +178,7 @@ impl Connection {
                 info.size.into(),
                 self.app_limited,
                 &self.path.rtt,
+                info.send_state,
             );
         }
 

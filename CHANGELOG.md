@@ -855,6 +855,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Large HTTP/3 downloads need less CPU time**: for each packet, the server walked over all data of the stream that was not acknowledged yet.
 - **HTTP/3 connections with a small congestion window reach their rate**: the pacing of packets lost a part of the time that had passed each time a packet arrived.
 - **Contradictory frames after the reset of a QUIC stream are refused**: a peer could reset a stream again with another error code, or send data beyond the length that its reset gave. Ferric ignored such frames. It now closes the connection with an error, as RFC 9000 describes (sections 4.5 and 13.3).
+- **HTTP/3 measures the speed of the network correctly**: BBR, the default congestion control, took a fraction of the rate when the client acknowledged several packets at once, and its estimate never fell when the network became slower.
 
 #### HTTP basic authentication
 

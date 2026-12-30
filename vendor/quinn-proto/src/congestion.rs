@@ -13,17 +13,30 @@ pub use cubic::{Cubic, CubicConfig};
 
 /// Common interface for different congestion controllers
 pub trait Controller: Send + Sync {
-    /// One or more packets were just sent
+    /// A packet that counts as in flight is about to be sent
+    ///
+    /// `in_flight` is the number of bytes in flight without it. The connection keeps the result, and
+    /// returns it with the acknowledgment of the packet.
     #[expect(
         unused_variables,
         reason = "the names tell an implementor what the arguments are"
     )]
-    fn on_sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64) {}
+    fn on_sent(&mut self, now: Instant, packet_number: u64, in_flight: u64) -> SendState {
+        SendState::default()
+    }
+
+    /// The connection could send more, but has nothing to send
+    #[expect(
+        unused_variables,
+        reason = "the names tell an implementor what the arguments are"
+    )]
+    fn on_app_limited(&mut self, in_flight: u64) {}
 
     /// Packet deliveries were confirmed
     ///
     /// `app_limited` indicates whether the connection was blocked on outgoing
     /// application data prior to receiving these acknowledgements.
+    /// `send_state` is what [`Self::on_sent`] returned for the packet.
     #[expect(
         unused_variables,
         reason = "the names tell an implementor what the arguments are"
@@ -35,6 +48,7 @@ pub trait Controller: Send + Sync {
         bytes: u64,
         app_limited: bool,
         rtt: &RttEstimator,
+        send_state: SendState,
     ) {
     }
 
@@ -43,13 +57,7 @@ pub trait Controller: Send + Sync {
         unused_variables,
         reason = "the names tell an implementor what the arguments are"
     )]
-    fn on_end_acks(
-        &mut self,
-        now: Instant,
-        in_flight: u64,
-        app_limited: bool,
-        largest_packet_num_acked: Option<u64>,
-    ) {
+    fn on_end_acks(&mut self, now: Instant, in_flight: u64, largest_packet_num_acked: Option<u64>) {
     }
 
     /// Packets were deemed lost or marked congested
@@ -80,6 +88,21 @@ pub trait Controller: Send + Sync {
 
     /// Returns Self for use in down-casting to extract implementation details
     fn into_any(self: Box<Self>) -> Box<dyn Any>;
+}
+
+/// What a [`Controller`] has to know about the time a packet was sent when it is acknowledged
+///
+/// The times are short to keep the state of a sent packet small.
+#[derive(Debug, Default, Copy, Clone)]
+pub struct SendState {
+    /// The bytes that had been acknowledged by then
+    delivered: u64,
+    /// The time since the last of these acknowledgments, rounded up
+    micros_since_delivery: u32,
+    /// The time since the newest packet of that acknowledgment was sent, rounded up
+    micros_since_first_sent: u32,
+    /// Whether the connection had run out of data within the round trip before
+    is_app_limited: bool,
 }
 
 /// Constructs controllers on demand
