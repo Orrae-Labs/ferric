@@ -57,9 +57,11 @@ fn a_loaded_certificate_is_queued_for_ocsp() {
     provider().execute(&mut ctx).unwrap();
 
     let mut ocsp = ferric_ocsp::take_ocsp_startup_state().unwrap();
-    let chain = ocsp.receiver.try_recv().unwrap();
+    let queued = ocsp.receiver.try_recv().unwrap().upgrade().unwrap();
     assert_eq!(
-        ocsp.host_map.read().get(chain.first().unwrap().as_ref()),
+        ocsp.host_map
+            .read()
+            .get(queued.cert.first().unwrap().as_ref()),
         Some(&"localhost".to_string())
     );
 }

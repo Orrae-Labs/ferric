@@ -28,13 +28,12 @@ pub(crate) async fn install_certified_key(
         .key_provider
         .load_private_key(private_key)?;
 
+    let certified_key = Arc::new(CertifiedKey::new(certs, signing_key));
     ferric_ocsp::on_certificate_installed(
         config.ocsp_handle.as_ref(),
         config.domains.first().map_or("", String::as_str),
-        &certs,
+        &certified_key,
     );
-
-    let certified_key = Arc::new(CertifiedKey::new(certs, signing_key));
     *config.certified_key_lock.write() = Some(Arc::clone(&certified_key));
     *config.error_message.write() = None;
 

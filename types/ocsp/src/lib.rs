@@ -28,7 +28,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::SystemTime;
 
 use ferric_observability::{
@@ -90,8 +90,8 @@ impl std::error::Error for AlreadyInitialized {}
 /// sender before `take_ocsp_startup_state` hands the receiver to the
 /// background task.
 struct GlobalState {
-    sender: mpsc::UnboundedSender<Vec<CertificateDer<'static>>>,
-    receiver: parking_lot::Mutex<Option<mpsc::UnboundedReceiver<Vec<CertificateDer<'static>>>>>,
+    sender: mpsc::UnboundedSender<Weak<CertifiedKey>>,
+    receiver: parking_lot::Mutex<Option<mpsc::UnboundedReceiver<Weak<CertifiedKey>>>>,
     cache: OcspCache,
     host_map: OcspHostMap,
     cancel_token: CancellationToken,
@@ -122,8 +122,9 @@ pub fn set_event_sink(event_sink: Arc<CompositeEventSink>) {
 
 /// What the OCSP background task needs to start.
 pub struct OcspStartupState {
-    /// Certificate chains queued for OCSP fetching.
-    pub receiver: mpsc::UnboundedReceiver<Vec<CertificateDer<'static>>>,
+    /// Certificates queued for OCSP fetching. Each one is in use for as long as
+    /// a TLS provider holds it.
+    pub receiver: mpsc::UnboundedReceiver<Weak<CertifiedKey>>,
     /// Shared OCSP response cache.
     pub cache: OcspCache,
     /// Hostname per certificate, for per-host metrics.
@@ -170,28 +171,21 @@ pub fn get_service_handle() -> OcspServiceHandle {
 /// Cheap to clone (`Arc`-backed channels and locks).
 #[derive(Clone)]
 pub struct OcspServiceHandle {
-    sender: mpsc::UnboundedSender<Vec<CertificateDer<'static>>>,
+    sender: mpsc::UnboundedSender<Weak<CertifiedKey>>,
     cache: OcspCache,
     host_map: OcspHostMap,
 }
 
 impl OcspServiceHandle {
-    /// Send a `Vec<CertificateDer<'static>>` to the background task for OCSP fetching.
-    pub fn preload(&self, cert: Vec<CertificateDer<'static>>) {
-        if !cert.is_empty() {
+    /// Sends a certificate to the background task, which keeps its response fresh
+    /// for as long as something holds `certified_key`. `hostname` is for the
+    /// per-host OCSP metrics.
+    pub fn preload(&self, certified_key: &Arc<CertifiedKey>, hostname: String) {
+        if let Some(leaf) = certified_key.cert.first() {
+            self.host_map.write().insert(leaf.to_vec(), hostname);
             // A send fails only after the background task has stopped.
-            let _service_stopped = self.sender.send(cert);
+            let _service_stopped = self.sender.send(Arc::downgrade(certified_key));
         }
-    }
-
-    /// Send a certificate chain to the background task with an associated hostname
-    /// for per-host OCSP metrics.
-    pub fn preload_with_host(&self, cert: Vec<CertificateDer<'static>>, hostname: String) {
-        if let Some(leaf) = cert.first() {
-            let leaf_bytes = leaf.to_vec();
-            self.host_map.write().insert(leaf_bytes, hostname);
-        }
-        self.preload(cert);
     }
 }
 
@@ -199,15 +193,16 @@ impl OcspServiceHandle {
 ///
 /// With a `handle`, this starts to fetch the OCSP response, so that it does not
 /// wait for the first handshake. Without one, stapling is off, and a certificate
-/// that needs it is reported.
+/// that needs it is reported. The provider has to resolve handshakes to this
+/// `certified_key`, because the response is refreshed only while it exists.
 pub fn on_certificate_installed(
     handle: Option<&OcspServiceHandle>,
     host: &str,
-    chain: &[CertificateDer<'static>],
+    certified_key: &Arc<CertifiedKey>,
 ) {
     if let Some(handle) = handle {
-        handle.preload_with_host(chain.to_vec(), host.to_string());
-    } else if chain.first().is_some_and(requires_stapling) {
+        handle.preload(certified_key, host.to_string());
+    } else if certified_key.cert.first().is_some_and(requires_stapling) {
         ferric_core::log_warn!(
             "The certificate for \"{host}\" has the OCSP Must-Staple extension, but OCSP stapling \
              is off, so clients can refuse it. Remove `ocsp false` from its TLS configuration."
@@ -243,7 +238,7 @@ fn requires_stapling(certificate: &CertificateDer<'_>) -> bool {
 pub struct OcspStapler {
     inner: Arc<dyn ResolvesServerCert>,
     cache: OcspCache,
-    sender: mpsc::UnboundedSender<Vec<CertificateDer<'static>>>,
+    sender: mpsc::UnboundedSender<Weak<CertifiedKey>>,
     host_map: OcspHostMap,
 }
 
@@ -280,7 +275,7 @@ impl OcspStapler {
         let Some(entry) = cached.get(leaf_bytes) else {
             drop(cached);
             // A send fails only after the background task has stopped.
-            let _service_stopped = self.sender.send(original_key.cert.clone());
+            let _service_stopped = self.sender.send(Arc::downgrade(&original_key));
             return original_key;
         };
         let ocsp = entry
@@ -363,7 +358,7 @@ mod tests {
         cache: HashMap<Vec<u8>, Option<CachedResponse>>,
     ) -> (
         OcspServiceHandle,
-        mpsc::UnboundedReceiver<Vec<CertificateDer<'static>>>,
+        mpsc::UnboundedReceiver<Weak<CertifiedKey>>,
     ) {
         let (sender, receiver) = mpsc::unbounded_channel();
         let handle = OcspServiceHandle {
@@ -399,10 +394,11 @@ mod tests {
     #[test]
     fn an_installed_certificate_is_queued() {
         let (handle, mut receiver) = handle(HashMap::new());
-        let chain = [b"leaf", b"root"].map(|der| CertificateDer::from(der.to_vec()));
+        let certified_key = certified_key(b"leaf");
 
-        on_certificate_installed(Some(&handle), "example.com", &chain);
-        assert_eq!(receiver.try_recv().unwrap(), chain);
+        on_certificate_installed(Some(&handle), "example.com", &certified_key);
+        let queued = receiver.try_recv().unwrap();
+        assert!(Arc::ptr_eq(&queued.upgrade().unwrap(), &certified_key));
         assert_eq!(
             handle.host_map.read().get(b"leaf".as_slice()).unwrap(),
             "example.com"
@@ -448,10 +444,9 @@ mod tests {
             None
         );
         assert!(receiver.try_recv().is_err());
-        assert_eq!(stapler.staple(certified_key(b"new"), now).ocsp, None);
-        assert_eq!(
-            receiver.try_recv().unwrap(),
-            [CertificateDer::from(b"new".to_vec())]
-        );
+        let new = certified_key(b"new");
+        assert_eq!(stapler.staple(Arc::clone(&new), now).ocsp, None);
+        let queued = receiver.try_recv().unwrap();
+        assert!(Arc::ptr_eq(&queued.upgrade().unwrap(), &new));
     }
 }

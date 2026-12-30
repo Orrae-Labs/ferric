@@ -861,6 +861,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **OCSP responses signed with RSASSA-PSS.** Ferric read the parameters of the signature from the key of the CA instead of from the signature (RFC 4055), so it refused such responses from a CA with an ordinary RSA key. An RSASSA-PSS key now also limits which signatures count.
 - **Responder certificates with another DER form.** Ferric checked the signature of a delegated OCSP responder certificate over a new encoding of it, which could differ from the bytes that the CA signed. It uses the received bytes now.
 - **`OCSP fetch failed` names every signer that was tried.** The message gives the reason for the CA and for each responder certificate in the response, not only the last one.
+- **No more OCSP requests for replaced certificates.** Ferric kept refreshing the response of a certificate that a renewal or a reload had replaced until it expired, and counted it in `ferric.ocsp.cached_certificates`. It stops about a minute after the last use now.
 
 #### Automatic TLS
 

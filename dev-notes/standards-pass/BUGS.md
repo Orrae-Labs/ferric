@@ -303,7 +303,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-ocsp-stapler
 
-- `modules/ocsp-stapler/src/background.rs` (medium confidence): A certificate that a renewal or a reload has replaced is tracked and its response refreshed until it expires, because nothing tells the background task which certificates the providers still use.
 - `modules/ocsp-stapler/src/fetch.rs:44` (high confidence): CertificateResult carries both certs and errors (rustls-native-certs-0.8.5/src/lib.rs:128-135; errors are per file). One unreadable file in the store throws away every native root that did load, and the code then logs 'no native root CAs available'. OCSP responders served under a private or OS-only root then fail TLS. The root_store.is_empty() error at line 75 can never fire after webpki roots are added.
 - `modules/ocsp-stapler/src/fetch.rs:244` (medium confidence): A response with nextUpdate before thisUpdate is malformed (RFC 6960), but unwrap_or_default turns it into a zero validity window and the response is cached anyway.
 

@@ -123,7 +123,7 @@ impl Provider<TlsContext> for TlsLocalProvider {
             config_with_tickets.cert_resolver =
                 Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, ocsp_handle));
         }
-        ferric_ocsp::on_certificate_installed(ocsp_handle.as_ref(), &host, &certified_key.cert);
+        ferric_ocsp::on_certificate_installed(ocsp_handle.as_ref(), &host, &certified_key);
 
         ctx.resolver = Some(Arc::new(TlsLocalResolver {
             config: Arc::new(config_with_tickets),

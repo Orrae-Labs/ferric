@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use ferric_observability::{
@@ -20,6 +20,7 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use rustls::sign::CertifiedKey;
 use rustls_pki_types::CertificateDer;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -35,6 +36,10 @@ use crate::telemetry::{emit_log, emit_metric};
 const LOG_TARGET: &str = "ferric-ocsp-stapler";
 
 const REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How long a certificate without a user is kept, so that a reload that installs
+/// it again finds its response.
+const UNUSED_GRACE_PERIOD: Duration = Duration::from_secs(60);
 
 /// How many fetches one responder gets at the same time. Each responder has its
 /// own limit, so that a slow one does not delay the fetches from others.
@@ -54,7 +59,7 @@ fn host_for_key(host_map: &OcspHostMap, key: &[u8]) -> String {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn background_ocsp_task(
-    mut receiver: mpsc::UnboundedReceiver<Vec<CertificateDer<'static>>>,
+    mut receiver: mpsc::UnboundedReceiver<Weak<CertifiedKey>>,
     cache: OcspCache,
     host_map: OcspHostMap,
     cancel_token: CancellationToken,
@@ -92,8 +97,8 @@ pub(crate) async fn background_ocsp_task(
             () = cancel_token.cancelled() => return,
             () = tokio::time::sleep(REFRESH_CHECK_INTERVAL) => {}
             message = receiver.recv() => match message {
-                Some(chain) => {
-                    register_chain(event_sink, chain, &mut tracked_certs, &mut responders);
+                Some(certified_key) => {
+                    register(event_sink, &certified_key, &mut tracked_certs, &mut responders);
                 }
                 None => return, // channel closed
             },
@@ -103,7 +108,7 @@ pub(crate) async fn background_ocsp_task(
         }
 
         let now = SystemTime::now();
-        forget_expired(now, &mut tracked_certs, &mut responders, &cache, &host_map);
+        forget_unneeded(now, &mut tracked_certs, &mut responders, &cache, &host_map);
         for (key, tracked_cert) in &mut tracked_certs {
             if tracked_cert.phase.is_due(now) {
                 tracked_cert.phase = Phase::Fetching;
@@ -203,28 +208,30 @@ fn finish_fetch(
     };
 }
 
-/// Forgets expired certificates, which clients refuse with and without a staple.
-/// A renewed certificate stays until then, because it may still be in use.
-fn forget_expired(
+/// Forgets expired certificates, which clients refuse with and without a staple,
+/// and those that no TLS provider uses any more.
+fn forget_unneeded(
     now: SystemTime,
     tracked_certs: &mut HashMap<Vec<u8>, TrackedCert>,
     responders: &mut HashMap<String, Arc<Semaphore>>,
     cache: &OcspCache,
     host_map: &OcspHostMap,
 ) {
-    let expired: Vec<_> = tracked_certs
-        .extract_if(|_, tracked_cert| tracked_cert.is_expired_at(now))
+    let unneeded: Vec<_> = tracked_certs
+        .extract_if(|_, tracked_cert| {
+            tracked_cert.is_expired_at(now) || tracked_cert.is_abandoned_at(now)
+        })
         .collect();
-    if expired.is_empty() {
+    if unneeded.is_empty() {
         return;
     }
     let mut cache = cache.write();
     let mut host_map = host_map.write();
-    for (key, _) in &expired {
+    for (key, _) in &unneeded {
         cache.remove(key);
         host_map.remove(key);
     }
-    drop((cache, host_map, expired));
+    drop((cache, host_map, unneeded));
     responders.retain(|_, responder| Arc::strong_count(responder) > 1);
 }
 
@@ -235,11 +242,32 @@ struct TrackedCert {
     /// Limits the fetches from the responder of the certificate, if it names one.
     responder: Option<Arc<Semaphore>>,
     phase: Phase,
+    /// The keys with this certificate that TLS providers got. A reload gives
+    /// the same certificate another key.
+    users: Vec<Weak<CertifiedKey>>,
+    /// Since when a check has found no user.
+    unused_since: Option<SystemTime>,
 }
 
 impl TrackedCert {
     fn is_expired_at(&self, now: SystemTime) -> bool {
         self.expires_at.is_some_and(|expires_at| expires_at < now)
+    }
+
+    fn add_user(&mut self, certified_key: &Weak<CertifiedKey>) {
+        if !self.users.iter().any(|user| user.ptr_eq(certified_key)) {
+            self.users.push(Weak::clone(certified_key));
+        }
+    }
+
+    /// Whether the certificate has had no user for `UNUSED_GRACE_PERIOD`.
+    fn is_abandoned_at(&mut self, now: SystemTime) -> bool {
+        self.users.retain(|user| user.strong_count() > 0);
+        if !self.users.is_empty() {
+            self.unused_since = None;
+            return false;
+        }
+        *self.unused_since.get_or_insert(now) + UNUSED_GRACE_PERIOD <= now
     }
 }
 
@@ -260,23 +288,31 @@ impl Phase {
     }
 }
 
-/// Starts tracking a certificate chain the first time it is seen and schedules
-/// an immediate OCSP fetch for it.
-fn register_chain(
+/// Records that `certified_key` is in use. The first time that its certificate
+/// is seen, this starts to track it and schedules an immediate OCSP fetch.
+fn register(
     event_sink: &CompositeEventSink,
-    chain: Vec<CertificateDer<'static>>,
+    certified_key: &Weak<CertifiedKey>,
     tracked_certs: &mut HashMap<Vec<u8>, TrackedCert>,
     responders: &mut HashMap<String, Arc<Semaphore>>,
 ) {
+    // The provider can have replaced it in the meantime.
+    let Some(chain) = certified_key.upgrade().map(|key| key.cert.clone()) else {
+        return;
+    };
     let Some(leaf) = chain.first() else {
         return;
     };
-    let Entry::Vacant(slot) = tracked_certs.entry(leaf.to_vec()) else {
-        return;
+    let slot = match tracked_certs.entry(leaf.to_vec()) {
+        Entry::Occupied(mut tracked_cert) => {
+            tracked_cert.get_mut().add_user(certified_key);
+            return;
+        }
+        Entry::Vacant(slot) => slot,
     };
     let expires_at = cert::expiry(&chain);
     // Each handshake with a certificate that is still used after its expiry
-    // comes here, because `forget_expired` leaves nothing in the cache.
+    // comes here, because `forget_unneeded` leaves nothing in the cache.
     if expires_at.is_some_and(|expires_at| expires_at < SystemTime::now()) {
         return;
     }
@@ -301,6 +337,8 @@ fn register_chain(
         chain,
         responder,
         phase: Phase::Due(SystemTime::now() - Duration::from_secs(1)),
+        users: vec![Weak::clone(certified_key)],
+        unused_since: None,
     });
 }
 
@@ -495,7 +533,26 @@ mod tests {
     use super::*;
     use crate::crypto::CertIdHash;
     use crate::test_pki::{Entry, TestPki};
+    use rustls::sign::{Signer, SigningKey};
+    use rustls::{SignatureAlgorithm, SignatureScheme};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Debug)]
+    struct UnusedKey;
+
+    impl SigningKey for UnusedKey {
+        fn choose_scheme(&self, _offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+            None
+        }
+
+        fn algorithm(&self) -> SignatureAlgorithm {
+            SignatureAlgorithm::ECDSA
+        }
+    }
+
+    fn certified_key(chain: Vec<CertificateDer<'static>>) -> Arc<CertifiedKey> {
+        Arc::new(CertifiedKey::new(chain, Arc::new(UnusedKey)))
+    }
 
     fn leaf_and_issuer(pki: &TestPki) -> Vec<CertificateDer<'static>> {
         [&pki.leaf, &pki.issuer]
@@ -518,15 +575,21 @@ mod tests {
         let short_lived = CertificateDer::from(rasn::der::encode(&short_lived).unwrap());
         let long_lived = leaf_and_issuer(&pki);
         let long_lived_key = long_lived.first().unwrap().to_vec();
-        for chain in [vec![short_lived], long_lived] {
-            let key = chain.first().unwrap().to_vec();
-            register_chain(&event_sink, chain, &mut tracked_certs, &mut responders);
+        let certified_keys = [vec![short_lived], long_lived].map(certified_key);
+        for certified_key in &certified_keys {
+            let key = certified_key.cert.first().unwrap().to_vec();
+            register(
+                &event_sink,
+                &Arc::downgrade(certified_key),
+                &mut tracked_certs,
+                &mut responders,
+            );
             cache.write().insert(key.clone(), None);
             host_map.write().insert(key, "example.com".to_string());
         }
 
         for (now, kept) in [(now, 2), (now + 2 * hour, 1)] {
-            forget_expired(now, &mut tracked_certs, &mut responders, &cache, &host_map);
+            forget_unneeded(now, &mut tracked_certs, &mut responders, &cache, &host_map);
             assert_eq!(tracked_certs.len(), kept);
             assert_eq!(cache.read().len(), kept);
             assert_eq!(host_map.read().len(), kept);
@@ -536,13 +599,55 @@ mod tests {
 
         let (_, expired) = pki.delegate(now - 2 * hour, now - hour);
         let expired = CertificateDer::from(rasn::der::encode(&expired).unwrap());
-        register_chain(
+        register(
             &event_sink,
-            vec![expired],
+            &Arc::downgrade(&certified_key(vec![expired])),
             &mut tracked_certs,
             &mut responders,
         );
         assert_eq!(tracked_certs.len(), 1);
+    }
+
+    // Requirement: a replaced certificate is not refreshed until it expires, but
+    // one that a reload installs again keeps its response.
+    #[test]
+    fn a_certificate_without_a_user_is_forgotten() {
+        let event_sink = CompositeEventSink::new(Vec::new());
+        let start = SystemTime::now();
+        let minute = Duration::from_mins(1);
+        let (mut tracked_certs, mut responders) = (HashMap::new(), HashMap::new());
+        let (cache, host_map) = (OcspCache::default(), OcspHostMap::default());
+        let chain = leaf_and_issuer(&TestPki::new());
+        cache.write().insert(chain.first().unwrap().to_vec(), None);
+
+        let mut in_use = certified_key(chain.clone());
+        register(
+            &event_sink,
+            &Arc::downgrade(&in_use),
+            &mut tracked_certs,
+            &mut responders,
+        );
+        let mut is_tracked_at = |tracked_certs: &mut HashMap<_, _>, now| {
+            forget_unneeded(now, tracked_certs, &mut responders, &cache, &host_map);
+            assert_eq!(tracked_certs.len(), cache.read().len());
+            !tracked_certs.is_empty()
+        };
+        assert!(is_tracked_at(&mut tracked_certs, start + 10 * minute));
+
+        // A reload replaces the key object.
+        in_use = certified_key(chain);
+        assert!(is_tracked_at(&mut tracked_certs, start + 20 * minute));
+        register(
+            &event_sink,
+            &Arc::downgrade(&in_use),
+            &mut tracked_certs,
+            &mut HashMap::new(),
+        );
+        assert!(is_tracked_at(&mut tracked_certs, start + 30 * minute));
+
+        drop(in_use);
+        assert!(is_tracked_at(&mut tracked_certs, start + 40 * minute));
+        assert!(!is_tracked_at(&mut tracked_certs, start + 41 * minute));
     }
 
     // Requirement: a response that is due for a refresh when it arrives does
@@ -553,7 +658,8 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let pki = TestPki::with_responder(&url);
         let (sender, receiver) = mpsc::unbounded_channel();
-        sender.send(leaf_and_issuer(&pki)).unwrap();
+        let in_use = certified_key(leaf_and_issuer(&pki));
+        sender.send(Arc::downgrade(&in_use)).unwrap();
         let cache = OcspCache::default();
         let task = tokio::spawn(background_ocsp_task(
             receiver,
@@ -620,12 +726,15 @@ mod tests {
         });
 
         let (sender, receiver) = mpsc::unbounded_channel();
-        for _ in 0..=MAX_FETCHES_PER_RESPONDER {
-            let pki = TestPki::with_responder(&hanging_url);
-            sender.send(leaf_and_issuer(&pki)).unwrap();
-        }
         let key = chain.first().unwrap().to_vec();
-        sender.send(chain).unwrap();
+        let in_use: Vec<_> = (0..=MAX_FETCHES_PER_RESPONDER)
+            .map(|_| leaf_and_issuer(&TestPki::with_responder(&hanging_url)))
+            .chain([chain])
+            .map(certified_key)
+            .collect();
+        for certified_key in &in_use {
+            sender.send(Arc::downgrade(certified_key)).unwrap();
+        }
 
         let cache = OcspCache::default();
         let task = tokio::spawn(background_ocsp_task(

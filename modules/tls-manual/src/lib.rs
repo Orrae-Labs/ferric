@@ -61,13 +61,13 @@ impl Provider<TlsContext> for TlsManualProvider {
             )
         })?;
 
-        let certified_key = CertifiedKey::new(
+        let certified_key = Arc::new(CertifiedKey::new(
             certs,
             config_builder
                 .crypto_provider()
                 .key_provider
                 .load_private_key(private_key)?,
-        );
+        ));
         certified_key.keys_match().map_err(|error| {
             invalid_input(format!(
                 "Cannot use the certificate and the private key of \"{host}\" together: {error}"
@@ -75,7 +75,7 @@ impl Provider<TlsContext> for TlsManualProvider {
         })?;
         self.mounted.add(host.clone(), &certified_key.cert);
 
-        let resolver: Arc<SingleCertAndKey> = Arc::new(certified_key.clone().into());
+        let resolver: Arc<SingleCertAndKey> = Arc::new(Arc::clone(&certified_key).into());
         let mut config_with_tickets = config_builder.with_cert_resolver(resolver);
 
         resumption.apply_to(&mut config_with_tickets);
@@ -95,7 +95,7 @@ impl Provider<TlsContext> for TlsManualProvider {
             config_with_tickets.cert_resolver =
                 Arc::new(ferric_ocsp::OcspStapler::new(inner_resolver, ocsp_handle));
         }
-        ferric_ocsp::on_certificate_installed(ocsp_handle.as_ref(), &host, &certified_key.cert);
+        ferric_ocsp::on_certificate_installed(ocsp_handle.as_ref(), &host, &certified_key);
 
         let config = Arc::new(config_with_tickets);
 
@@ -228,7 +228,7 @@ mod tests {
 
     use super::*;
 
-    fn load(directives: &[(&str, &std::path::Path)]) -> Result<(), String> {
+    fn load(directives: &[(&str, &std::path::Path)]) -> Result<TlsContext, String> {
         let directives = directives.iter().map(|(name, path)| {
             let path = path.to_str().unwrap().to_string();
             let entry = ServerConfigurationDirectiveEntry {
@@ -254,7 +254,35 @@ mod tests {
         let mounted = Arc::new(MountedCertificates::new(CertificateProvider::Manual));
         TlsManualProvider { mounted }
             .execute(&mut ctx)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(ctx)
+    }
+
+    // Requirement: the OCSP response of a loaded certificate is fetched at
+    // startup, and refreshed for as long as its resolver exists.
+    #[test]
+    fn a_loaded_certificate_is_in_use_for_ocsp() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::default()
+            .self_signed(&key)
+            .unwrap();
+        let (cert_path, key_path) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+        std::fs::write(&cert_path, certificate.pem()).unwrap();
+        std::fs::write(&key_path, key.serialize_pem()).unwrap();
+
+        let ctx = load(&[("cert", &cert_path), ("key", &key_path)]).unwrap();
+        let mut ocsp = ferric_ocsp::take_ocsp_startup_state().unwrap();
+        // The other test also loads certificates.
+        let certified_key = std::iter::from_fn(|| ocsp.receiver.try_recv().ok()).find(|queued| {
+            queued
+                .upgrade()
+                .is_some_and(|queued| queued.cert.first() == Some(certificate.der()))
+        });
+        let certified_key = certified_key.unwrap();
+        assert!(certified_key.strong_count() > 0);
+        drop(ctx);
+        assert_eq!(certified_key.strong_count(), 0);
     }
 
     // Requirement: an error names the parameter or the file that is wrong.
@@ -292,7 +320,7 @@ mod tests {
                 .into_iter()
                 .map(|(name, path)| (name, path.as_path()))
                 .collect();
-            let error = load(&directives).unwrap_err();
+            let error = load(&directives).err().unwrap();
             assert!(error.contains(expected), "{error}");
         }
     }

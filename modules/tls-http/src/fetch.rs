@@ -418,12 +418,12 @@ impl OnDemandHost {
     }
 
     /// Prepares OCSP stapling for the new certificate of `sni`.
-    fn prepare_ocsp(&self, sni: &str, certified_key: &CertifiedKey) {
+    fn prepare_ocsp(&self, sni: &str, certified_key: &Arc<CertifiedKey>) {
         let ocsp_handle = self
             .config
             .is_ocsp_enabled
             .then(ferric_ocsp::get_service_handle);
-        ferric_ocsp::on_certificate_installed(ocsp_handle.as_ref(), sni, &certified_key.cert);
+        ferric_ocsp::on_certificate_installed(ocsp_handle.as_ref(), sni, certified_key);
     }
 }
 
@@ -806,7 +806,7 @@ async fn poll_cert_once(polled: &PolledHost, event_sink: &Arc<CompositeEventSink
                 &new,
             );
             if is_changed {
-                ferric_ocsp::on_certificate_installed(polled.ocsp_handle.as_ref(), host, &new.cert);
+                ferric_ocsp::on_certificate_installed(polled.ocsp_handle.as_ref(), host, &new);
                 *polled.certified_key.write() = Some(new.clone());
                 report_refresh(event_sink, host, &new);
             }
