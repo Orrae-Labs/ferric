@@ -852,6 +852,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Paths that are not UTF-8 reach the application unchanged**: if `root` is a relative path or contains `..`, and a directory in the real path has a name that is not UTF-8, Ferric replaced a part of that name in `SCRIPT_FILENAME`, `SCRIPT_NAME`, `DOCUMENT_ROOT` and `PATH_TRANSLATED`, so CGI and FastCGI applications did not find the script. They now get the exact bytes on Unix.
 - **`REMOTE_HOST` is set**: applications got only `REMOTE_ADDR` and `REMOTE_PORT`. `REMOTE_HOST` now has the address of the client as well, because Ferric doesn't look up its name.
 - **A CGI program is stopped also if Windows does not tell whether it runs**: when the check for the end of a program failed, Ferric took the program for ended and did not stop it, so it could go on after its client had disconnected or its time had run out. Ferric now stops it, and logs the error.
+- **Headers with other bytes than UTF-8 reach the application unchanged**: Ferric replaced such bytes in a request header, for example the `é` of an old Latin-1 client, with the replacement character `U+FFFD`. On Unix, CGI, FastCGI and SCGI applications now get the bytes that the client sent.
 
 #### FastCGI
 

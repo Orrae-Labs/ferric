@@ -148,27 +148,22 @@ impl CgiBuilder {
         B::Error: Into<std::io::Error>,
     {
         let (parts, body) = request.into_parts();
-        self.set(
-            "QUERY_STRING",
-            parts.uri.query().unwrap_or_default().to_string(),
-        );
-        self.set("REQUEST_METHOD", parts.method.to_string());
-        self.inner
-            .entry("REQUEST_URI".to_string())
-            .or_insert_with(|| request_uri(&parts.uri).into());
-        self.set(
-            "SERVER_PROTOCOL",
-            match parts.version {
-                http::Version::HTTP_09 => "HTTP/0.9",
-                http::Version::HTTP_10 => "HTTP/1.0",
-                http::Version::HTTP_11 => "HTTP/1.1",
-                http::Version::HTTP_2 => "HTTP/2.0",
-                http::Version::HTTP_3 => "HTTP/3.0",
-                _ => "HTTP/Unknown",
-            },
-        );
+        let protocol = match parts.version {
+            http::Version::HTTP_09 => "HTTP/0.9",
+            http::Version::HTTP_10 => "HTTP/1.0",
+            http::Version::HTTP_11 => "HTTP/1.1",
+            http::Version::HTTP_2 => "HTTP/2.0",
+            http::Version::HTTP_3 => "HTTP/3.0",
+            _ => "HTTP/Unknown",
+        };
+        let query = parts.uri.query().unwrap_or_default().to_string();
+        self = self
+            .var_noreplace("QUERY_STRING", query)
+            .var_noreplace("REQUEST_METHOD", parts.method.to_string())
+            .var_noreplace("REQUEST_URI", request_uri(&parts.uri))
+            .var_noreplace("SERVER_PROTOCOL", protocol.to_string());
         for (header_name, header_value) in &parts.headers {
-            let value = String::from_utf8_lossy(header_value.as_bytes());
+            let value = header_text(header_value);
             let variable = match *header_name {
                 http::header::CONTENT_LENGTH => "CONTENT_LENGTH".to_string(),
                 http::header::CONTENT_TYPE => "CONTENT_TYPE".to_string(),
@@ -178,13 +173,13 @@ impl CgiBuilder {
                         // See https://stackoverflow.com/a/1801191
                         let is_cookie = *header_name == http::header::COOKIE;
                         values.push(if is_cookie { "; " } else { ", " });
-                        values.push(value.as_ref());
+                        values.push(value);
                         continue;
                     }
                     variable
                 }
             };
-            self.inner.insert(variable, value.into_owned().into());
+            self.inner.insert(variable, value);
         }
         self.set("GATEWAY_INTERFACE", "CGI/1.1");
         (
@@ -212,6 +207,15 @@ fn header_variable(name: &http::HeaderName) -> String {
         }
     });
     "HTTP_".chars().chain(name).collect()
+}
+
+/// The value of a header with its exact bytes. Variables are Unicode on systems other than Unix,
+/// where U+FFFD replaces the bytes that are not UTF-8.
+fn header_text(value: &http::HeaderValue) -> OsString {
+    cfg_select! {
+        unix => <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(value.as_bytes()).to_owned(),
+        _ => String::from_utf8_lossy(value.as_bytes()).into_owned().into(),
+    }
 }
 
 /// The bytes of a value for an application behind a socket. On Unix, these are the exact ones.
@@ -336,6 +340,49 @@ mod tests {
                 value.map(OsString::from),
                 "{name}"
             );
+        }
+    }
+
+    // Requirement: a program gets the bytes of a header as the client sent them.
+    #[cfg(unix)]
+    #[test]
+    fn a_header_keeps_its_bytes() {
+        let value = |bytes| http::HeaderValue::from_bytes(bytes).unwrap();
+        let request = http::Request::builder()
+            .header("x-foo", value(b"caf\xe9"))
+            .header("x-foo", value(b"\xff"))
+            .body(String::new())
+            .unwrap();
+        let request = request.map(|body| body.map_err(std::io::Error::other));
+        let (environment, _) = CgiBuilder::new().build(request);
+        let received = variable(&environment, "HTTP_X_FOO").unwrap();
+        assert_eq!(variable_bytes(&received).unwrap(), b"caf\xe9, \xff");
+    }
+
+    // Requirement: the server can replace what describes the request, but not the variable that
+    // tells programs that they run for a web server.
+    #[test]
+    fn given_variables_replace_those_of_the_request() {
+        let request = http::Request::new(String::new());
+        let request = request.map(|body| body.map_err(std::io::Error::other));
+        let names = [
+            "QUERY_STRING",
+            "REQUEST_METHOD",
+            "REQUEST_URI",
+            "SERVER_PROTOCOL",
+            "GATEWAY_INTERFACE",
+        ];
+        let builder = names.iter().fold(CgiBuilder::new(), |builder, name| {
+            builder.var(name, "given".to_string())
+        });
+        let (environment, _) = builder.build(request);
+        for name in names {
+            let expected = if name == "GATEWAY_INTERFACE" {
+                "CGI/1.1"
+            } else {
+                "given"
+            };
+            assert_eq!(variable(&environment, name).unwrap(), expected, "{name}");
         }
     }
 
