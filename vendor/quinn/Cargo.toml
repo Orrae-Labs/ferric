@@ -19,11 +19,9 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/quinn-rs/quinn"
 
 [features]
-bloom = ["proto/bloom"]
 default = [
     "log",
     "runtime-tokio",
-    "bloom",
 ]
 # The validated module of AWS-LC
 fips = ["proto/fips"]
