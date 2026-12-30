@@ -129,6 +129,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### HTTP cache
 
 - **Breaking: caches on disk start empty after a change of their format**: with `persist`, Ferric no longer reads files that another version wrote in another format. It logs a warning for the zone, starts with an empty cache and writes new files. All zones start empty once after this update.
+- **`stale-while-revalidate` in the background**: the first client in the window gets the stale response at once too, and Ferric refreshes it afterwards. It had to wait for the upstream before. When the upstream then answers with a response that can't be stored, Ferric removes the stale one. An answer that can be about that one client, such as a `403`, does not remove a public page. Each refresh ends after `timeout`, and at most 64 run at once.
+- **`ttl` in `Cache-Status`**: it says in how many seconds the stored response expires, and is negative for a stale one. It replaces `age`, which RFC 9211 doesn't have. The `Age` header still has the age.
 
 #### CGI, FastCGI and SCGI
 

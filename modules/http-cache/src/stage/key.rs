@@ -24,7 +24,7 @@ const MAX_PRIVATE_KEY_COOKIES: usize = 8;
 const MAX_PRIVATE_KEY_COOKIE_VALUE_LEN: usize = 256;
 
 /// The host that a request is for.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RequestHost {
     /// The hostname in the form that selects the host block, without a port.
     Named(String),

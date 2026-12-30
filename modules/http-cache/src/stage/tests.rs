@@ -1687,9 +1687,14 @@ fn a_zone_that_is_no_longer_configured_is_released() {
 
 #[test]
 fn an_only_if_cached_504_does_not_keep_the_fetch_lead() {
-    for cache_control in [
-        "public, max-age=0",
-        "public, max-age=0, stale-while-revalidate=600",
+    // RFC 9111 section 5.2.1.7: the answer is a stored response, and the stale one can
+    // be used in its window.
+    for (cache_control, expected) in [
+        ("public, max-age=0", http::StatusCode::GATEWAY_TIMEOUT),
+        (
+            "public, max-age=0, stale-while-revalidate=600",
+            http::StatusCode::OK,
+        ),
     ] {
         block_on(async move {
             let stage = test_stage();
@@ -1705,7 +1710,8 @@ fn an_only_if_cached_504_does_not_keep_the_fetch_lead() {
             let unused = upstream_response(http::StatusCode::OK, &[], "unused");
             let (asked_upstream, status, _) = exchange(&stage, &mut ctx, unused).await;
             assert!(!asked_upstream);
-            assert_eq!(status, http::StatusCode::GATEWAY_TIMEOUT);
+            assert_eq!(status, expected);
+            assert!(ctx.background.is_none());
 
             let zone = CacheZoneId::Host("example.com".to_string());
             let store = stage.get_or_create_zone(&zone, &ctx.configuration).await;
@@ -3096,12 +3102,6 @@ fn client_preconditions_count_for_a_page_served_while_it_is_revalidated() {
         let page = upstream_response(http::StatusCode::OK, &stored, "page");
         exchange(&stage, &mut cached_context("/page", &[]), page).await;
 
-        // The first request leads the revalidation while the second is answered.
-        let mut leader = cached_context("/page", &[]);
-        std::assert_matches!(
-            stage.run(&mut leader).await.unwrap(),
-            StageOutcome::Continue
-        );
         let unused = upstream_response(http::StatusCode::OK, &[], "unused");
         let mut follower = cached_context("/page", &[("if-none-match", "\"v1\"")]);
         let (asked_upstream, response) = exchange_response(&stage, &mut follower, unused).await;
@@ -3218,8 +3218,8 @@ fn cache_status_is_a_valid_list_with_the_reason() {
             "/stale",
             &[],
             200,
-            &[("cache-control", "public, max-age=60")],
-            "FerricCache; fwd=stale; stored; detail=storable",
+            &[],
+            "FerricCache; hit; detail=\"stale-while-revalidate, public\"; age=9",
         ),
         (
             "GET",

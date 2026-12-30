@@ -63,7 +63,7 @@ The host `cache { ... }` block enables caching for that host or `location` and t
 | `vary_cookies`                     | `<string> [<string> ...]` | Cookie names in the cache key.                          | none                |
 | `ignore`                           | `<string> [<string> ...]` | Response headers removed from the stored copy.          | none                |
 | `ignore_request_cache_control`     | `[<bool>]`                | Ignore request cache control in favor of the policy.    | `false`             |
-| `enable_stale_while_revalidate`    | `[<bool>]`                | Revalidate expired entries synchronously.               | `true`              |
+| `enable_stale_while_revalidate`    | `[<bool>]`                | Serve expired entries while Ferric refreshes them.      | `true`              |
 | `enable_stale_if_error`            | `[<bool>]`                | Serve stale entries when the upstream fails.            | `true`              |
 | `coalesce_timeout`                 | `<int>` (seconds)         | Wait time for a request coalesced onto an in-flight fetch. | `5`              |
 | `purge_propagation`                | block                     | Propagate purges to other instances.                    | disabled            |
@@ -421,15 +421,15 @@ A stored response expires, but its content often stays the same. Ferric then ask
 
 ### Stale-while-revalidate
 
-When an upstream response has the `stale-while-revalidate` directive in `Cache-Control`, Ferric keeps serving the cached entry after `max-age` expires. Concurrent requests behave differently:
+When an upstream response has the `stale-while-revalidate` directive in `Cache-Control`, Ferric keeps serving the cached entry after `max-age` expires. No client waits for the upstream then: the first request in the window gets the stale entry and starts a [revalidation](#revalidation) in the background, and requests that arrive before it is finished get the stale entry too.
 
-- Leader request: the first request that finds the expired entry revalidates synchronously with the upstream. The fresh response replaces the cache entry.
-- Follower requests: requests that arrive while the leader revalidates get the stale cached response immediately.
+- The background request is a `GET` with the headers of the client that started it, also when that was a `HEAD` request. It ends after the `timeout` of the host at the latest, also while the upstream sends the body, or after 5 minutes with `timeout false`. It isn't in the access log.
+- At most 64 background requests run at once. When there are more, the stale entry is served without a new attempt until one of them has finished.
+- It doesn't pass the stages before the cache again, such as `rate_limit`, `basic_auth` and `auth_to`.
+- When the upstream answers with something that can't be stored, for example a `404` or a page with `no-store`, Ferric removes the stale entry, and the next request goes to the upstream. A `5xx` keeps it, and so does a `4xx` other than `404` and `410`, which can be about the client that started the attempt. The next request in the window starts another one. A private entry stays only after a `5xx`, `408` or `429`.
+- A request with `Cache-Control: no-store` or `only-if-cached` gets the stale entry without starting a background request.
 
-One request still contacts the upstream for fresh content. No background task runs, and followers do not wait.
-
-> [!note]
-> Ferric 3 has no internal route invocation mechanism, so background revalidation is not supported. `stale-while-revalidate` always uses a synchronous upstream request for the leader.
+With `enable_stale_while_revalidate false`, requests wait for the upstream as after the window.
 
 The stale window comes from the origin `Cache-Control` header:
 
@@ -455,7 +455,7 @@ When an upstream response has the `stale-if-error` directive in `Cache-Control`,
 Cache-Control: public, max-age=300, stale-if-error=3600
 ```
 
-This caches the response for 300 seconds and allows stale serving after an upstream error for up to 3600 seconds after expiry. The window is independent of `stale-while-revalidate`: Ferric keeps the entry for the longer of the two, or longer for its [revalidation](#revalidation). Outside the `stale-while-revalidate` window each request still asks the upstream first.
+This caches the response for 300 seconds and allows stale serving after an upstream error for up to 3600 seconds after expiry. The window is independent of `stale-while-revalidate`: Ferric keeps the entry for the longer of the two, or longer for its [revalidation](#revalidation). Outside the `stale-while-revalidate` window a request still asks the upstream first.
 
 1. A request triggers revalidation. For example, the entry expired, or the client sent `Cache-Control: max-age=0`.
 2. Ferric contacts the upstream and gets one of these status codes.
@@ -591,7 +591,7 @@ Ferric does not include a control plane. Implement one with any HTTP framework, 
 
 | Metric                                     | Type    | Attributes                                                                                                  | Description                                                                  |
 | ------------------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `ferric.cache.requests`                    | Counter | `ferric.cache.zone`, `ferric.cache.result`, `ferric.cache.scope`, `ferric.cache.reason` (miss/bypass only)   | Cache hits, misses, bypasses, and revalidations.                             |
+| `ferric.cache.requests`                    | Counter | `ferric.cache.zone`, `ferric.cache.result`, `ferric.cache.scope`, `ferric.cache.reason` (miss/bypass only)   | Cache hits, misses, bypasses, and revalidations. A background revalidation counts apart from the request that started it: as `revalidated` when the entry is fresh again, and as `revalidate` otherwise. |
 | `ferric.cache.entries`                     | Gauge   | `ferric.cache.zone`                                                                                         | Current number of cached entries.                                            |
 | `ferric.cache.stores`                      | Counter | `ferric.cache.zone`, `ferric.cache.scope`, `http.response.status_code`                                      | Responses stored in the cache.                                               |
 | `ferric.cache.evictions`                   | Counter | `ferric.cache.zone`, `ferric.cache.reason` (`expired` or `size`)                                            | Entries evicted from the cache.                                              |

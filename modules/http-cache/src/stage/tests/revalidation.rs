@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use http::StatusCode;
 
+use super::run_helpers::makes_outdated;
 use super::*;
 
 const EARLIER: &str = "Wed, 21 Oct 2015 07:28:00 GMT";
@@ -376,5 +377,158 @@ fn an_expired_private_page_is_confirmed_only_for_its_client() {
         let (_, status, body) = exchange(&stage, &mut alice, not_modified(&[])).await;
         assert_eq!(sent(&alice, "if-none-match").as_deref(), Some("\"alice\""));
         assert_eq!((status, body.as_str()), (StatusCode::OK, "alice"));
+    });
+}
+
+const STALE_WHILE_REVALIDATE: [(&str, &str); 3] = [
+    (
+        "cache-control",
+        "public, max-age=60, stale-while-revalidate=60",
+    ),
+    ("age", "90"),
+    ("etag", "\"v1\""),
+];
+
+/// Requests `/page`, and returns the body and the request that is left to do in the
+/// background.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; the test runs on one thread"
+)]
+async fn stale_answer(
+    stage: &HttpCacheStage,
+    method: http::Method,
+    headers: &[(&'static str, &str)],
+) -> (String, Option<HttpContext>) {
+    let unused = upstream_response(StatusCode::OK, &[], "unused");
+    let mut ctx = method_context(method, "/page", headers);
+    let (asked_upstream, _, body) = exchange(stage, &mut ctx, unused).await;
+    assert!(!asked_upstream);
+    (body, ctx.background.map(|background| background.context))
+}
+
+// Requirement: RFC 5861 section 3: the cache may serve the stale response "while it
+// attempts to revalidate it", without delay for the client. One request is enough
+// for all clients.
+#[test]
+fn a_stale_page_is_revalidated_in_the_background() {
+    let page = |body| {
+        let headers = [("cache-control", "public, max-age=60")];
+        upstream_response(StatusCode::OK, &headers, body)
+    };
+    for (method, upstream, expected) in [
+        (http::Method::GET, not_modified(&[]), "page"),
+        (http::Method::HEAD, not_modified(&[]), "page"),
+        (http::Method::GET, page("new"), "new"),
+        (http::Method::HEAD, page("new"), "new"),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            store(&stage, &STALE_WHILE_REVALIDATE, "page").await;
+            // The conditions are about the copy of the client.
+            let conditions = [("if-none-match", "\"v0\""), ("if-match", "\"v0\"")];
+            let (_, background) = stale_answer(&stage, method, &conditions).await;
+            let mut background = background.expect("the first client has the page refreshed");
+            let request = background.req.as_ref().unwrap();
+            assert_eq!(request.method(), http::Method::GET);
+            assert_eq!(
+                sent(&background, "if-none-match").as_deref(),
+                Some("\"v1\"")
+            );
+            assert_eq!(sent(&background, "if-match"), None);
+
+            let (body, second) = stale_answer(&stage, http::Method::GET, &[]).await;
+            assert_eq!(body, "page");
+            assert!(second.is_none());
+
+            let (ran, _) = exchange_response(&stage, &mut background, upstream).await;
+            assert!(ran);
+            assert_eq!(hit(&stage).await.as_deref(), Some(expected));
+            let (_, third) = stale_answer(&stage, http::Method::GET, &[]).await;
+            assert!(third.is_none(), "the page is fresh");
+        });
+    }
+}
+
+// Requirement: when the upstream says that the page has changed to something that
+// can't be stored, clients must not get the old one until the window is over. A
+// failure of the upstream says nothing about the page, and a refusal can be about the
+// one client that asked.
+#[test]
+fn the_background_answer_decides_about_the_stale_page() {
+    let no_store = [("cache-control", "no-store")];
+    for (upstream, is_kept) in [
+        (upstream_response(StatusCode::OK, &no_store, "own"), false),
+        (
+            upstream_response(StatusCode::GONE, &no_store, "gone"),
+            false,
+        ),
+        (HttpResponse::BuiltinError(404, None), false),
+        (HttpResponse::BuiltinError(400, None), true),
+        (HttpResponse::BuiltinError(403, None), true),
+        (HttpResponse::BuiltinError(502, None), true),
+        (
+            upstream_response(StatusCode::TOO_MANY_REQUESTS, &[], ""),
+            true,
+        ),
+    ] {
+        block_on(async move {
+            let stage = test_stage();
+            store(&stage, &STALE_WHILE_REVALIDATE, "page").await;
+            let (_, background) = stale_answer(&stage, http::Method::GET, &[]).await;
+            let mut background = background.unwrap();
+            stage.run(&mut background).await.unwrap();
+            background.res = Some(upstream);
+            stage.run_inverse(&mut background).await.unwrap();
+            assert_eq!(hit(&stage).await.is_some(), is_kept);
+        });
+    }
+}
+
+// Requirement: a private page is only for the client that asked, so a refusal is about
+// that page too.
+#[test]
+fn a_refusal_makes_only_private_pages_outdated() {
+    for (status, is_public_outdated, is_private_outdated) in [
+        (200, true, true),
+        (302, true, true),
+        (400, false, true),
+        (401, false, true),
+        (403, false, true),
+        (404, true, true),
+        (408, false, false),
+        (410, true, true),
+        (429, false, false),
+        (431, false, true),
+        (500, false, false),
+    ] {
+        let code = StatusCode::from_u16(status).unwrap();
+        assert_eq!(
+            (
+                makes_outdated(code, CacheScope::Public),
+                makes_outdated(code, CacheScope::Private)
+            ),
+            (is_public_outdated, is_private_outdated),
+            "{status}"
+        );
+    }
+}
+
+// Requirement: a background request that doesn't run, for example at a shutdown, lets
+// the next client start one. Nothing may be stored for a client with `no-store`
+// (RFC 9111 section 5.2.1.5), so it starts none.
+#[test]
+fn only_a_running_background_request_stops_others() {
+    block_on(async {
+        let stage = test_stage();
+        store(&stage, &STALE_WHILE_REVALIDATE, "page").await;
+        let get = http::Method::GET;
+        let no_store = [("cache-control", "no-store")];
+        let (body, background) = stale_answer(&stage, get.clone(), &no_store).await;
+        assert_eq!(body, "page");
+        assert!(background.is_none());
+        let (_, background) = stale_answer(&stage, get.clone(), &[]).await;
+        drop(background.unwrap());
+        assert!(stale_answer(&stage, get, &[]).await.1.is_some());
     });
 }

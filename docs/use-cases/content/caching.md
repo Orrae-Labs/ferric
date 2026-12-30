@@ -135,7 +135,7 @@ This stores backend responses and reduces load during traffic spikes.
 
 ## Stale-while-revalidate
 
-A cached response can be served after `max-age` expires, while one request revalidates it. The backend sets the window with `Cache-Control`:
+A cached response can be served after `max-age` expires, while Ferric revalidates it in the background. The backend sets the window with `Cache-Control`:
 
 ```http
 Cache-Control: public, max-age=10, stale-while-revalidate=300
@@ -144,8 +144,8 @@ Cache-Control: public, max-age=10, stale-while-revalidate=300
 With this header:
 
 1. Ferric stores the response for 10 seconds.
-2. After 10 seconds, the first request revalidates with the backend.
-3. Concurrent requests receive the stale response until revalidation finishes.
+2. After 10 seconds, the first request gets the stale response, and Ferric asks the backend for the current one.
+3. All requests get the stale response until the backend has answered.
 
 To disable the behavior:
 
@@ -159,9 +159,6 @@ example.com {
     }
 }
 ```
-
-> [!note]
-> Ferric 3 revalidates synchronously. One request acts as the leader and contacts the upstream. Other concurrent requests receive the stale response. Ferric 3 has no background revalidation.
 
 ## Stale-if-error
 

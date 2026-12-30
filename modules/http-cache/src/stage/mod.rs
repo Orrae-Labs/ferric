@@ -43,13 +43,31 @@ use self::response_helpers::ForwardReason;
 use self::revalidation::Nominated;
 use self::served::ClientRequest;
 
+const STAGE_NAME: &str = "cache";
+
 struct RequestStateKey;
 
 impl TypeMapKey for RequestStateKey {
     type Value = RequestState;
 }
 
+/// The state of a request that this stage runs in the background, until it runs.
+struct BackgroundStateKey;
+
+impl TypeMapKey for BackgroundStateKey {
+    type Value = RequestState;
+}
+
+/// Who gets the response of the upstream.
+#[derive(Clone, Copy)]
+enum Recipient {
+    Client,
+    /// Only the cache. The client already got the stale response.
+    Cache,
+}
+
 struct RequestState {
+    recipient: Recipient,
     config: Arc<CacheConfig>,
     zone_id: CacheZoneId,
     base_key: String,
@@ -89,7 +107,8 @@ impl RequestState {
     /// `GET` and `HEAD`: a failed write must be reported as failed (RFC 9111
     /// section 4).
     fn may_use_stale_on_error(&self, status: StatusCode) -> bool {
-        matches!(status.as_u16(), 500 | 502 | 503 | 504)
+        matches!(self.recipient, Recipient::Client)
+            && matches!(status.as_u16(), 500 | 502 | 503 | 504)
             && self.config.enable_stale_if_error
             && !self.request_policy.reason.excludes_cache()
             && matches!(self.method, Method::GET | Method::HEAD)
@@ -473,7 +492,7 @@ impl HttpCacheStage {
 impl Stage<HttpContext> for HttpCacheStage {
     #[inline]
     fn name(&self) -> &'static str {
-        "cache"
+        STAGE_NAME
     }
 
     #[inline]
@@ -504,6 +523,10 @@ impl Stage<HttpContext> for HttpCacheStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
+        if let Some(state) = ctx.extensions.remove::<BackgroundStateKey>() {
+            ctx.extensions.insert::<RequestStateKey>(state);
+            return Ok(StageOutcome::Continue);
+        }
         run_helpers::run_forward(self, ctx).await
     }
 

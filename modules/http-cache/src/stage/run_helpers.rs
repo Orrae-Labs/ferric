@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use ahash::AHashMap;
 use ferric_core::pipeline::{PipelineError, StageOutcome};
+use ferric_http::background::BackgroundRequest;
 use ferric_http::{HttpContext, HttpResponse};
 
 use crate::config::{CacheConfig, CacheZoneId};
@@ -46,7 +47,10 @@ use super::response_helpers::{
 };
 use super::revalidation::{Candidate, Confirmation, Nominated, validators_of};
 use super::served::{ClientRequest, ServedState, answer, is_not_modified_for, not_modified};
-use super::{HttpCacheStage, InflightGuard, LookupResult, RequestState, RequestStateKey};
+use super::{
+    BackgroundStateKey, HttpCacheStage, InflightGuard, LookupResult, Recipient, RequestState,
+    RequestStateKey, STAGE_NAME,
+};
 
 const LOG_TARGET: &str = "ferric-http-cache";
 
@@ -58,6 +62,7 @@ type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 type UpstreamResponse = Response<Option<Body>>;
 
 /// What the forward pass reads from the request before it is handed on.
+#[derive(Clone)]
 struct ForwardRequest {
     method: Method,
     path: String,
@@ -199,7 +204,7 @@ const fn is_error_handling(policy: &RequestCachePolicy) -> bool {
 /// The per-request values every forward-pass helper needs.
 #[derive(Clone, Copy)]
 struct Forward<'a> {
-    config: &'a CacheConfig,
+    config: &'a Arc<CacheConfig>,
     zone_id: &'a CacheZoneId,
     store: &'a Arc<CacheStore>,
     request: &'a ForwardRequest,
@@ -364,31 +369,20 @@ pub(super) async fn run_forward(
         StageOutcome::Stop => {}
     }
 
-    let ForwardRequest {
-        purge_url,
-        request_headers,
-        request_cookies,
-        request_policy,
-        has_authorization,
-        host,
-        base_key,
-        private_key,
-        method,
-        ..
-    } = request;
     ctx.extensions.insert::<RequestStateKey>(RequestState {
+        recipient: Recipient::Client,
         config,
         zone_id,
-        base_key,
-        host,
-        request_headers,
-        request_cookies,
+        base_key: request.base_key,
+        host: request.host,
+        request_headers: request.request_headers,
+        request_cookies: request.request_cookies,
         request_variables: ctx.variables.clone(),
-        private_key,
-        purge_url,
-        request_policy,
-        has_authorization,
-        method,
+        private_key: request.private_key,
+        purge_url: request.purge_url,
+        request_policy: request.request_policy,
+        has_authorization: request.has_authorization,
+        method: request.method,
         request_time: Instant::now(),
         lookup_result,
         store,
@@ -582,21 +576,79 @@ async fn found_entry(
     match hit_kind {
         LookupHit::Fresh => Some(serve_hit(ctx, fwd, entry, ServedState::Hit, stats, items)),
         LookupHit::StaleWhileRevalidate if fwd.config.enable_stale_while_revalidate => {
-            let inflight_key = fwd.inflight_key(&ctx.variables);
-            Some(match fwd.store.begin_fetch(&inflight_key) {
-                Fetch::Leader => lead(ctx, fwd, stats, forward, inflight_key),
-                Fetch::Follower(_completion) => serve_hit(
-                    ctx,
-                    fwd,
-                    entry,
-                    ServedState::StaleWhileRevalidate,
-                    stats,
-                    items,
-                ),
-            })
+            // With `no-store` nothing could be stored, and with `only-if-cached` the
+            // client wants no request to the upstream.
+            if policy.allow_store && !policy.only_if_cached {
+                refresh_in_background(ctx, fwd);
+            }
+            Some(serve_hit(
+                ctx,
+                fwd,
+                entry,
+                ServedState::StaleWhileRevalidate,
+                stats,
+                items,
+            ))
         }
         LookupHit::StaleWhileRevalidate => coalesce(ctx, fwd, stats, forward).await,
     }
+}
+
+/// Has the HTTP server ask the upstream about a stale response after the client got
+/// it, unless another request already does.
+fn refresh_in_background(ctx: &mut HttpContext, fwd: Forward<'_>) {
+    let inflight_key = fwd.inflight_key(&ctx.variables);
+    match fwd.store.begin_fetch(&inflight_key) {
+        Fetch::Leader => {}
+        Fetch::Follower(_completion) => return,
+    }
+    // Releases the key when nobody runs the request.
+    let inflight_guard = InflightGuard {
+        store: Arc::clone(fwd.store),
+        cache_key: inflight_key,
+    };
+    let Some(mut context) = ctx.background_get() else {
+        return;
+    };
+    let nominated = Nominated::choose(fwd.candidates(&ctx.variables));
+    if let Some(get) = context.req.as_mut() {
+        let headers = get.headers_mut();
+        nominated.replace_conditions(headers);
+        // These are about the copy of the client.
+        headers.remove(header::IF_MATCH);
+        headers.remove(header::IF_UNMODIFIED_SINCE);
+    }
+    let request = fwd.request.clone();
+    context
+        .extensions
+        .insert::<BackgroundStateKey>(RequestState {
+            recipient: Recipient::Cache,
+            config: Arc::clone(fwd.config),
+            zone_id: fwd.zone_id.clone(),
+            base_key: request.base_key,
+            host: request.host,
+            request_headers: request.request_headers,
+            request_cookies: request.request_cookies,
+            request_variables: ctx.variables.clone(),
+            private_key: request.private_key,
+            purge_url: request.purge_url,
+            request_policy: request.request_policy,
+            has_authorization: request.has_authorization,
+            method: Method::GET,
+            request_time: Instant::now(),
+            lookup_result: LookupResult::Revalidate {
+                nominated,
+                stats: StoreStats::default(),
+                forward: ForwardReason::Stale,
+                inflight_key: None,
+            },
+            store: Arc::clone(fwd.store),
+            _inflight_guard: Some(inflight_guard),
+        });
+    ctx.background = Some(Box::new(BackgroundRequest {
+        stage: STAGE_NAME,
+        context,
+    }));
 }
 
 /// Answers the request from an entry without asking the upstream.
@@ -884,6 +936,63 @@ pub(super) async fn run_inverse_handler(
             );
             Ok(())
         }
+    }
+}
+
+impl RequestState {
+    const fn result_if_stored(&self) -> CacheResult {
+        match self.recipient {
+            Recipient::Client => CacheResult::Miss,
+            Recipient::Cache => CacheResult::Revalidated,
+        }
+    }
+
+    const fn result_if_not_stored(&self) -> CacheResult {
+        match (self.recipient, &self.lookup_result) {
+            (Recipient::Cache, _) => CacheResult::Revalidate,
+            (Recipient::Client, LookupResult::Bypass { .. }) => CacheResult::Bypass,
+            (
+                Recipient::Client,
+                LookupResult::Hit | LookupResult::Revalidate { .. } | LookupResult::Miss { .. },
+            ) => CacheResult::Miss,
+        }
+    }
+
+    /// Removes the stale responses that a background request asked about, when the
+    /// upstream answered with another one that can't be stored.
+    ///
+    /// Otherwise the clients would get the stale one until its window is over,
+    /// since none of them waits for the upstream.
+    fn drop_outdated(&self, status: StatusCode) {
+        if let (Recipient::Cache, LookupResult::Revalidate { nominated, .. }) =
+            (self.recipient, &self.lookup_result)
+        {
+            let outdated = nominated
+                .iter()
+                .filter(|(_, entry)| makes_outdated(status, entry.scope));
+            for (cache_key, entry) in outdated {
+                self.store
+                    .remove_with_validators(cache_key, validators_of(entry));
+            }
+        }
+    }
+}
+
+/// Whether an answer of the upstream says that a stored response is no longer right.
+///
+/// An overloaded or failing upstream says nothing about the page. A refusal can be
+/// about the client that asked, for example its cookies or address, so it must not
+/// take a public page away from the others.
+pub(super) fn makes_outdated(status: StatusCode, scope: CacheScope) -> bool {
+    if !status.is_client_error() {
+        return !status.is_server_error();
+    }
+    match scope {
+        CacheScope::Public => matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE),
+        CacheScope::Private => !matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+        ),
     }
 }
 
@@ -1445,7 +1554,7 @@ fn store_complete(
             stored: Some((scope, status.as_u16())),
             evictions: Some(evictions),
             evaluated_cookies: evaluated_cookies.as_deref(),
-            ..CacheOutcome::new(CacheResult::Miss, &state.zone_id, &state.base_key)
+            ..CacheOutcome::new(state.result_if_stored(), &state.zone_id, &state.base_key)
         },
     );
     ctx.res = Some(outgoing_response);
@@ -1466,7 +1575,11 @@ fn answer_unstored(
         &CacheOutcome {
             items: Some(state.store.len()),
             detail: Some(not_stored.as_str()),
-            ..CacheOutcome::new(CacheResult::Miss, &state.zone_id, &state.base_key)
+            ..CacheOutcome::new(
+                state.result_if_not_stored(),
+                &state.zone_id,
+                &state.base_key,
+            )
         },
     );
     let header_state = CacheHeaderState::Forwarded {
@@ -1520,6 +1633,7 @@ fn serve_overflow(
         attributes: Vec::new(),
         trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
+    state.drop_outdated(parts.status);
     let mut response = response_from_streaming_parts(parts, prefix, remainder);
     annotate_response_headers(
         response.headers_mut(),
@@ -1535,7 +1649,11 @@ fn serve_overflow(
         &CacheOutcome {
             items: Some(state.store.len()),
             detail: Some("response-too-large"),
-            ..CacheOutcome::new(CacheResult::Miss, &state.zone_id, &state.base_key)
+            ..CacheOutcome::new(
+                state.result_if_not_stored(),
+                &state.zone_id,
+                &state.base_key,
+            )
         },
     );
     ctx.res = Some(HttpResponse::Custom(response));
@@ -1551,7 +1669,7 @@ fn pass_through(
     lsc_cookies: &[HeaderValue],
     scope: Option<CacheScope>,
 ) {
-    let is_bypass = matches!(state.lookup_result, LookupResult::Bypass { .. });
+    state.drop_outdated(response.status());
     strip_internal_headers(response.headers_mut());
     append_lsc_cookies_as_set_cookie(response.headers_mut(), lsc_cookies);
     annotate_response_headers(
@@ -1572,11 +1690,7 @@ fn pass_through(
             // span need the reason too, not only the Cache-Status header.
             detail: Some(detail),
             ..CacheOutcome::new(
-                if is_bypass {
-                    CacheResult::Bypass
-                } else {
-                    CacheResult::Miss
-                },
+                state.result_if_not_stored(),
                 &state.zone_id,
                 &state.base_key,
             )
