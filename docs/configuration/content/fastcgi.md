@@ -102,6 +102,8 @@ example.com {
 
 Extensions start with a dot and match case-insensitively. The backend processes matching files anywhere in the document root. This needs [`pass false`](#pass), and `pass false` needs at least one `extension`. `fcgi_php` registers `.php` for you.
 
+Without an `index` directive, `.php` adds `index.php` and `.cgi` adds `index.cgi` before the usual index files, for the extensions of all `fcgi` and `fcgi_php` directives of the scope together.
+
 ### `environment`
 
 | Nested directive | Arguments                        | Description                                                    | Default |

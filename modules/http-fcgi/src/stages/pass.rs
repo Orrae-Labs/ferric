@@ -6,7 +6,6 @@ use ferric_core::config::{
 };
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_http::HttpContext;
-use rustc_hash::FxHashMap;
 
 use super::common::{Backend, base_environment, execute, finish_environment};
 use crate::client::FcgiClient;
@@ -36,37 +35,7 @@ impl FcgiPassStage {
     ) -> Result<StageOutcome, PipelineError> {
         match &config.mode {
             Mode::Pass => {}
-            Mode::Scripts { extensions } => {
-                if ctx.configuration.get_entry("index", false).is_none() {
-                    let index_files = default_index_files(extensions);
-                    if !index_files.is_empty() {
-                        let mut directives = FxHashMap::default();
-                        directives.insert(
-                            "index".to_string(),
-                            vec![ServerConfigurationDirectiveEntry {
-                                args: index_files
-                                    .into_iter()
-                                    .map(|index_file| {
-                                        ServerConfigurationValue::String(
-                                            index_file.to_string(),
-                                            None,
-                                        )
-                                    })
-                                    .collect(),
-                                children: None,
-                                span: None,
-                            }],
-                        );
-                        let block = ServerConfigurationBlock {
-                            directives: Arc::new(directives),
-                            matchers: FxHashMap::default(),
-                            span: None,
-                        };
-                        ctx.configuration.add_layer(Arc::new(block));
-                    }
-                }
-                return Ok(StageOutcome::Continue);
-            }
+            Mode::Scripts { .. } => return Ok(StageOutcome::Continue),
         }
 
         let Some(request) = ctx.req.take() else {
@@ -111,12 +80,45 @@ impl FcgiPassStage {
     }
 }
 
+/// Makes the script index files the default of `index`, for all blocks with scripts together.
+fn add_index_files(ctx: &mut HttpContext, configs: &[FcgiConfiguration]) {
+    if ctx.configuration.get_entry("index", false).is_some() {
+        return;
+    }
+    let extensions = configs
+        .iter()
+        .filter_map(|config| match &config.mode {
+            Mode::Scripts { extensions } => Some(extensions),
+            Mode::Pass => None,
+        })
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    let index_files = default_index_files(&extensions);
+    if index_files.is_empty() {
+        return;
+    }
+    let entry = ServerConfigurationDirectiveEntry {
+        args: index_files
+            .into_iter()
+            .map(|name| ServerConfigurationValue::String(name.to_owned(), None))
+            .collect(),
+        children: None,
+        span: None,
+    };
+    let block = ServerConfigurationBlock {
+        directives: Arc::new(std::iter::once(("index".to_owned(), vec![entry])).collect()),
+        ..ServerConfigurationBlock::default()
+    };
+    ctx.configuration.add_layer(Arc::new(block));
+}
+
 /// Index files to inject when no `index` directive is set: the script index files for the
 /// configured extensions, then the static ones. Empty when no extension has a script index.
-fn default_index_files(extensions: &HashSet<String>) -> Vec<&'static str> {
+fn default_index_files(extensions: &HashSet<&str>) -> Vec<&'static str> {
     let mut index_files: Vec<&'static str> = [(".php", "index.php"), (".cgi", "index.cgi")]
         .into_iter()
-        .filter(|(extension, _)| extensions.contains(*extension))
+        .filter(|(extension, _)| extensions.contains(extension))
         .map(|(_, index_file)| index_file)
         .collect();
     if !index_files.is_empty() {
@@ -158,6 +160,7 @@ impl Stage<HttpContext> for FcgiPassStage {
         if configs.is_empty() {
             return Ok(StageOutcome::Continue);
         }
+        add_index_files(ctx, &configs);
         for config in configs {
             match self.run_once(ctx, config).await? {
                 StageOutcome::Continue => {}
@@ -203,16 +206,55 @@ mod tests {
         assert_eq!(order.last().unwrap(), "fcgi_pass", "{order:?}");
     }
 
-    fn extensions(list: &[&str]) -> HashSet<String> {
-        list.iter()
-            .map(|extension| (*extension).to_string())
-            .collect()
+    // Requirement: with an application for `.php` and one for `.cgi`, a directory can have either
+    // index file.
+    #[tokio::test]
+    async fn the_index_files_of_all_blocks_are_added() {
+        let block = |extension: &str| {
+            let entry = |value| ServerConfigurationDirectiveEntry {
+                args: vec![value],
+                children: None,
+                span: None,
+            };
+            let text = |value: &str| ServerConfigurationValue::String(value.to_owned(), None);
+            let children = ServerConfigurationBlock {
+                directives: Arc::new(
+                    [
+                        ("extension", text(extension)),
+                        ("backend", text("tcp://127.0.0.1:9")),
+                        ("pass", ServerConfigurationValue::Boolean(false, None)),
+                    ]
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), vec![entry(value)]))
+                    .collect(),
+                ),
+                ..ServerConfigurationBlock::default()
+            };
+            ServerConfigurationDirectiveEntry {
+                args: Vec::new(),
+                children: Some(children),
+                span: None,
+            }
+        };
+        let blocks = vec![block(".php"), block(".cgi")];
+        let mut ctx = HttpContext::default();
+        ctx.configuration
+            .add_layer(Arc::new(ServerConfigurationBlock {
+                directives: Arc::new(std::iter::once(("fcgi".to_owned(), blocks)).collect()),
+                ..ServerConfigurationBlock::default()
+            }));
+        let stage = FcgiPassStage::new(Arc::new(FcgiClient::new(None)));
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
+
+        let index = ctx.configuration.get_entry("index", false).unwrap();
+        let names: Vec<_> = index.args.iter().filter_map(|name| name.as_str()).collect();
+        assert_eq!(names[..2], ["index.php", "index.cgi"]);
     }
 
     #[test]
     fn php_and_cgi_put_their_index_files_first() {
         assert_eq!(
-            default_index_files(&extensions(&[".cgi", ".php"])),
+            default_index_files(&HashSet::from([".cgi", ".php"])),
             [
                 "index.php",
                 "index.cgi",
@@ -226,7 +268,7 @@ mod tests {
     #[test]
     fn cgi_alone_adds_only_its_index_file() {
         assert_eq!(
-            default_index_files(&extensions(&[".cgi"])),
+            default_index_files(&HashSet::from([".cgi"])),
             ["index.cgi", "index.html", "index.htm", "index.xhtml"]
         );
     }
@@ -234,7 +276,7 @@ mod tests {
     #[test]
     fn no_script_extension_injects_nothing() {
         assert_eq!(
-            default_index_files(&extensions(&[".py"])),
+            default_index_files(&HashSet::from([".py"])),
             Vec::<&str>::new()
         );
     }
