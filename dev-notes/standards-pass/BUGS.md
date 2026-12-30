@@ -36,8 +36,6 @@ Fixed and refuted entries are deleted from this list, so the counts below only s
 
 - `modules/tls-acme/src/provision/cert_install.rs:144` (medium confidence): A non-zero exit status or a wait error is discarded without a log, while a spawn failure is logged. The wait has no timeout. A hung command blocks install_certified_key, so provision_certificate keeps the name locks and the heartbeating distributed lock for that certificate indefinitely. kill_on_drop is not set, so a cancelled order leaves the child running.
 - `modules/tls-acme/src/provision/cert_install.rs:30` (medium confidence): The key is installed in memory before the save to save_paths. If that save fails, the function returns Err although the certificate is live. validity.rs:97 propagates the Err, so provision_certificate reports a failure for a cached certificate that was in fact installed. The function then takes the lock again (line 35-40) to read back the leaf it just wrote.
-- `modules/tls-acme/src/provision/validity.rs:68` (medium confidence): The is-still-valid decision is written twice. For the loaded certificate a rasn parse failure propagates with `?`, so provision_certificate returns Err on every cycle and never renews. For the cached certificate (lines 83-91) the same failure is `unwrap_or(false)`, meaning 'renew'.
-- `modules/tls-acme/src/provision/validity.rs:192` (medium confidence): When the serial cannot be read, cert_id_from_cert still builds a CertificateIdentifier with an empty serial and the ARI endpoint is queried for a bogus id. The test raw_serial_of_malformed_der_is_empty (line 271-279) pins this Default behaviour. cert_id_from_cert's `Result<_, String>` error is only consumed by `if let Ok`.
 
 ## Batch 3
 

@@ -954,6 +954,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 #### Automatic TLS
 
+- **A certificate that Ferric cannot parse is renewed**: Ferric reported the parse error in every cycle and never ordered a new certificate for the host.
 - **The log says why an ACME provider failed before a `fallback`**: when the fallback issued the certificate, nothing in the log named the error of the first provider for many kinds of failures. Ferric now logs `ACME provider failed` with the error.
 - **Correct names for two ACME errors in the log**: an order that failed before its finalization was logged as `ACME order finalization failed` and is now `ACME order readiness failed`. `ACME CSR generatation failed` is now `ACME CSR generation failed`.
 - **Sessions kept in memory can be resumed**: if Ferric could not create a key for session tickets, no client could resume its session with a certificate from ACME, because every handshake began with an empty session store. Ferric now also builds the TLS configuration only once, and not for every handshake.

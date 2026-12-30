@@ -52,19 +52,20 @@ fn certificate_lifetime(
 
 /// Whether `certificate` can stay in use. The ACME server is asked for its
 /// renewal information when that is due, and otherwise the last answer counts.
+/// A certificate that cannot be parsed is replaced.
 async fn is_certificate_current(
     config: &mut AcmeConfig,
     certificate: &CertificateDer<'_>,
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
-) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-    let is_due_by_lifetime = match certificate_lifetime(certificate, SystemTime::now())? {
+) -> bool {
+    let is_due_by_lifetime = match certificate_lifetime(certificate, SystemTime::now()) {
         // RFC 9773 section 4.3: no check after the certificate has expired.
-        Lifetime::Expired => return Ok(false),
-        Lifetime::Ending => true,
-        Lifetime::Running => false,
+        Ok(Lifetime::Expired) | Err(_) => return false,
+        Ok(Lifetime::Ending) => true,
+        Ok(Lifetime::Running) => false,
     };
     let Ok(certificate_id) = cert_id_from_cert(certificate) else {
-        return Ok(!is_due_by_lifetime);
+        return !is_due_by_lifetime;
     };
 
     if config.renewal.is_check_due(certificate, Instant::now()) {
@@ -73,9 +74,9 @@ async fn is_certificate_current(
             .renewal
             .record_check(certificate, answer, Instant::now());
     }
-    Ok(!config
+    !config
         .renewal
-        .is_renewal_due(certificate, is_due_by_lifetime, SystemTime::now()))
+        .is_renewal_due(certificate, is_due_by_lifetime, SystemTime::now())
 }
 
 /// A certificate from the cache, together with the cached PEM data.
@@ -147,7 +148,7 @@ pub(super) async fn check_certificate_validity_or_install_cached(
         .as_deref()
         .and_then(|certified_key| certified_key.cert.first().cloned());
     if let Some(certificate) = &loaded
-        && is_certificate_current(config, certificate, event_sink).await?
+        && is_certificate_current(config, certificate, event_sink).await
     {
         config.renewal.keep_only(certificate);
         return Ok(true);
@@ -160,9 +161,7 @@ pub(super) async fn check_certificate_validity_or_install_cached(
     }) = load_cached_certificate(config, event_sink).await?
         && let Some(certificate) = certs.first()
         && loaded.as_ref() != Some(certificate)
-        && is_certificate_current(config, certificate, event_sink)
-            .await
-            .unwrap_or(false)
+        && is_certificate_current(config, certificate, event_sink).await
     {
         install_certified_key(config, certs, private_key, &data, event_sink).await?;
         return Ok(true);
@@ -202,10 +201,11 @@ pub(super) fn cert_id_from_cert<'a>(
         return Err("x509 certificate does not have an AKI extension".into());
     };
 
-    let serial_number_der = get_raw_x509_serial(certificate.as_ref());
+    let serial_number = raw_x509_serial(certificate.as_ref())
+        .ok_or("x509 certificate does not have a readable serial number")?;
     Ok(instant_acme::CertificateIdentifier::new(
         authority_key_identifier,
-        rustls_pki_types::Der::from(serial_number_der),
+        rustls_pki_types::Der::from(serial_number.to_vec()),
     ))
 }
 
@@ -251,26 +251,12 @@ async fn get_ari_renewal_info(
     None
 }
 
-fn get_raw_x509_serial(x509_cert_der: &[u8]) -> Vec<u8> {
-    // Extract the raw DER-encoded serialNumber value bytes (without tag and length)
-    // directly from the original certificate DER, without re-encoding via rasn.
-    // This preserves the exact bytes as encoded (including leading 0x00 for
-    // positive integers with MSB set) per RFC 9773 §4.1: "DER-encoded Serial
-    // Number field (without the tag and length bytes)".
-    //
-    // ASN.1 structure:
-    //   Certificate  ::= SEQUENCE { tbsCertificate TBSCertificate, ... }
-    //   TBSCertificate ::= SEQUENCE { [0] EXPLICIT Version DEFAULT v1,
-    //                                 serialNumber CertificateSerialNumber,
-    //                                 ... }
-    // So we parse: outer SEQUENCE -> inner TBSCertificate SEQUENCE -> optional
-    // [0] version -> INTEGER serialNumber. We return the INTEGER value bytes.
-
-    raw_x509_serial(x509_cert_der).map_or_default(<[u8]>::to_vec)
-}
-
 /// Returns the content bytes of the serialNumber INTEGER, or `None` when the
 /// DER does not have the expected shape.
+///
+/// They come from the certificate itself and are not encoded again, because RFC
+/// 9773 section 4.1 wants the exact bytes, without the tag and the length but
+/// with the leading 0x00 of a number whose highest bit is set.
 fn raw_x509_serial(x509_cert_der: &[u8]) -> Option<&[u8]> {
     // Outer Certificate SEQUENCE (tag 0x30)
     let (certificate, _) = read_der_tlv(x509_cert_der, 0x30)?;
@@ -282,11 +268,9 @@ fn raw_x509_serial(x509_cert_der: &[u8]) -> Option<&[u8]> {
     } else {
         tbs
     };
-    // serialNumber INTEGER (tag 0x02). Return the value bytes (without tag
-    // and length), preserving the exact encoding including any leading 0x00
-    // for positive integers.
+    // serialNumber INTEGER (tag 0x02), which has at least one byte
     let (serial, _) = read_der_tlv(after_version, 0x02)?;
-    Some(serial)
+    (!serial.is_empty()).then_some(serial)
 }
 
 /// Reads one DER TLV with the expected `tag` from the start of `data`.
@@ -335,23 +319,27 @@ mod tests {
     #[test]
     fn raw_serial_is_the_integer_value_bytes() {
         let der = cert_with_serial(&[0x01, 0x02, 0x03]);
-        assert_eq!(get_raw_x509_serial(&der), vec![0x01, 0x02, 0x03]);
+        assert_eq!(raw_x509_serial(&der), Some([0x01, 0x02, 0x03].as_slice()));
     }
 
     // A serial with the high bit set keeps its leading 0x00 sign byte.
     #[test]
     fn raw_serial_keeps_the_sign_byte() {
         let der = cert_with_serial(&[0x00, 0x80, 0x01]);
-        assert_eq!(get_raw_x509_serial(&der), vec![0x00, 0x80, 0x01]);
+        assert_eq!(raw_x509_serial(&der), Some([0x00, 0x80, 0x01].as_slice()));
     }
 
+    // Requirement: a serial number that cannot be read is not reported as an empty
+    // one, which would name another certificate.
     #[test]
-    fn raw_serial_of_malformed_der_is_empty() {
+    fn malformed_der_has_no_raw_serial() {
         let der = cert_with_serial(&[0x01, 0x02, 0x03]);
         // Every truncation cuts the certificate SEQUENCE short.
         for len in 0..der.len() {
-            assert_eq!(get_raw_x509_serial(&der[..len]), Vec::<u8>::new());
+            assert_eq!(raw_x509_serial(&der[..len]), None);
         }
-        assert_eq!(get_raw_x509_serial(&[0x02, 0x01, 0x05]), Vec::<u8>::new());
+        assert_eq!(raw_x509_serial(&[0x02, 0x01, 0x05]), None);
+        // A serialNumber without content.
+        assert_eq!(raw_x509_serial(&[0x30, 0x04, 0x30, 0x02, 0x02, 0x00]), None);
     }
 }

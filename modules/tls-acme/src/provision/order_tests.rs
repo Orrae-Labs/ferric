@@ -506,6 +506,29 @@ async fn a_failing_certificate_cache_places_no_order() {
     assert_eq!(log.messages("ACME cache entry corrupt").len(), 1);
 }
 
+// Requirement: a certificate in use that cannot be parsed is replaced, and does
+// not stop the renewal.
+#[tokio::test]
+async fn an_unreadable_certificate_is_renewed() {
+    let server = AcmeServer::start(Box::new(|_| problem(500, "serverInternal"))).await;
+    let mut config = server.config().await;
+    let key = rcgen::KeyPair::generate().unwrap();
+    let signing_key = rustls::crypto::aws_lc_rs::default_provider()
+        .key_provider
+        .load_private_key(key.serialize_der().try_into().unwrap())
+        .unwrap();
+    *config.certified_key_lock.write() = Some(Arc::new(rustls::sign::CertifiedKey::new(
+        vec![vec![0x30, 0x00].into()],
+        signing_key,
+    )));
+    assert!(
+        provision_certificate(&mut config, &event_sink())
+            .await
+            .is_err()
+    );
+    assert_eq!(server.requests("/order").len(), 1);
+}
+
 // Requirement: the log says why a provider issued no certificate, also when the
 // next one is tried.
 #[tokio::test]
