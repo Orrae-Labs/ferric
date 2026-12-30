@@ -844,6 +844,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 accepts every encoding of a number in the transport parameters**: a client that wrote a number with more bytes than necessary could not connect, although RFC 9000 section 16 allows it.
 - **An empty write on an HTTP/3 stream sends no packet**: it was sent as a frame without data.
 - **HTTP/3 clients learn at once that a busy connection closes**: when the server closed a connection whose congestion window was full, the message about it was never sent, and the client waited for its idle timeout.
+- **HTTP/3 connections with a second ClientHello work**: when the server asked a client for another key exchange, it continued before the protocol of the connection was known.
 
 #### HTTP basic authentication
 

@@ -4,7 +4,7 @@ use aws_lc_rs::aead;
 use bytes::BytesMut;
 pub use rustls::Error;
 use rustls::{
-    self, CipherSuite, NamedGroup,
+    self, CipherSuite, HandshakeKind, NamedGroup,
     pki_types::{CertificateDer, ServerName},
     quic::{Connection, HeaderProtectionKey, KeyChange, PacketKey, Secrets, Space, Suite, Version},
 };
@@ -114,9 +114,16 @@ impl crypto::Session for TlsSession {
             // Hack around the lack of an explicit signal from rustls to reflect ClientHello being
             // ready on incoming connections, or ALPN negotiation completing on outgoing
             // connections.
+            //
+            // After a HelloRetryRequest, a server knows the name, but it picks the protocol only
+            // from the second ClientHello.
             let have_server_name = match self.inner {
                 Connection::Client(_) => false,
-                Connection::Server(ref session) => session.server_name().is_some(),
+                Connection::Server(ref session) => {
+                    session.server_name().is_some()
+                        && session.handshake_kind()
+                            != Some(HandshakeKind::FullWithHelloRetryRequest)
+                }
             };
             if self.inner.alpn_protocol().is_some() || have_server_name || !self.is_handshaking() {
                 self.got_handshake_data = true;
