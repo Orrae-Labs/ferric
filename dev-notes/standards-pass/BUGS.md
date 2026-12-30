@@ -78,7 +78,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-http-fproxy
 
-- `modules/http-fproxy/src/lib.rs:241` (medium confidence): A config parse error on the forward-proxy stage passes the request on to later stages (fail open) and logs an error on every request. The error type is `Box<dyn Error + Send + Sync>` with a `format!` string (config.rs:95, 191), not a typed variant. The validator rejects the only current error (bad http_version) at load, so this path is reachable only if the two grammars drift.
 
 ### ferron-observability-otlp
 

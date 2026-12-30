@@ -24,11 +24,9 @@ use ferric_core::runtime::Runtime;
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::{HttpContext, HttpResponse};
-use ferric_observability::{Event, LogAttributeValue, LogEvent, LogLevel, TraceAttributeValue};
+use ferric_observability::TraceAttributeValue;
 
 use validator::ForwardProxyConfigurationValidator;
-
-const LOG_TARGET: &str = "ferric-http-fproxy";
 
 /// Global accessor for the secondary Tokio runtime handle.
 ///
@@ -257,20 +255,10 @@ impl Stage<HttpContext> for ForwardProxyStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        let config = match config::parse_forward_proxy_config(ctx) {
-            Ok(Some(cfg)) => cfg,
-            Ok(None) => return Ok(StageOutcome::Continue),
-            Err(e) => {
-                ctx.events.emit(Event::Log(LogEvent {
-                    level: LogLevel::Error,
-                    message: format!("Forward proxy config error: {e}"),
-                    summary: "Forward proxy config error".into(),
-                    target: LOG_TARGET,
-                    attributes: vec![("error.message", LogAttributeValue::String(e.to_string()))],
-                    trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
-                }));
-                return Ok(StageOutcome::Continue);
-            }
+        let config = config::parse_forward_proxy_config(ctx)
+            .map_err(|error| PipelineError::custom(error.to_string()))?;
+        let Some(config) = config else {
+            return Ok(StageOutcome::Continue);
         };
 
         ctx.waits_for_backend = true;

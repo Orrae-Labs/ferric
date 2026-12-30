@@ -1,11 +1,13 @@
 //! Configuration parsing for the forward proxy module.
 
-use std::error::Error;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 use std::time::Duration;
 
-use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
 use ipnet::IpNet;
 
 /// Default denied IP ranges: addresses that are not public destinations. The list is documented
@@ -217,13 +219,17 @@ impl Default for ForwardProxyConfig {
 /// Parse forward proxy configuration from an `HttpContext`.
 ///
 /// Returns `Some(config)` if `forward_proxy` is enabled, `None` otherwise.
+///
+/// # Errors
+///
+/// Returns an error for a block that the validator refuses.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn parse_forward_proxy_config(
     ctx: &ferric_http::HttpContext,
-) -> Result<Option<ForwardProxyConfig>, Box<dyn Error + Send + Sync>> {
+) -> Result<Option<ForwardProxyConfig>, ConfigurationValidationError> {
     let Some(entry) = ctx.configuration.get_entry("forward_proxy", false) else {
         return Ok(None);
     };
@@ -240,30 +246,69 @@ pub(crate) fn parse_forward_proxy_config(
     parse_forward_proxy_block(block).map(Some)
 }
 
-fn directive_args<'a>(
-    block: &'a ServerConfigurationBlock,
+/// The error for an entry of the directive `name`.
+fn invalid(
     name: &str,
-) -> impl Iterator<Item = &'a ServerConfigurationValue> + use<'a> {
-    block
-        .directives
-        .get(name)
-        .into_iter()
-        .flatten()
-        .flat_map(|entry| &entry.args)
+    expected: &str,
+    entry: &ServerConfigurationDirectiveEntry,
+) -> ConfigurationValidationError {
+    ConfigurationValidationError::from(format!("Invalid `{name}`: expected {expected}"))
+        .with_span(entry_span(entry))
 }
 
-fn last_directive_arg<'a>(
-    block: &'a ServerConfigurationBlock,
+/// The arguments of all entries of a directive, or `None` without the directive.
+///
+/// # Errors
+///
+/// Returns an error for an entry without arguments, and for an argument that `parse` refuses.
+fn parse_list<T>(
+    block: &ServerConfigurationBlock,
     name: &str,
-) -> Option<&'a ServerConfigurationValue> {
-    block
-        .directives
-        .get(name)
-        .and_then(|entries| entries.last())
-        .and_then(|entry| entry.args.first())
+    expected: &str,
+    parse: impl Fn(&ServerConfigurationValue) -> Option<T>,
+) -> Result<Option<Vec<T>>, ConfigurationValidationError> {
+    let Some(entries) = block.directives.get(name) else {
+        return Ok(None);
+    };
+    let mut list = Vec::new();
+    for entry in entries {
+        if entry.args.is_empty() {
+            return Err(invalid(name, expected, entry));
+        }
+        for argument in &entry.args {
+            let item = parse(argument).ok_or_else(|| {
+                argument.as_str().map_or_else(
+                    || invalid(name, expected, entry),
+                    |text| invalid(name, &format!("{expected}, but got `{text}`"), entry),
+                )
+            })?;
+            list.push(item);
+        }
+    }
+    Ok(Some(list))
 }
 
-fn parse_deny_ip(value: &str) -> Option<IpNet> {
+/// The setting of the last entry of a directive, or `None` without the directive.
+///
+/// # Errors
+///
+/// Returns an error if `parse` refuses the arguments of an entry.
+fn parse_setting<T>(
+    block: &ServerConfigurationBlock,
+    name: &str,
+    expected: &str,
+    parse: impl Fn(&[ServerConfigurationValue]) -> Option<T>,
+) -> Result<Option<T>, ConfigurationValidationError> {
+    let mut setting = None;
+    for entry in block.directives.get(name).into_iter().flatten() {
+        let parsed = parse(&entry.args).ok_or_else(|| invalid(name, expected, entry))?;
+        setting = Some(parsed);
+    }
+    Ok(setting)
+}
+
+fn parse_deny_ip(value: &ServerConfigurationValue) -> Option<IpNet> {
+    let value = value.as_str()?;
     IpNet::from_str(value).ok().or_else(|| {
         IpAddr::from_str(value)
             .ok()
@@ -271,62 +316,83 @@ fn parse_deny_ip(value: &str) -> Option<IpNet> {
     })
 }
 
-fn parse_forward_proxy_block(
+fn parse_port(value: &ServerConfigurationValue) -> Option<u16> {
+    let port = u16::try_from(value.as_number()?).ok()?;
+    (port != 0).then_some(port)
+}
+
+/// `Some(None)` stands for no limit.
+#[expect(
+    clippy::option_option,
+    reason = "the outer option is the refusal, the inner one is the setting"
+)]
+fn parse_tunnel_timeout(arguments: &[ServerConfigurationValue]) -> Option<Option<Duration>> {
+    match arguments {
+        [argument] if argument.as_boolean() == Some(false) => Some(None),
+        [argument] => argument
+            .as_duration()
+            .filter(|duration| !duration.is_zero())
+            .map(Some),
+        _ => None,
+    }
+}
+
+/// # Errors
+///
+/// Returns an error for a directive that cannot do what it says. The validator reports it when the
+/// configuration loads.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_forward_proxy_block(
     block: &ServerConfigurationBlock,
-) -> Result<ForwardProxyConfig, Box<dyn Error + Send + Sync>> {
-    let http_version = match last_directive_arg(block, "http_version").and_then(|v| v.as_str()) {
-        None => UpstreamHttpVersion::Http11,
-        Some(http_version) => {
-            UpstreamHttpVersion::try_from(http_version).map_err(|UnsupportedHttpVersion| {
-                format!("Invalid `http_version`: {http_version}. Expected 1.0 or 1.1")
-            })?
-        }
-    };
-
-    let allow_domains = directive_args(block, "allow_domains")
-        .filter_map(ServerConfigurationValue::as_str)
-        .map(|pattern| {
-            DomainPattern::try_from(pattern).map_err(|InvalidDomainPattern| {
-                format!("Invalid `allow_domains`: {pattern}. Expected a domain, `*.` with a domain, or `*`")
-            })
-        })
-        .collect::<Result<_, _>>()?;
-
-    let allow_ports = if block.directives.contains_key("allow_ports") {
-        directive_args(block, "allow_ports")
-            .filter_map(ServerConfigurationValue::as_number)
-            .filter_map(|port| u16::try_from(port).ok().filter(|&port| port != 0))
-            .collect()
-    } else {
-        DEFAULT_ALLOWED_PORTS.to_vec()
-    };
-
-    let deny_ips = if block.directives.contains_key("deny_ips") {
-        directive_args(block, "deny_ips")
-            .filter_map(ServerConfigurationValue::as_str)
-            .filter_map(parse_deny_ip)
-            .collect()
-    } else {
-        DEFAULT_DENIED_IPS.to_vec()
-    };
-
-    let connect_method = last_directive_arg(block, "connect_method")
-        .and_then(ServerConfigurationValue::as_boolean)
-        .unwrap_or(true);
-
-    let tunnel_timeout = match last_directive_arg(block, "tunnel_timeout") {
-        Some(argument) if argument.as_boolean() == Some(false) => None,
-        Some(argument) => argument.as_duration().or(Some(DEFAULT_TUNNEL_TIMEOUT)),
-        None => Some(DEFAULT_TUNNEL_TIMEOUT),
-    };
-
+) -> Result<ForwardProxyConfig, ConfigurationValidationError> {
+    let default = ForwardProxyConfig::default();
     Ok(ForwardProxyConfig {
-        allow_domains,
-        allow_ports,
-        deny_ips,
-        connect_method,
-        http_version,
-        tunnel_timeout,
+        allow_domains: parse_list(
+            block,
+            "allow_domains",
+            "a domain without a port, `*.` with a domain, or `*`",
+            |value| DomainPattern::try_from(value.as_str()?).ok(),
+        )?
+        .unwrap_or(default.allow_domains),
+        allow_ports: parse_list(
+            block,
+            "allow_ports",
+            "a number between 1 and 65535",
+            parse_port,
+        )?
+        .unwrap_or(default.allow_ports),
+        deny_ips: parse_list(
+            block,
+            "deny_ips",
+            "an IP address or a CIDR range",
+            parse_deny_ip,
+        )?
+        .unwrap_or(default.deny_ips),
+        connect_method: parse_setting(block, "connect_method", "a boolean", |arguments| {
+            match arguments {
+                [] => Some(true),
+                [argument] => argument.as_boolean(),
+                _ => None,
+            }
+        })?
+        .unwrap_or(default.connect_method),
+        http_version: parse_setting(block, "http_version", "`1.0` or `1.1`", |arguments| {
+            match arguments {
+                [argument] => UpstreamHttpVersion::try_from(argument.as_str()?).ok(),
+                _ => None,
+            }
+        })?
+        .unwrap_or(default.http_version),
+        tunnel_timeout: parse_setting(
+            block,
+            "tunnel_timeout",
+            "a duration longer than zero, or `false`",
+            parse_tunnel_timeout,
+        )?
+        .unwrap_or(default.tunnel_timeout),
     })
 }
 
@@ -714,16 +780,77 @@ mod tests {
         assert_eq!(config.deny_ips, expected);
     }
 
+    // Requirement: what the validator would refuse is an error here too. A request is then answered
+    // with an error, and not served without a part of the rules.
     #[test]
-    fn unknown_http_version_is_an_error() {
-        let Err(error) =
-            parse_forward_proxy_block(&block(vec![("http_version", vec![string("2")])]))
-        else {
-            panic!("http_version 2 must be rejected");
-        };
-        assert_eq!(
-            error.to_string(),
-            "Invalid `http_version`: 2. Expected 1.0 or 1.1"
-        );
+    fn a_directive_that_cannot_do_what_it_says_is_an_error() {
+        let flag = |flag| ServerConfigurationValue::Boolean(flag, None);
+        for (name, valid, invalid) in [
+            (
+                "allow_domains",
+                vec![string("*")],
+                vec![vec![], vec![number(1)]],
+            ),
+            (
+                "allow_ports",
+                vec![number(65535)],
+                vec![
+                    vec![],
+                    vec![number(0)],
+                    vec![number(65536)],
+                    vec![string("80")],
+                ],
+            ),
+            (
+                "deny_ips",
+                vec![string("192.0.2.1")],
+                vec![
+                    vec![],
+                    vec![string("192.0.2.1"), string("localhost")],
+                    vec![number(1)],
+                ],
+            ),
+            (
+                "connect_method",
+                vec![],
+                vec![vec![string("no")], vec![flag(true), flag(true)]],
+            ),
+            (
+                "http_version",
+                vec![string("1.1")],
+                vec![
+                    vec![],
+                    vec![string("2")],
+                    vec![string("1.1"), string("1.0")],
+                ],
+            ),
+            (
+                "tunnel_timeout",
+                vec![string("30m")],
+                vec![
+                    vec![],
+                    vec![flag(true)],
+                    vec![string("0s")],
+                    vec![string("soon")],
+                    vec![string("30m"), string("1h")],
+                ],
+            ),
+        ] {
+            assert!(
+                parse_forward_proxy_block(&block(vec![(name, valid)])).is_ok(),
+                "{name}"
+            );
+            for args in invalid {
+                let case = format!("{name} {args:?}");
+                let error = parse_forward_proxy_block(&block(vec![(name, args)]))
+                    .err()
+                    .expect(&case)
+                    .to_string();
+                assert!(
+                    error.starts_with(&format!("Invalid `{name}`: expected ")),
+                    "{case}: {error}"
+                );
+            }
+        }
     }
 }

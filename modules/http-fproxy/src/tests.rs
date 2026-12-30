@@ -272,7 +272,7 @@ fn a_connect_needs_a_valid_port() {
             ("192.0.2.1:443", "403"),
             ("[::ffff:192.0.2.1]:443", "403"),
         ] {
-            let mut client = connection(configuration(&[0, 443]));
+            let mut client = connection(configuration(&[443]));
             let request = format!("CONNECT {target} HTTP/1.1\r\nhost: {target}\r\n\r\n");
             client.write_all(request.as_bytes()).await.unwrap();
             let head = read_head(&mut client).await;

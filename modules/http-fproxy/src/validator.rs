@@ -1,13 +1,23 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use ferric_core::config::ServerConfigurationDirectiveEntry;
 use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     entry_span, validate_single_entry_or_off,
 };
-use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
 use ipnet::IpNet;
 
-use crate::config::{DomainPattern, UpstreamHttpVersion};
+use crate::config::{ip_denied, parse_forward_proxy_block};
+
+/// The directives in a `forward_proxy` block.
+const DIRECTIVES: [&str; 6] = [
+    "allow_domains",
+    "allow_ports",
+    "deny_ips",
+    "connect_method",
+    "http_version",
+    "tunnel_timeout",
+];
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -62,164 +72,31 @@ fn validate_forward_proxy_block(
     block: &ferric_core::config::ServerConfigurationBlock,
     ctx: &mut ConfigurationValidatorContext,
 ) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-    let mut sub = std::collections::HashSet::new();
+    let config = parse_forward_proxy_block(block)?;
 
-    ferric_core::validate_nested!(block, used(sub), allow_domains, args(*) => [ServerConfigurationValue::String(_, _)]);
-    ferric_core::validate_nested!(block, used(sub), connect_method, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-
-    if let Some(entries) = block.directives.get("allow_domains") {
-        for entry in entries {
-            let mut allows_all = false;
-            for pattern in entry
-                .args
-                .iter()
-                .filter_map(ServerConfigurationValue::as_str)
-            {
-                let Ok(parsed) = DomainPattern::try_from(pattern) else {
-                    return Err(ConfigurationValidationError::from(format!(
-                        "Invalid `allow_domains`: expected a domain without a port, `*.` with a domain, or `*`, but got `{pattern}`"
-                    ))
-                    .with_span(entry_span(entry)));
-                };
-                allows_all |= parsed == DomainPattern::Any;
-            }
-            if allows_all {
-                ctx.add_best_practice_violation(
-                    "`allow_domains \"*\"` permits proxying to any public domain; restrict forward proxy access to the destinations your clients actually need",
-                    entry_span(entry),
-                );
-            }
+    for entry in block.directives.get("allow_domains").into_iter().flatten() {
+        if entry
+            .args
+            .iter()
+            .any(|pattern| pattern.as_str() == Some("*"))
+        {
+            ctx.add_best_practice_violation(
+                "`allow_domains \"*\"` permits proxying to any public domain; restrict forward proxy access to the destinations your clients actually need",
+                entry_span(entry),
+            );
         }
     }
-
     if let Some(entries) = block.directives.get("deny_ips") {
-        sub.insert("deny_ips".to_string());
-        validate_denied_ips(entries)?;
-        add_deny_ips_best_practice_diagnostics(entries, ctx);
+        add_deny_ips_best_practice_diagnostics(&config.deny_ips, entries, ctx);
     }
 
-    if let Some(entries) = block.directives.get("allow_ports") {
-        sub.insert("allow_ports".to_string());
-        for e in entries {
-            if e.args.is_empty() {
-                return Err(ConfigurationValidationError::from(
-                    "The `allow_ports` directive requires at least one argument",
-                )
-                .with_span(entry_span(e)));
-            }
-            for arg in &e.args {
-                if let Some(port) = arg.as_number() {
-                    if port <= 0 || port > 65535 {
-                        return Err(ConfigurationValidationError::from(
-                            "Invalid `allow_ports` — must be between 1 and 65535",
-                        )
-                        .with_span(entry_span(e)));
-                    }
-                } else {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid `allow_ports` — expected a number",
-                    )
-                    .with_span(entry_span(e)));
-                }
-            }
-        }
-    }
-
-    if let Some(entries) = block.directives.get("http_version") {
-        sub.insert("http_version".to_string());
-        for e in entries {
-            if let Some(http_version) = e.args.first().and_then(|v| v.as_str()) {
-                if UpstreamHttpVersion::try_from(http_version).is_err() {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid `http_version` — expected 1.0 or 1.1",
-                    )
-                    .with_span(entry_span(e)));
-                }
-            } else {
-                return Err(ConfigurationValidationError::from(
-                    "Invalid `http_version` — expected a string",
-                )
-                .with_span(entry_span(e)));
-            }
-        }
-    }
-
-    if let Some(entries) = block.directives.get("tunnel_timeout") {
-        sub.insert("tunnel_timeout".to_string());
-        validate_tunnel_timeout(entries)?;
-    }
-
-    ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
+    let known: std::collections::HashSet<String> = DIRECTIVES.map(str::to_owned).into();
+    ferric_core::check_unused_subdirectives!(block, known, &mut ctx.diagnostics, ctx.scope.clone());
     Ok(())
-}
-
-fn validate_tunnel_timeout(
-    entries: &[ServerConfigurationDirectiveEntry],
-) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-    let is_valid = |argument: &ServerConfigurationValue| {
-        argument.as_boolean() == Some(false)
-            || argument
-                .as_duration()
-                .is_some_and(|duration| !duration.is_zero())
-    };
-    for entry in entries {
-        if !matches!(&entry.args[..], [argument] if is_valid(argument)) {
-            return Err(ConfigurationValidationError::from(
-                "Invalid `tunnel_timeout`: expected a duration longer than zero, or `false`",
-            )
-            .with_span(entry_span(entry)));
-        }
-    }
-    Ok(())
-}
-
-fn validate_denied_ips(
-    entries: &[ServerConfigurationDirectiveEntry],
-) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
-    for entry in entries {
-        if entry.args.is_empty() {
-            return Err(ConfigurationValidationError::from(
-                "The `deny_ips` directive requires at least one IP or CIDR",
-            )
-            .with_span(entry_span(entry)));
-        }
-        for arg in &entry.args {
-            let Some(value) = arg.as_str() else {
-                return Err(ConfigurationValidationError::from(
-                    "Invalid `deny_ips` — expected string IP/CIDR values",
-                )
-                .with_span(entry_span(entry)));
-            };
-            if value.parse::<IpNet>().is_err() && value.parse::<IpAddr>().is_err() {
-                return Err(ConfigurationValidationError::from(format!(
-                    "Invalid `deny_ips` — invalid IP or CIDR `{value}`"
-                ))
-                .with_span(entry_span(entry)));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn deny_entries_contain_ip(entries: &[ServerConfigurationDirectiveEntry], ip: IpAddr) -> bool {
-    entries.iter().any(|entry| {
-        entry.args.iter().any(|arg| {
-            let Some(value) = arg.as_str() else {
-                return false;
-            };
-            value.parse::<IpNet>().map_or_else(
-                |_| {
-                    value
-                        .parse::<IpAddr>()
-                        .is_ok_and(|candidate| candidate == ip)
-                },
-                |net| net.contains(&ip),
-            )
-        })
-    })
 }
 
 fn add_deny_ips_best_practice_diagnostics(
+    deny_ips: &[IpNet],
     entries: &[ServerConfigurationDirectiveEntry],
     ctx: &mut ConfigurationValidatorContext,
 ) {
@@ -227,9 +104,9 @@ fn add_deny_ips_best_practice_diagnostics(
     let loopback_v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
     let metadata = IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254));
 
-    if !deny_entries_contain_ip(entries, loopback_v4)
-        || !deny_entries_contain_ip(entries, loopback_v6)
-        || !deny_entries_contain_ip(entries, metadata)
+    if [loopback_v4, loopback_v6, metadata]
+        .into_iter()
+        .any(|ip| !ip_denied(deny_ips, ip))
     {
         ctx.add_best_practice_violation(
             "Custom `deny_ips` overrides the built-in forward-proxy deny list; include loopback and cloud metadata ranges unless this proxy is isolated by stronger network controls",
@@ -240,23 +117,28 @@ fn add_deny_ips_best_practice_diagnostics(
 
 #[cfg(test)]
 mod tests {
+    use ferric_core::config::ServerConfigurationValue;
+
     use super::*;
 
-    // Requirement: a pattern that no destination can match does not pass validation.
+    // Requirement: the validator refuses what a request could not be served with, and reports a
+    // configuration that is open to every destination.
     #[test]
-    fn a_domain_pattern_that_matches_nothing_is_an_error() {
-        for (pattern, is_valid) in [
-            ("*.example.com", true),
-            ("*", true),
-            ("*example.com", false),
+    fn a_block_is_checked_and_open_lists_are_reported() {
+        for (directive, argument, reports) in [
+            ("allow_domains", "*.example.com", Some(0)),
+            ("allow_domains", "*", Some(1)),
+            ("allow_domains", "*example.com", None),
+            ("deny_ips", "192.0.2.1", Some(1)),
+            ("deny_ips", "localhost", None),
         ] {
             let entry = ServerConfigurationDirectiveEntry {
-                args: vec![ServerConfigurationValue::String(pattern.to_owned(), None)],
+                args: vec![ServerConfigurationValue::String(argument.to_owned(), None)],
                 ..ServerConfigurationDirectiveEntry::default()
             };
             let block = ferric_core::config::ServerConfigurationBlock {
                 directives: std::sync::Arc::new(
-                    std::iter::once(("allow_domains".to_owned(), vec![entry])).collect(),
+                    std::iter::once((directive.to_owned(), vec![entry])).collect(),
                 ),
                 ..ferric_core::config::ServerConfigurationBlock::default()
             };
@@ -268,30 +150,8 @@ mod tests {
                 scope: None,
             };
             let result = validate_forward_proxy_block(&block, &mut ctx);
-            assert_eq!(result.is_ok(), is_valid, "{pattern}");
-        }
-    }
-
-    // Requirement: `tunnel_timeout` is one duration longer than zero, or `false`.
-    #[test]
-    fn a_tunnel_timeout_that_limits_nothing_is_an_error() {
-        let text = |text: &str| ServerConfigurationValue::String(text.to_owned(), None);
-        let flag = |flag| ServerConfigurationValue::Boolean(flag, None);
-        for (args, is_valid) in [
-            (vec![text("30m")], true),
-            (vec![flag(false)], true),
-            (vec![flag(true)], false),
-            (vec![text("0s")], false),
-            (vec![text("soon")], false),
-            (vec![], false),
-            (vec![text("30m"), text("1h")], false),
-        ] {
-            let entries = [ServerConfigurationDirectiveEntry {
-                args,
-                ..ServerConfigurationDirectiveEntry::default()
-            }];
-            let result = validate_tunnel_timeout(&entries);
-            assert_eq!(result.is_ok(), is_valid, "{:?}", entries[0].args);
+            let found = result.ok().map(|()| ctx.diagnostics.len());
+            assert_eq!(found, reports, "{directive} {argument}");
         }
     }
 }
