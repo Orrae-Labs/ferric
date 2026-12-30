@@ -97,7 +97,7 @@ pub(super) fn tls_without_certificate() -> Result<QuicServerConfig, Box<dyn std:
 fn http3_tls(mut tls: rustls::ServerConfig) -> Result<QuicServerConfig, NoInitialCipherSuite> {
     // A request in 0-RTT data could be replayed (RFC 9001 section 9.2).
     tls.max_early_data_size = 0;
-    tls.alpn_protocols = vec![b"h3".to_vec(), b"h3-29".to_vec()];
+    tls.alpn_protocols = vec![b"h3".to_vec()];
     tls.try_into()
 }
 

@@ -86,6 +86,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 #### HTTP server
 
+- **No more HTTP/3 draft 29**: Ferric offers HTTP/3 (`h3`) with version 1 of QUIC only. It no longer offers `h3-29`, in TLS or in `Alt-Svc`, nor accepts the draft versions of QUIC.
 - **Timeouts have a status that fits**: when `timeout` was over, the response was always `408 Request Timeout`, after which clients may repeat the request. It is now `504 Gateway Timeout` if Ferric waited for a backend (of the reverse proxy, `auth_to`, CGI, FastCGI or SCGI), `408` if the client did not send the whole request body, and `503 Service Unavailable` otherwise. Check retry rules and alerts that name `408`.
 - **Larger HTTP/3 packets from clients**: Ferric never announced that it takes UDP payloads of more than 1,472 bytes. It now takes up to 4,096 bytes, so uploads need fewer packets in networks that let larger ones through, such as those between containers.
 

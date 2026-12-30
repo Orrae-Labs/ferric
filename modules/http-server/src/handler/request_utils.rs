@@ -506,7 +506,7 @@ pub(super) fn add_http3_alt_svc_header(headers: &mut HeaderMap, port: u16) {
             }
         }
     }
-    alternatives.extend_from_slice(format!("h3=\":{port}\", h3-29=\":{port}\"").as_bytes());
+    alternatives.extend_from_slice(format!("h3=\":{port}\"").as_bytes());
     if let Ok(value) = HeaderValue::from_maybe_shared(Bytes::from(alternatives)) {
         headers.insert(http::header::ALT_SVC, value);
     }
@@ -559,7 +559,7 @@ mod tests {
     // 9110, sections 5.3 and 5.6.4).
     #[test]
     fn other_alternative_services_stay() {
-        const HTTP3: &str = "h3=\":443\", h3-29=\":443\"";
+        const HTTP3: &str = "h3=\":443\"";
         for (lines, kept) in [
             (&[][..], ""),
             (&["h3=\":8443\"; ma=60, h3-29=\":8443\""], ""),
