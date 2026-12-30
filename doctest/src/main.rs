@@ -55,8 +55,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Only direct children of the root are searched, so a code block nested in a
-/// list item or a block quote is not found.
 fn find_ferric_code_blocks(
     parsed: &markdown::mdast::Node,
 ) -> Vec<(String, Option<markdown::unist::Position>)> {
@@ -68,10 +66,8 @@ fn find_ferric_code_blocks(
         result.push((code_block.value.clone(), code_block.position.clone()));
     }
 
-    if let markdown::mdast::Node::Root(root) = parsed {
-        for child in &root.children {
-            result.extend(find_ferric_code_blocks(child));
-        }
+    for child in parsed.children().into_iter().flatten() {
+        result.extend(find_ferric_code_blocks(child));
     }
 
     result

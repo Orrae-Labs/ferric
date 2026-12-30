@@ -43,6 +43,7 @@ fn guards_run_before_handlers_in_every_build() {
         .get_stage_registry::<HttpContext>()
         .unwrap()
         .get_ordered_factories()
+        .unwrap()
         .into_iter()
         .map(|factory| (factory().name().to_owned(), factory))
         .collect();
@@ -72,6 +73,7 @@ fn guards_run_before_handlers_in_every_build() {
         }
         let order: Vec<String> = build
             .get_ordered_factories()
+            .unwrap()
             .iter()
             .map(|factory| factory().name().to_owned())
             .collect();

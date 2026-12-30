@@ -200,11 +200,13 @@ impl Server {
             .unwrap()
             .build_matching(|stage| {
                 stage.name() == "reverse_proxy" || stage.is_applicable(Some(&block))
-            });
+            })
+            .unwrap();
         let file_pipeline = registry
             .get_stage_registry::<HttpFileContext>()
             .unwrap()
-            .build_with_config(Some(&block));
+            .build_with_config(Some(&block))
+            .unwrap();
         Self {
             runtime: zincio::RuntimeBuilder::new().build().unwrap(),
             dir,

@@ -41,12 +41,12 @@
 //!
 //! // Retrieve and build pipeline
 //! if let Some(stages) = registry.get_stage_registry::<MyContext>() {
-//!     let pipeline = stages.build_all();
+//!     let pipeline = stages.build_all()?;
 //! }
 //! ```
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use parking_lot::RwLock;
@@ -56,6 +56,47 @@ use parking_lot::RwLock;
 /// Each call to the factory should produce a fresh provider. This allows
 /// thread-local or stateful provider initialization.
 pub type ProviderFactory<P> = Arc<dyn Fn() -> Arc<dyn crate::providers::Provider<P>> + Send + Sync>;
+
+/// Why the stages or providers of a build do not fit together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegistryError {
+    /// Two stages of one pipeline have this name.
+    DuplicateStage(String),
+    /// Two providers of one type have this name.
+    DuplicateProvider(String),
+    /// The stages that have no order, in the order of their names. Some of them may only have to
+    /// run after the ones that contradict each other.
+    StageCycle(Vec<String>),
+}
+
+impl std::fmt::Display for RegistryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DuplicateStage(name) => write!(
+                f,
+                "two modules of this build have a pipeline stage with the name `{name}`"
+            ),
+            Self::DuplicateProvider(name) => write!(
+                f,
+                "two modules of this build have a provider of one type with the name `{name}`"
+            ),
+            Self::StageCycle(names) => write!(
+                f,
+                "the modules of this build contradict each other about the order of the pipeline \
+                 stages {}; build Ferric without one of them",
+                names.join(", ")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RegistryError {}
+
+fn first_duplicate<'a>(names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut seen = HashSet::new();
+    names.into_iter().find(|name| !seen.insert(*name))
+}
 
 /// Entry for a registered provider factory.
 ///
@@ -147,6 +188,8 @@ impl<P: 'static> ProviderRegistry<P> {
 
 trait AnyProviderRegistry: Send + Sync {
     fn as_any(&self) -> &dyn Any;
+
+    fn check(&self) -> Result<(), RegistryError>;
 }
 
 struct TypedProviderRegistry<P: 'static> {
@@ -156,6 +199,14 @@ struct TypedProviderRegistry<P: 'static> {
 impl<P: 'static> AnyProviderRegistry for TypedProviderRegistry<P> {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn check(&self) -> Result<(), RegistryError> {
+        let providers = self.registry.providers.read();
+        first_duplicate(providers.iter().map(|provider| provider.name.as_str()))
+            .map_or(Ok(()), |name| {
+                Err(RegistryError::DuplicateProvider(name.to_owned()))
+            })
     }
 }
 
@@ -230,7 +281,7 @@ pub struct StageEntry<C> {
 /// let registry = StageRegistry::<MyContext>::new();
 /// registry.register(|| Arc::new(LoggingStage));
 /// registry.register(|| Arc::new(AuthStage));
-/// let pipeline = registry.build_all();
+/// let pipeline = registry.build_all()?;
 /// ```
 pub struct StageRegistry<C> {
     stages: RwLock<Vec<StageEntry<C>>>,
@@ -269,14 +320,18 @@ impl<C> StageRegistry<C> {
         });
     }
 
-    /// Build an ordered list of stage factories using topological sort.
+    /// The stage factories in the order of the pipeline, which Kahn's algorithm finds from the
+    /// `Before` and `After` constraints.
     ///
-    /// Stages are ordered according to their Before/After constraints using Kahn's algorithm.
+    /// # Errors
     ///
-    /// # Panics
-    /// - If a cycle is detected during the topological sort.
-    pub fn get_ordered_factories(&self) -> Vec<StageFactory<C>> {
+    /// Returns an error if the constraints contradict each other, or if two stages have one name,
+    /// as it is not clear then which of them a constraint means.
+    pub fn get_ordered_factories(&self) -> Result<Vec<StageFactory<C>>, RegistryError> {
         let stages = self.stages.read();
+        if let Some(name) = first_duplicate(stages.iter().map(|stage| stage.name.as_str())) {
+            return Err(RegistryError::DuplicateStage(name.to_owned()));
+        }
 
         let stage_by_name: HashMap<&str, (usize, &StageEntry<C>)> = stages
             .iter()
@@ -340,31 +395,30 @@ impl<C> StageRegistry<C> {
             }
         }
 
-        assert!(
-            factories.len() == stages.len(),
-            "Cycle detected in pipeline stages. This may be caused by a \
-            constraints conflict between two or more stages. Try compiling \
-            Ferric with some conflicting modules disabled."
-        );
+        if factories.len() < stages.len() {
+            let mut left: Vec<String> = stages
+                .iter()
+                .zip(&in_degree)
+                .filter(|&(_, &degree)| degree > 0)
+                .map(|(stage, _)| stage.name.clone())
+                .collect();
+            left.sort_unstable();
+            return Err(RegistryError::StageCycle(left));
+        }
         drop(stages);
-        factories
+        Ok(factories)
     }
 
     /// Build a pipeline with all registered stages in topologically sorted order.
-    pub fn build_all(&self) -> crate::pipeline::Pipeline<C>
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`get_ordered_factories`](Self::get_ordered_factories).
+    pub fn build_all(&self) -> Result<crate::pipeline::Pipeline<C>, RegistryError>
     where
         C: 'static,
     {
-        let factories = self.get_ordered_factories();
-
-        let mut pipeline = crate::pipeline::Pipeline::new();
-
-        for factory in factories {
-            let stage = factory();
-            pipeline = pipeline.add_stage(stage);
-        }
-
-        pipeline
+        self.build_matching(|_| true)
     }
 
     /// Build a pipeline with only applicable stages based on configuration.
@@ -372,10 +426,14 @@ impl<C> StageRegistry<C> {
     /// Each stage factory is instantiated once to call `is_applicable(config)`.
     /// Stages that return `false` are excluded from the pipeline. The remaining
     /// stages are ordered via topological sort.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`get_ordered_factories`](Self::get_ordered_factories).
     pub fn build_with_config(
         &self,
         config: Option<&crate::config::ServerConfigurationBlock>,
-    ) -> crate::pipeline::Pipeline<C>
+    ) -> Result<crate::pipeline::Pipeline<C>, RegistryError>
     where
         C: 'static,
     {
@@ -384,14 +442,18 @@ impl<C> StageRegistry<C> {
 
     /// Build a pipeline with only the stages that `include` accepts, ordered
     /// like in [`build_all`](Self::build_all).
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`get_ordered_factories`](Self::get_ordered_factories).
     pub fn build_matching(
         &self,
         include: impl Fn(&dyn crate::pipeline::Stage<C>) -> bool,
-    ) -> crate::pipeline::Pipeline<C>
+    ) -> Result<crate::pipeline::Pipeline<C>, RegistryError>
     where
         C: 'static,
     {
-        let factories = self.get_ordered_factories();
+        let factories = self.get_ordered_factories()?;
 
         let mut pipeline = crate::pipeline::Pipeline::new();
 
@@ -402,7 +464,7 @@ impl<C> StageRegistry<C> {
             }
         }
 
-        pipeline
+        Ok(pipeline)
     }
 
     #[inline]
@@ -418,6 +480,8 @@ impl<C> StageRegistry<C> {
 
 trait AnyStageRegistry: Send + Sync {
     fn as_any(&self) -> &dyn Any;
+
+    fn check(&self) -> Result<(), RegistryError>;
 }
 
 struct TypedStageRegistry<C: 'static> {
@@ -427,6 +491,10 @@ struct TypedStageRegistry<C: 'static> {
 impl<C: 'static> AnyStageRegistry for TypedStageRegistry<C> {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn check(&self) -> Result<(), RegistryError> {
+        self.registry.get_ordered_factories().map(drop)
     }
 }
 
@@ -463,7 +531,7 @@ impl<C: 'static> TypedStageRegistry<C> {
 ///
 /// // Retrieve the typed registry and build a pipeline
 /// if let Some(stages) = registry.get_stage_registry::<MyContext>() {
-///     let pipeline = stages.build_all();
+///     let pipeline = stages.build_all()?;
 /// }
 /// ```
 pub struct Registry {
@@ -488,6 +556,22 @@ impl Registry {
             provider_registries: RwLock::new(HashMap::new()),
             shared: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// Finds the modules of a build that do not fit together.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if two stages or providers of one type have the same name, or if the
+    /// constraints of the stages contradict each other.
+    pub fn check(&self) -> Result<(), RegistryError> {
+        for stages in self.stage_registries.read().values() {
+            stages.check()?;
+        }
+        for providers in self.provider_registries.read().values() {
+            providers.check()?;
+        }
+        Ok(())
     }
 
     /// The `T` of this registry, which starts with its default value.
@@ -552,7 +636,7 @@ impl Registry {
     ///
     /// ```ignore
     /// if let Some(stages) = registry.get_stage_registry::<MyContext>() {
-    ///     let pipeline = stages.build_all();
+    ///     let pipeline = stages.build_all()?;
     /// }
     /// ```
     pub fn get_stage_registry<C>(&self) -> Option<Arc<StageRegistry<C>>>
@@ -792,6 +876,7 @@ mod tests {
     fn ordered_names(registry: &StageRegistry<()>) -> Vec<String> {
         registry
             .get_ordered_factories()
+            .unwrap()
             .iter()
             .map(|factory| factory().name().to_string())
             .collect()
@@ -813,6 +898,72 @@ mod tests {
         let forward_order = ordered_names(&forward);
         assert_eq!(forward_order.len(), names.len());
         assert_eq!(forward_order, ordered_names(&backward));
+    }
+
+    struct AfterStage(&'static str, &'static str);
+
+    #[async_trait(?Send)]
+    impl Stage<()> for AfterStage {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn constraints(&self) -> Vec<StageConstraint> {
+            vec![StageConstraint::After(self.1.to_owned())]
+        }
+
+        async fn run(&self, _ctx: &mut ()) -> Result<StageOutcome, PipelineError> {
+            Ok(StageOutcome::Continue)
+        }
+    }
+
+    // Requirement: modules that contradict each other are an error at the start that names their
+    // stages, not a crash.
+    #[test]
+    fn stages_without_an_order_are_an_error() {
+        let registry = Registry::new();
+        registry.register_stage::<(), _>(|| Arc::new(AfterStage("first", "second")));
+        registry.register_stage::<(), _>(|| Arc::new(NamedStage("free")));
+        assert_eq!(registry.check(), Ok(()));
+        registry.register_stage::<(), _>(|| Arc::new(AfterStage("second", "first")));
+
+        let error = RegistryError::StageCycle(vec!["first".to_owned(), "second".to_owned()]);
+        assert_eq!(registry.check(), Err(error.clone()));
+        let stages = registry.get_stage_registry::<()>().unwrap();
+        assert_eq!(stages.build_all().err(), Some(error));
+    }
+
+    struct NamedProvider(&'static str);
+
+    impl<P> crate::providers::Provider<P> for NamedProvider {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn execute(&self, _ctx: &mut P) -> Result<(), Box<dyn std::error::Error>> {
+            Ok(())
+        }
+    }
+
+    // Requirement: a name means one stage of a pipeline, or one provider of a type.
+    #[test]
+    fn a_repeated_name_is_an_error() {
+        let registry = Registry::new();
+        registry.register_stage::<(), _>(|| Arc::new(NamedStage("same")));
+        registry.register_provider::<(), _>(|| Arc::new(NamedProvider("same")));
+        registry.register_provider::<u8, _>(|| Arc::new(NamedProvider("same")));
+        assert_eq!(registry.check(), Ok(()));
+
+        registry.register_provider::<u8, _>(|| Arc::new(NamedProvider("same")));
+        assert_eq!(
+            registry.check(),
+            Err(RegistryError::DuplicateProvider("same".to_owned()))
+        );
+        registry.register_stage::<(), _>(|| Arc::new(NamedStage("same")));
+        assert_eq!(
+            registry.check(),
+            Err(RegistryError::DuplicateStage("same".to_owned()))
+        );
     }
 
     // Requirement: what one load remembers is not known to the next one.

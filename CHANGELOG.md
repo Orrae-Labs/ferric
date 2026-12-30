@@ -105,6 +105,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`ModuleLoader::prepare_configuration`**: a new step for work that can fail, such as reading files. It runs for every module before the first `register_modules`, so that a refused reload changes nothing.
 - **Configuration adapters return a `ConfigurationSource`**: Ferric calls its `watch` once it uses the configuration, so an adapter starts no thread before `ferric daemon` forks. `ConfigurationMetadata::config_files` holds the time of each file, `ConfigurationMetadata::modified()` replaces `config_mtime`, and `ferric_core::config::file_source` reads and watches files.
 - **`validate_directive!` and `validate_nested!` agree**: `optional args(1)` accepts a directive without a value only if its pattern accepts `true`. The forms `optional` and `optional args(?)`, which checked little or nothing, are gone, and `validate_nested!` has `no_args`. A diagnostic of the kind `InvalidConfiguration` refuses the configuration.
+- **Modules that do not fit together are an error at the start**: a cycle in the constraints of pipeline stages crashed the server, and of two stages or providers with the same name, one was ignored. `StageRegistry` now returns a `RegistryError`, and `Registry::check` looks at all of them.
 
 #### OCSP stapling
 
@@ -1065,6 +1066,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Negative IDs in `cpu_affinity` are errors**: Ferric ignored them.
 - **The limit for the path of a Unix socket is that of the system**: on macOS and BSD, a path of 104 to 107 bytes passed validation and failed at the start.
 - **The error for a duration names the units**: for `10ms`, it said that `10m` is not a number of seconds.
+- **The order of validation errors is fixed**: with hosts of several protocols, `ferric validate` and `ferric doctor` reported them in another order each time.
 
 #### Abuse protection
 

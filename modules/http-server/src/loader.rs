@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use ferric_core::builtin::BuiltinConfigurationValidator;
@@ -534,7 +534,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
     fn register_per_protocol_configuration_blocks<'a>(
         &mut self,
         config: &'a ferric_core::config::ServerConfiguration,
-        registry: &mut HashMap<
+        registry: &mut BTreeMap<
             &'static str,
             Vec<(String, &'a ferric_core::config::ServerConfigurationBlock)>,
         >,
@@ -1197,7 +1197,7 @@ mod tests {
         ServerConfigurationValue,
     };
     use rustc_hash::FxHashMap;
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     fn make_config_with_directives(
@@ -1839,7 +1839,7 @@ example.test:80 {
             }],
         );
         let config = make_config_with_directives(FxHashMap::default(), ports);
-        let mut registry = HashMap::new();
+        let mut registry = BTreeMap::new();
 
         BasicHttpModuleLoader::default()
             .register_per_protocol_configuration_blocks(&config, &mut registry);
@@ -1897,7 +1897,7 @@ example.test:80 {
             };
             let ports = BTreeMap::from([("http".to_owned(), vec![port])]);
             let config = make_config_with_directives(directives.collect(), ports);
-            let mut registry = HashMap::new();
+            let mut registry = BTreeMap::new();
             BasicHttpModuleLoader::default()
                 .register_per_protocol_configuration_blocks(&config, &mut registry);
             let names: Vec<_> = registry["http"]
@@ -1941,7 +1941,7 @@ example.test:80 {
 
         let config = make_config_with_directives(directives, ports);
         let mut loader = BasicHttpModuleLoader::default();
-        let mut registry = HashMap::new();
+        let mut registry = BTreeMap::new();
 
         loader.register_per_protocol_configuration_blocks(&config, &mut registry);
 
@@ -1982,7 +1982,7 @@ example.test:80 {
 
         let config = make_config_with_directives(directives, ports);
         let mut loader = BasicHttpModuleLoader::default();
-        let mut registry = HashMap::new();
+        let mut registry = BTreeMap::new();
 
         loader.register_per_protocol_configuration_blocks(&config, &mut registry);
 
@@ -2017,7 +2017,7 @@ example.test:80 {
 
         let config = make_config_with_directives(directives, ports);
         let mut loader = BasicHttpModuleLoader::default();
-        let mut registry = HashMap::new();
+        let mut registry = BTreeMap::new();
 
         loader.register_per_protocol_configuration_blocks(&config, &mut registry);
 

@@ -60,7 +60,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-doctest
 
-- `doctest/src/main.rs:69` (high confidence): The walk recurses only through Root's direct children. A fenced ```ferron block inside a list item or a blockquote is an mdast Code node under List/ListItem or Blockquote, so it is never validated. The docs have such blocks: docs/configuration/server/core-directives.md:253 and :267 (numbered list) and docs/configuration/proxy/reverse-proxy.md:293 and :321 (blockquote). An invalid example there passes the doc test without being checked.
 
 ### ferron-entrypoint
 
@@ -226,12 +225,9 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-core
 
-- `core/src/registry.rs:293` (high confidence): The doc states two contradictory behaviours for a cycle; the code panics via assert!, a panic path clippy::panic does not see. The ordering is computed every time a pipeline is built (build_all/build_with_config), so a constraint conflict between modules crashes the server at pipeline build instead of returning an error.
-- `core/src/registry.rs:112` (medium confidence): Name uniqueness lives only in a comment (pipeline.rs:112-114). StageRegistry::register (registry.rs:277) accepts duplicates; name_to_idx (registry.rs:300) keeps only the last index, so constraints naming the duplicate attach to one of them and the other is ordered freely. ProviderRegistry::register likewise accepts duplicates and get returns the first match.
 - `core/src/shutdown.rs`: the reload outcome is still a token plus an `Option<String>` where None means success, and it finishes only if every exit path calls `set_state`. Module start failures on reload are now reported.
 - `core/src/logging.rs:284` (high confidence): println!/eprintln! panic on a write error. With stdout piped to a reader that exits (for example `ferron ... | head`), the next log line panics with 'failed printing to stdout'. The code also routes Warn to stdout, while LoggerBackend::Stdio is documented (line 75) as 'standard error for warnings/errors'.
 - `core/src/config/mod.rs:469` (high confidence): This breaks the Ord and Eq contracts. NaN compares Equal to 1.0 and to 2.0 while 1.0 < 2.0, so the order is not transitive. cmp returns Equal for NaN vs NaN while the derived PartialEq returns false, and `impl Eq` (line 453) claims reflexivity, which a NaN Float breaks. ServerConfigurationMatcherExpr derives Ord over this type, so sorting or BTreeMap use of matcher expressions with a NaN literal gives unspecified results. The comment is also wrong: f64::total_cmp is a total order.
-- `core/src/config/mod.rs:161` (medium confidence): ServerConfigurationBlock::get_value and get_flag pick the FIRST entry of a repeated directive, while LayeredConfiguration::get_value, get_entry and get_flag pick the LAST (layer.rs 205 and 251; the test at layer.rs 505 pins 'last wins'). Two APIs that both read 'the value' disagree when a directive repeats.
 
 ### ferron-http-fauth
 
@@ -363,7 +359,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-observability
 
-- `types/observability/src/control_plane.rs` (high confidence): A span_links block without trace_id or span_id passes validation (validate_span_link_hex_id returns early when the directive is absent), and the block is then dropped with no diagnostic.
 - `types/observability/src/sink_builder.rs:59` (medium confidence): A provider error is discarded with no log, and an unknown or non-string provider name is skipped silently at lines 45 to 51. If a provider fails here, that global backend simply receives no events. The five current providers always return Ok, so the error half is latent.
 
 ## Found while fixing the bugs above

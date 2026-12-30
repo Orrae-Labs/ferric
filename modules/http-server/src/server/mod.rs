@@ -1270,7 +1270,7 @@ fn observability_entries(
 ///
 /// # Errors
 ///
-/// Returns an error when no HTTP stage registry is registered.
+/// Returns an error when no HTTP stage registry is registered, or when its stages have no order.
 fn build_pipelines(
     registry: &ferric_core::registry::Registry,
     global_config: &ServerConfigurationBlock,
@@ -1289,13 +1289,17 @@ fn build_pipelines(
     let pipeline = registry
         .get_stage_registry::<HttpContext>()
         .ok_or_else(|| anyhow::anyhow!("HTTP stage registry not found"))?
-        .build_with_config(merged_config);
+        .build_with_config(merged_config)?;
     let file_pipeline = registry
         .get_stage_registry::<HttpFileContext>()
-        .map_or_default(|registry| registry.build_with_config(merged_config));
+        .map(|registry| registry.build_with_config(merged_config))
+        .transpose()?
+        .unwrap_or_default();
     let error_pipeline = registry
         .get_stage_registry::<HttpErrorContext>()
-        .map_or_default(|registry| registry.build_with_config(merged_config));
+        .map(|registry| registry.build_with_config(merged_config))
+        .transpose()?
+        .unwrap_or_default();
     Ok((pipeline, file_pipeline, error_pipeline))
 }
 
@@ -1467,7 +1471,7 @@ impl BasicHttpModule {
         let before_tls_pipeline = registry
             .get_stage_registry::<HttpContext>()
             .ok_or_else(|| anyhow::anyhow!("HTTP stage registry not found"))?
-            .build_matching(|stage| BEFORE_TLS_STAGES.contains(&stage.name()));
+            .build_matching(|stage| BEFORE_TLS_STAGES.contains(&stage.name()))?;
 
         Ok(HttpServerConfig {
             pipeline: Arc::new(pipeline),

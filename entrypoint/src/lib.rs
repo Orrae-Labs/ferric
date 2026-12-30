@@ -17,7 +17,7 @@ mod panic;
 #[cfg(windows)]
 mod service;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use clap::Parser;
@@ -696,7 +696,7 @@ fn run_configuration_validators(
     }
     all_diagnostics.append(&mut validator_ctx.diagnostics);
 
-    let mut config_blocks_registry = HashMap::new();
+    let mut config_blocks_registry = BTreeMap::new();
     for loader in &mut *loaders {
         loader.register_per_protocol_configuration_blocks(config, &mut config_blocks_registry);
     }
@@ -828,6 +828,7 @@ pub(crate) fn run(
         loaders,
         &registry,
         config_adapter.as_ref(),
+    registry.check().map_err(anyhow::Error::from)?;
         &config_adapter_params,
         &global_validator_registry,
         &per_protocol_validator_registry,
@@ -1528,7 +1529,7 @@ mod tests {
             fn register_per_protocol_configuration_blocks<'a>(
                 &mut self,
                 _config: &'a ferric_core::config::ServerConfiguration,
-                registry: &mut HashMap<
+                registry: &mut BTreeMap<
                     &'static str,
                     Vec<(String, &'a ferric_core::config::ServerConfigurationBlock)>,
                 >,

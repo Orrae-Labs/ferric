@@ -42,7 +42,7 @@
 //! }
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::config::adapter::ConfigurationAdapter;
@@ -101,7 +101,7 @@ pub trait ModuleLoader: Send {
     fn register_per_protocol_configuration_blocks<'a>(
         &mut self,
         _config: &'a crate::config::ServerConfiguration,
-        _registry: &mut HashMap<
+        _registry: &mut BTreeMap<
             &'static str,
             Vec<(String, &'a crate::config::ServerConfigurationBlock)>,
         >,

@@ -438,6 +438,7 @@ mod tests {
         }
         let order: Vec<String> = registry
             .get_ordered_factories()
+            .unwrap()
             .iter()
             .map(|factory| factory().name().to_string())
             .collect();
