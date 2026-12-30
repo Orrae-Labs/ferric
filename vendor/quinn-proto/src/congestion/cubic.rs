@@ -232,12 +232,6 @@ impl Controller for Cubic {
             self.recovery_start_time = None;
             self.state.w_max = to_f64(self.window);
 
-            // 4.7 Timeout - reduce ssthresh based on BETA_CUBIC
-            self.ssthresh = cmp::max(
-                from_f64(to_f64(self.window) * BETA_CUBIC),
-                self.minimum_window(),
-            );
-
             self.state.cwnd_inc = 0;
 
             self.window = self.minimum_window();
@@ -319,6 +313,17 @@ mod tests {
         assert_eq!(cubic.state.w_max, to_f64(window) * (1.0 + BETA_CUBIC) / 2.0);
         assert_eq!(cubic.ssthresh, from_f64(to_f64(window) * BETA_CUBIC));
         assert_eq!(cubic.window, cubic.ssthresh);
+    }
+
+    /// RFC 9438 section 4.8: a timeout lowers the threshold as a loss does, only once.
+    #[test]
+    fn persistent_congestion_reduces_threshold_once() {
+        let now = Instant::now();
+        let mut cubic = Cubic::new(Arc::new(CubicConfig::default()), now, MTU);
+        let window = to_f64(cubic.window);
+        cubic.on_congestion_event(now, now, true, 0);
+        assert_eq!(cubic.ssthresh, from_f64(window * BETA_CUBIC));
+        assert_eq!(cubic.window, 2 * BASE_DATAGRAM_SIZE);
     }
 
     /// RFC 9438 section 4.2: time in which the application had nothing to send does not count.
