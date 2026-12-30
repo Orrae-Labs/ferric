@@ -81,9 +81,6 @@ default-features = false
 path = "../quinn-udp"
 package = "quinn-udp"
 
-[dev-dependencies.anyhow]
-version = "1.0.22"
-
 [dev-dependencies.crc]
 version = "3"
 
@@ -102,11 +99,6 @@ features = [
     "time",
     "macros",
 ]
-
-[dev-dependencies.tracing-futures]
-version = "0.2.0"
-features = ["std-future"]
-default-features = false
 
 [dev-dependencies.tracing-subscriber]
 version = "0.3.0"

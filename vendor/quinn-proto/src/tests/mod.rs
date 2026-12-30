@@ -5,7 +5,6 @@ use std::{
     sync::Arc,
 };
 
-use assert_matches::assert_matches;
 use aws_lc_rs::hmac;
 use bytes::{Bytes, BytesMut};
 use hex_literal::hex;
@@ -16,6 +15,7 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     server::WebPkiClientVerifier,
 };
+use std::assert_matches;
 use tracing::info;
 
 use super::*;

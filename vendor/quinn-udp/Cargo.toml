@@ -35,15 +35,6 @@ version = "0.1.10"
 features = ["std"]
 default-features = false
 
-[dev-dependencies.tokio]
-version = "1.28.1"
-features = [
-    "sync",
-    "rt",
-    "rt-multi-thread",
-    "net",
-]
-
 [dependencies.socket2]
 version = ">=0.5, <0.7"
 

@@ -533,7 +533,7 @@ mod tests {
     use crate::Duration;
     use crate::MAX_UDP_PAYLOAD;
     use crate::packet::SpaceId;
-    use assert_matches::assert_matches;
+    use std::assert_matches;
 
     fn default_mtud() -> MtuDiscovery {
         let config = MtuDiscoveryConfig::default();

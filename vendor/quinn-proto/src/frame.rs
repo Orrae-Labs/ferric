@@ -938,7 +938,7 @@ impl AckFrequency {
 mod test {
     use super::*;
     use crate::coding::Codec;
-    use assert_matches::assert_matches;
+    use std::assert_matches;
 
     fn frames(buf: Vec<u8>) -> Vec<Frame> {
         Iter::new(Bytes::from(buf))

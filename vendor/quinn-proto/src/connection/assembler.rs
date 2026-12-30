@@ -375,7 +375,7 @@ const COMPACT_THRESHOLD: usize = 2 * MAX_CHUNKS;
 #[cfg(test)]
 mod test {
     use super::*;
-    use assert_matches::assert_matches;
+    use std::assert_matches;
 
     #[test]
     fn assemble_ordered() {

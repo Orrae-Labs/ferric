@@ -7,18 +7,17 @@ use std::{
     net::{Ipv6Addr, SocketAddr, UdpSocket},
     ops::RangeFrom,
     str,
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
-use assert_matches::assert_matches;
 use bytes::BytesMut;
-use lazy_static::lazy_static;
 use parking_lot::Mutex;
 use rustls::{
     KeyLogFile, NamedGroup,
     crypto::{CryptoProvider, aws_lc_rs::default_provider},
     pki_types::{CertificateDer, PrivateKeyDer},
 };
+use std::assert_matches;
 use tracing::{info_span, trace};
 
 use super::crypto::rustls::{QuicClientConfig, QuicServerConfig};
@@ -748,12 +747,10 @@ fn set_congestion_experienced(
     })
 }
 
-lazy_static! {
-    pub static ref SERVER_PORTS: Mutex<RangeFrom<u16>> = Mutex::new(4433..);
-    pub static ref CLIENT_PORTS: Mutex<RangeFrom<u16>> = Mutex::new(44433..);
-    pub(crate) static ref CERTIFIED_KEY: rcgen::CertifiedKey<rcgen::KeyPair> =
-        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-}
+pub static SERVER_PORTS: Mutex<RangeFrom<u16>> = Mutex::new(4433..);
+pub static CLIENT_PORTS: Mutex<RangeFrom<u16>> = Mutex::new(44433..);
+pub(crate) static CERTIFIED_KEY: LazyLock<rcgen::CertifiedKey<rcgen::KeyPair>> =
+    LazyLock::new(|| rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap());
 
 #[derive(Default)]
 struct SimpleTokenLog(Mutex<HashSet<u128>>);

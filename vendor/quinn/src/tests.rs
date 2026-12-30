@@ -23,8 +23,8 @@ use tokio::{
     join,
     runtime::{Builder, Runtime},
 };
+use tracing::Instrument as _;
 use tracing::{error_span, info};
-use tracing_futures::Instrument as _;
 use tracing_subscriber::EnvFilter;
 
 use super::{Endpoint, EndpointConfig, RecvStream, SendStream, TransportConfig, tls};
