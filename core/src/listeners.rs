@@ -113,9 +113,8 @@ impl HeldListener {
 
 /// Whether Ferric listens on `port`, or did a moment ago.
 fn is_held(port: u16) -> bool {
-    let mut ports = HELD_PORTS.lock();
-    ports.retain(|_, holders| holders.is_held_or_in_grace());
-    ports.contains_key(&port)
+    let ports = HELD_PORTS.lock();
+    ports.get(&port).is_some_and(Holders::is_held_or_in_grace)
 }
 
 /// Runs `bind` for `port`, and returns `None` if another listener of Ferric

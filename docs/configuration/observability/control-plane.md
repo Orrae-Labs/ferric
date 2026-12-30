@@ -31,12 +31,14 @@ Each `span_links` block defines one link:
 
 | Directive    | Type    | Required | Description                                              |
 | ------------ | ------- | -------- | -------------------------------------------------------- |
-| `trace_id`   | string  | yes      | Trace ID of the linked span. Exactly 32 hex characters.  |
-| `span_id`    | string  | yes      | Span ID of the linked span. Exactly 16 hex characters.   |
+| `trace_id`   | string  | yes      | Trace ID of the linked span. 32 hex characters, not all 0. |
+| `span_id`    | string  | yes      | Span ID of the linked span. 16 hex characters, not all 0.  |
 | `sampled`    | boolean | no       | Whether the linked span was sampled. Default `false`.     |
 | `attributes` | block   | no       | Key-value pairs that describe the relationship.          |
 
 For example, `attributes { relationship triggers }`.
+
+A link without a valid `trace_id` and `span_id`, and a key in `metadata` or `attributes` without exactly one string value, are configuration errors.
 
 ## Precedence
 

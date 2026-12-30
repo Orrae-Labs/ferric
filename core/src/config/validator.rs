@@ -259,14 +259,23 @@ fn validate_with_provider(
         scope: ctx.scope.clone(),
     };
 
-    let Some(provider) = block
-        .get_value(provider_field)
-        .and_then(|s| s.as_str())
-        .or(default_provider)
-    else {
-        Err(anyhow::anyhow!(
-            "Missing or invalid provider name for `{provider_namespace}`"
-        ))?
+    let entry = block
+        .directives
+        .get(provider_field)
+        .and_then(|entries| entries.last());
+    let provider = match entry.map(|entry| entry.args.as_slice()) {
+        Some([super::ServerConfigurationValue::String(provider, _)]) => provider,
+        Some(_) => {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid directive '{provider_field}': expected one name of a `{provider_namespace}` provider, without variables"
+            ))
+            .with_span(entry.and_then(entry_span)));
+        }
+        None => default_provider.ok_or_else(|| {
+            ConfigurationValidationError::from(format!(
+                "Missing `{provider_field}` for `{provider_namespace}`"
+            ))
+        })?,
     };
     local_ctx.used_directives.insert(provider_field.to_string());
     let Some(provider_validator) = ctx.scoped_validators.get(&ConfigurationValidatorScopedKey {
@@ -347,6 +356,15 @@ pub enum ConfigurationValidatorDiagnosticKind {
 }
 
 impl ConfigurationValidatorDiagnosticKind {
+    /// Whether the configuration cannot be used.
+    #[must_use]
+    pub const fn is_error(self) -> bool {
+        match self {
+            Self::InvalidConfiguration => true,
+            Self::UnknownDirective | Self::SecurityWarning | Self::BestPracticeViolation => false,
+        }
+    }
+
     /// Whether the diagnostic is advice that leaves the configuration usable.
     /// Only `ferric doctor` reports advisory diagnostics.
     #[must_use]
@@ -544,6 +562,58 @@ pub fn first_entry_span(
 mod tests {
     use super::*;
     use crate::config::ServerConfigurationValue;
+
+    // Requirement: the default provider is for a block that names none, and not for a value that
+    // is no name.
+    #[test]
+    fn a_provider_that_is_no_name_is_refused() {
+        struct Accepts;
+        impl ConfigurationValidator for Accepts {
+            fn validate_block(
+                &self,
+                _config: &ServerConfigurationBlock,
+                _validator_ctx: &mut ConfigurationValidatorContext,
+            ) -> Result<(), ConfigurationValidationError> {
+                Ok(())
+            }
+        }
+        let key = ConfigurationValidatorScopedKey {
+            namespace: "logformat",
+            module: "text".to_owned(),
+        };
+        let accepts: Box<dyn ConfigurationValidator> = Box::new(Accepts);
+        let mut ctx = ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::new(std::iter::once((key, accepts)).collect()),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        let text = |text: &str| ServerConfigurationValue::String(text.to_owned(), None);
+        for (values, is_valid) in [
+            (None, true),
+            (Some(vec![text("text")]), true),
+            (Some(vec![text("other")]), false),
+            (Some(vec![ServerConfigurationValue::Number(5, None)]), false),
+            (Some(vec![text("text"), text("text")]), false),
+            (Some(Vec::new()), false),
+        ] {
+            let entry = values
+                .clone()
+                .map(|args| ServerConfigurationDirectiveEntry {
+                    args,
+                    ..ServerConfigurationDirectiveEntry::default()
+                });
+            let directives = entry.map(|entry| ("format".to_owned(), vec![entry]));
+            let block = ServerConfigurationBlock {
+                directives: std::sync::Arc::new(directives.into_iter().collect()),
+                ..ServerConfigurationBlock::default()
+            };
+            let result =
+                validate_scoped_block_flat(&block, &mut ctx, "format", "logformat", Some("text"));
+            assert_eq!(result.is_ok(), is_valid, "{values:?}");
+        }
+    }
 
     // Requirement: no block of settings replaces another one without an error, and `false` at the
     // end is what counts, as documented.

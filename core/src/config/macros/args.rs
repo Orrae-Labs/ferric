@@ -1,69 +1,28 @@
-/// Validate argument types within a directive.
+/// The checks of [`validate_directive!`] and [`validate_nested!`] on the arguments of a directive.
 ///
-/// # Usage
-///
-/// ```ignore
-/// // Single argument type
-/// validate_args!(directive, [ServerConfigurationValue::String(_, _)]);
-///
-/// // Multiple argument types (positional)
-/// validate_args!(directive, [
-///     ServerConfigurationValue::String(_, _),
-///     ServerConfigurationValue::Number(_, _)
-/// ]);
-///
-/// // "Or" pattern - argument can be one of multiple types
-/// validate_args!(directive, [
-///     ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::String(_, _)
-/// ]);
-///
-/// // Multiple arguments with "or" patterns
-/// validate_args!(directive, [
-///     ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Ident(_, _),
-///     ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Boolean(_, _)
-/// ]);
-/// ```
+/// `(directive, name, [patterns])` returns an error from the function around it for the first
+/// argument that does not match the pattern at its position.
 #[macro_export]
 macro_rules! validate_args {
-    // Single pattern (may include "or" patterns like Type1 | Type2)
-    ($directive:expr_2021, [$pattern:pat $(if $guard:expr_2021)?]) => {
-        if $directive.args.first().is_some_and(|arg| !matches!(*arg, $pattern $(if $guard)?)) {
-            return Err($crate::config::validator::ConfigurationValidationError {
-                inner: "Invalid directive: argument type mismatch at position 0".into(),
-                span: $directive.span.clone(),
-            });
-        }
+    ($directive:expr_2021, $name:ident, [$($pattern:pat),+]) => {
+        $crate::validate_args!(@position $directive, $name, 0, [$($pattern),+])
     };
 
-    // Multiple patterns - use internal helper with counter
-    ($directive:expr_2021, [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        $crate::validate_args!(@multi $directive, 0, [$($pattern $(if $guard)?),+])
+    (@position $directive:expr_2021, $name:ident, $idx:expr_2021, [$pattern:pat, $($rest:pat),+]) => {
+        $crate::validate_args!(@position $directive, $name, $idx, [$pattern]);
+        $crate::validate_args!(@position $directive, $name, $idx + 1, [$($rest),+]);
     };
 
-    // Internal: process multiple patterns with index counter
-    (@multi $directive:expr_2021, $idx:expr_2021, [$pattern:pat $(if $guard:expr_2021)?]) => {
-        if $directive.args.get($idx).is_some_and(|arg| !matches!(*arg, $pattern $(if $guard)?)) {
+    (@position $directive:expr_2021, $name:ident, $idx:expr_2021, [$pattern:pat]) => {
+        if $directive.args.get($idx).is_some_and(|arg| !matches!(*arg, $pattern)) {
             return Err($crate::config::validator::ConfigurationValidationError {
                 inner: format!(
-                "Invalid directive: argument type mismatch at position {}",
-                $idx
-            ).into(),
+                    "Invalid directive '{}': argument type mismatch at position {}",
+                    stringify!($name), $idx
+                ).into(),
                 span: $directive.span.clone(),
             });
         }
-    };
-
-    (@multi $directive:expr_2021, $idx:expr_2021, [$pattern:pat $(if $guard:expr_2021)?, $($rest:tt)+]) => {
-        if $directive.args.get($idx).is_some_and(|arg| !matches!(*arg, $pattern $(if $guard)?)) {
-            return Err($crate::config::validator::ConfigurationValidationError {
-                inner: format!(
-                "Invalid directive: argument type mismatch at position {}",
-                $idx
-            ).into(),
-                span: $directive.span.clone(),
-            });
-        }
-        $crate::validate_args!(@multi $directive, $idx + 1, [$($rest)+])
     };
 
     // One signature of an "or" form: the argument count matches, and the
@@ -73,6 +32,18 @@ macro_rules! validate_args {
         ($directive.args.len() == $count
             && ($directive.args.is_empty()
                 || $crate::validate_args!(@check $directive, [$($pattern $(if $guard)?),+])))
+    };
+
+    // Whether a directive without a value stands for `true`: its value is
+    // optional, and `true` is a value that the pattern accepts.
+    (@bare_flag $directive:expr_2021, $count:expr_2021, [$pattern:pat $(if $guard:expr_2021)?]) => {
+        ($directive.args.is_empty()
+            && $count == 1
+            && matches!($crate::config::ServerConfigurationValue::Boolean(true, None), $pattern $(if $guard)?))
+    };
+
+    (@bare_flag $directive:expr_2021, $count:expr_2021, [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
+        false
     };
 
     // Check helper - returns true if patterns match, false otherwise (for use in "or" variations)

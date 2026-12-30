@@ -145,7 +145,7 @@ fn directive_exact_count_checks_count_then_type() {
     );
     assert_eq!(
         message(directive_exact(&block(vec![("port", vec![string("80")])]))),
-        "Invalid directive: argument type mismatch at position 0"
+        "Invalid directive 'port': argument type mismatch at position 0"
     );
 }
 
@@ -181,46 +181,7 @@ fn directive_exact_count_checks_each_position() {
             "pair",
             vec![string("a"), string("b")]
         )]))),
-        "Invalid directive: argument type mismatch at position 1"
-    );
-}
-
-fn directive_optional(config: &ServerConfigurationBlock) -> usize {
-    let mut runs = 0;
-    crate::validate_directive!(config, HashSet::<String>::new(), debug, optional, {
-        assert!(debug.is_none());
-        runs += 1;
-    });
-    runs
-}
-
-#[test]
-fn directive_optional_runs_once_per_entry() {
-    assert_eq!(directive_optional(&block(vec![])), 0);
-    assert_eq!(
-        directive_optional(&block(vec![
-            ("debug", vec![]),
-            ("debug", vec![string("anything"), number(1)])
-        ])),
-        2
-    );
-}
-
-fn directive_optional_any(config: &ServerConfigurationBlock) -> usize {
-    let mut runs = 0;
-    crate::validate_directive!(config, HashSet::<String>::new(), flags, optional args(?), {
-        assert!(flags.is_none());
-        runs += 1;
-    });
-    runs
-}
-
-#[test]
-fn directive_optional_any_accepts_any_arguments() {
-    assert_eq!(directive_optional_any(&block(vec![("flags", vec![])])), 1);
-    assert_eq!(
-        directive_optional_any(&block(vec![("flags", vec![boolean(true), string("x")])])),
-        1
+        "Invalid directive 'pair': argument type mismatch at position 1"
     );
 }
 
@@ -259,8 +220,52 @@ fn directive_optional_exact_allows_no_arguments() {
             "enabled",
             vec![string("yes")]
         )]))),
-        "Invalid directive: argument type mismatch at position 0"
+        "Invalid directive 'enabled': argument type mismatch at position 0"
     );
+}
+
+fn directive_optional_text(config: &ServerConfigurationBlock) -> Validation {
+    crate::validate_directive!(config, HashSet::<String>::new(), path, optional
+            args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(false, _)], {
+     assert!(path.directives.is_empty());
+    });
+    crate::validate_directive!(config, HashSet::<String>::new(), pair, optional
+            args(2) => [ServerConfigurationValue::Boolean(_, _), ServerConfigurationValue::Boolean(_, _)], {
+     assert!(pair.directives.is_empty());
+    });
+    crate::validate_directive!(config, HashSet::<String>::new(), either, optional
+            args(1) => [ServerConfigurationValue::String(_, _)]
+            | args(2) => [ServerConfigurationValue::String(_, _), ServerConfigurationValue::String(_, _)], {
+     assert!(either.directives.is_empty());
+    });
+    crate::validate_nested!(config, nested, optional args(1) => [ServerConfigurationValue::String(_, _)]);
+    crate::validate_nested!(config, nested_either, optional
+        args(1) => [ServerConfigurationValue::String(_, _)]
+        | args(2) => [ServerConfigurationValue::String(_, _), ServerConfigurationValue::String(_, _)]);
+    Ok(())
+}
+
+// Requirement: a directive without its value is an error, unless it can be `true`, which is
+// what it means then. This is the same in both macros.
+#[test]
+fn only_a_directive_that_can_be_true_may_stand_without_a_value() {
+    directive_optional_text(&block(vec![("path", vec![string("a")])])).unwrap();
+    directive_optional_text(&block(vec![("nested", vec![string("a")])])).unwrap();
+    for name in ["path", "pair", "either", "nested", "nested_either"] {
+        assert!(
+            directive_optional_text(&block(vec![(name, vec![])])).is_err(),
+            "{name}"
+        );
+    }
+    nested_optional_exact(&block(vec![("setting", vec![])])).unwrap();
+    nested_optional_flag_or(&block(vec![("setting", vec![])])).unwrap();
+}
+
+fn nested_optional_flag_or(block: &ServerConfigurationBlock) -> Validation {
+    crate::validate_nested!(block, setting, optional
+        args(1) => [ServerConfigurationValue::Boolean(_, _)]
+        | args(2) => [ServerConfigurationValue::String(_, _), ServerConfigurationValue::String(_, _)]);
+    Ok(())
 }
 
 fn directive_optional_all(config: &ServerConfigurationBlock) -> Validation<usize> {
@@ -427,18 +432,23 @@ fn nested_children_validates_the_child_block() {
     );
 }
 
-fn nested_optional(block: &ServerConfigurationBlock, used: &mut HashSet<String>) {
-    crate::validate_nested!(block, used(used), debug, optional);
+fn nested_no_args(block: &ServerConfigurationBlock, used: &mut HashSet<String>) -> Validation {
+    crate::validate_nested!(block, used(used), metadata, no_args);
+    Ok(())
 }
 
 #[test]
-fn nested_optional_only_marks_use() {
+fn nested_no_args_rejects_arguments_and_marks_use() {
     let mut used = HashSet::new();
-    nested_optional(
-        &block(vec![("debug", vec![number(1), string("x")])]),
-        &mut used,
+    nested_no_args(&block(vec![("metadata", vec![])]), &mut used).unwrap();
+    assert_eq!(used, HashSet::from(["metadata".to_string()]));
+    assert_eq!(
+        message(nested_no_args(
+            &repeated("metadata", vec![], vec![number(1)]),
+            &mut used
+        )),
+        "Invalid directive 'block': expected 0 argument(s) in 'metadata' subdirective, got 1"
     );
-    assert_eq!(used, HashSet::from(["debug".to_string()]));
 }
 
 fn nested_optional_exact(block: &ServerConfigurationBlock) -> Validation {
@@ -456,24 +466,6 @@ fn nested_optional_exact_checks_type() {
             vec![number(1)]
         )]))),
         "Invalid directive 'block': invalid type for 'setting' subdirective at position 0"
-    );
-}
-
-fn nested_optional_any(block: &ServerConfigurationBlock) -> Validation {
-    crate::validate_nested!(block, items, optional args(?) => [ServerConfigurationValue::String(_, _)]);
-    Ok(())
-}
-
-#[test]
-fn nested_optional_any_checks_the_listed_position() {
-    nested_optional_any(&block(vec![("items", vec![])])).unwrap();
-    nested_optional_any(&block(vec![("items", vec![string("a")])])).unwrap();
-    assert_eq!(
-        message(nested_optional_any(&block(vec![(
-            "items",
-            vec![number(1)]
-        )]))),
-        "Invalid directive 'block': invalid type for 'items' subdirective at position 0"
     );
 }
 
@@ -537,29 +529,6 @@ fn unused_subdirectives_are_reported_once_per_entry() {
     }
 }
 
-fn nested_optional_any_pair(block: &ServerConfigurationBlock) -> Validation {
-    crate::validate_nested!(block, items, optional args(?) => [
-        ServerConfigurationValue::String(_, _),
-        ServerConfigurationValue::Number(_, _)
-    ]);
-    Ok(())
-}
-
-// Requirement: positions past the last argument are not checked, so a
-// directive with fewer arguments than patterns is validated, not indexed
-// out of bounds.
-#[test]
-fn nested_patterns_past_the_last_argument_are_not_checked() {
-    nested_optional_any_pair(&block(vec![("items", vec![string("a")])])).unwrap();
-    assert_eq!(
-        message(nested_optional_any_pair(&block(vec![(
-            "items",
-            vec![number(1)]
-        )]))),
-        "Invalid directive 'block': invalid type for 'items' subdirective at position 0"
-    );
-}
-
 fn directive_optional_or_empty(config: &ServerConfigurationBlock) -> Validation<usize> {
     let mut runs = 0;
     crate::validate_directive!(config, HashSet::<String>::new(), no_verification, optional
@@ -574,8 +543,7 @@ fn directive_optional_or_empty(config: &ServerConfigurationBlock) -> Validation<
 
 // Requirement: an `args(0)` signature matches a directive with no
 // arguments whatever its patterns, in both macros. They share the
-// `@signature` check, which is also tested alone: `validate_directive!`
-// accepts a directive with no arguments even when no signature matches.
+// `@signature` check, which is also tested alone.
 #[test]
 fn empty_signature_matches_no_arguments_in_both_macros() {
     let matches_empty_signature = |args| {

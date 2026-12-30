@@ -280,16 +280,13 @@ impl LayeredConfiguration {
     /// With `inherit`, that is every layer. Without it, the walk stops at
     /// the matched host layer (the one below the `mark_current_skip_noinherit`
     /// index) and then continues with the global-scope layers.
-    // FIXME: when both marks are set with no host layer between them (no
-    // host matched), the host chain starts at the last global layer, which
-    // the global fallback then yields again, so `get_entries(_, false)`
-    // returns that layer's entries twice.
     fn effective_layers(
         &self,
         inherit: bool,
     ) -> impl DoubleEndedIterator<Item = &Arc<crate::config::ServerConfigurationBlock>> {
         let (chain_start, global_fallback_count) = match (inherit, self.host_chain_start()) {
-            (false, Some(host_layer)) => (host_layer, self.global_layer_count),
+            // Without a matched host, the chain starts at the last global layer.
+            (false, Some(host_layer)) => (host_layer, self.global_layer_count.min(host_layer)),
             (true, _) | (false, None) => (0, 0),
         };
         self.layers
@@ -337,6 +334,24 @@ mod tests {
             directives: Arc::new(map),
             matchers: FxHashMap::default(),
             span: None,
+        }
+    }
+
+    // Requirement: a request for which no host matches gets the global entries once.
+    #[test]
+    fn global_entries_are_not_repeated_without_a_host() {
+        let mut layered = LayeredConfiguration::new();
+        layered.add_layer(Arc::new(make_block(vec![("header", vec!["a"])])));
+        layered.add_layer(Arc::new(make_block(vec![("header", vec!["b"])])));
+        layered.mark_end_of_global_layers();
+        layered.mark_current_skip_noinherit();
+        for inherit in [false, true] {
+            let entries = layered.get_entries("header", inherit);
+            let values: Vec<_> = entries
+                .iter()
+                .filter_map(|entry| entry.get_value()?.as_str())
+                .collect();
+            assert_eq!(values, ["b", "a"], "{inherit}");
         }
     }
 

@@ -641,8 +641,8 @@ async fn reject_without_certificate(
 /// # Errors
 ///
 /// Returns an error when a `unix` directive has no string path, an empty
-/// path, a path with a NUL byte or one of 108 bytes or more, an invalid
-/// `mode`, an `owner` or `group` that does not exist, or a path used by another
+/// path, a path with a NUL byte or one that is longer than the system allows,
+/// an invalid `mode`, an `owner` or `group` that does not exist, or a path used by another
 /// `unix` directive.
 pub(super) fn resolve_unix_listener_options(
     global_config: &ServerConfigurationBlock,
@@ -661,22 +661,14 @@ pub(super) fn resolve_unix_listener_options(
         if raw.is_empty() {
             anyhow::bail!("unix directive path cannot be empty");
         }
-        if raw.contains('\0') {
-            anyhow::bail!("unix socket path contains NUL byte");
-        }
 
         // Absolute from the first start on, so that a reload finds the same path.
         let path = std::path::absolute(raw)
             .map_err(|e| anyhow::anyhow!("cannot make the unix socket path absolute: {e}"))?;
 
-        // Length check (sun_path max ~108)
-        let length = path.as_os_str().len();
-        if length >= 108 {
-            anyhow::bail!(
-                "unix socket path '{}' too long ({length} >= 108)",
-                path.display()
-            );
-        }
+        std::os::unix::net::SocketAddr::from_pathname(&path).map_err(|e| {
+            anyhow::anyhow!("cannot use the unix socket path '{}': {e}", path.display())
+        })?;
 
         let children = entry.children.as_ref();
         let backlog = children

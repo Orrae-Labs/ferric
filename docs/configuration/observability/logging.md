@@ -30,7 +30,7 @@ example.com {
 | `format`  | `<string>`    | Formatter name. Available formatters depend on the loaded modules.   | none       |
 | `fields`  | `<string>...` | Fields to include. When you omit this, the server emits all fields.  | all fields |
 
-`log` and `error_log` always write to the file that they name, and `console_log` to the console. Their blocks therefore cannot have a `provider`, nor `access_log` in `log` or `error_log` in `error_log`. Use an `observability` block to choose the provider.
+`log` and `error_log` always write to the file that they name, and `console_log` to the console. `log` or `error_log` without a path is an error, and `false` instead of the path turns the directive off. Their blocks therefore cannot have a `provider`, nor `access_log` in `log` or `error_log` in `error_log`. Use an `observability` block to choose the provider.
 
 > [!tip]
 > If Ferric does not write log files, check the file path and the write permissions of the Ferric process. For global settings, see [Core directives](/docs/configuration/server/core-directives#observability).

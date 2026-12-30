@@ -751,7 +751,9 @@ fn run_configuration_validators(
     }
 
     ConfigurationValidationResult {
-        valid: true,
+        valid: !all_diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind.is_error()),
         diagnostics: all_diagnostics,
     }
 }
@@ -1450,7 +1452,8 @@ mod tests {
         }
     }
 
-    struct WarnsAboutConfiguration;
+    /// Reports a diagnostic of this kind.
+    struct WarnsAboutConfiguration(ConfigurationValidatorDiagnosticKind);
 
     impl ModuleLoader for WarnsAboutConfiguration {
         fn validate_configuration(
@@ -1461,7 +1464,7 @@ mod tests {
             ferric_core::config::validator::ConfigurationValidationError,
         > {
             Ok(vec![ConfigurationValidatorDiagnostic {
-                kind: ConfigurationValidatorDiagnosticKind::SecurityWarning,
+                kind: self.0,
                 message: "a block is public".to_owned(),
                 span: None,
                 scope: None,
@@ -1499,11 +1502,20 @@ mod tests {
         assert_eq!(result.diagnostics[0].message, "blocks do not fit together");
 
         // A warning is reported on every load, and refuses nothing.
-        let mut result = run(&mut [Box::new(WarnsAboutConfiguration)]);
-        result.drop_advisory_diagnostics();
-        assert!(result.valid);
-        assert_eq!(result.diagnostics.len(), 1);
-        assert_eq!(result.diagnostics[0].message, "a block is public");
+        // An invalid value is an error, also if a validator goes on after it.
+        for (kind, is_valid) in [
+            (ConfigurationValidatorDiagnosticKind::SecurityWarning, true),
+            (
+                ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
+                false,
+            ),
+        ] {
+            let mut result = run(&mut [Box::new(WarnsAboutConfiguration(kind))]);
+            result.drop_advisory_diagnostics();
+            assert_eq!(result.valid, is_valid);
+            assert_eq!(result.diagnostics.len(), 1);
+            assert_eq!(result.diagnostics[0].message, "a block is public");
+        }
     }
 
     // Requirement: a host block that no module serves is refused, as its

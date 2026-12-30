@@ -1040,15 +1040,6 @@ fn register_http_server_http_protocol_directives(registry: &mut DirectiveRegistr
         None,
         http,
     );
-    reg(
-        registry,
-        "early_hints",
-        "early_hints { ... }",
-        "This directive configures 103 Early Hints for HTTP/1.x.",
-        false,
-        Some(http),
-        http,
-    );
     register_http_server_h2_h3_directives(registry, http);
     reg(
         registry,

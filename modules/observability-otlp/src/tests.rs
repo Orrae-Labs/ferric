@@ -1441,6 +1441,6 @@ fn no_verification_takes_only_a_boolean() {
         ServerConfigurationValue::Number(0, None),
     ] {
         let error = validate(vec![value]).unwrap_err().to_string();
-        assert!(error.contains("`no_verification`"), "{error}");
+        assert!(error.contains("no_verification"), "{error}");
     }
 }

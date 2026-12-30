@@ -35,34 +35,26 @@ mod nested;
 ///     // validates arg count and types
 /// });
 ///
-/// // Optional directive (no error if missing)
-/// validate_directive!(config, used, debug, optional, {
-///     // only runs if directive exists
+/// // `optional`: a directive that can be `true` may stand without a value, which means `true`
+/// validate_directive!(config, used, debug, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {
+///     // accepts `debug`, `debug true` and `debug false`
 /// });
 ///
-/// // Optional directive with any number of arguments, unchecked
-/// validate_directive!(config, used, flags, optional args(?), {
-///     // any number of arguments including 0
-/// });
-///
-/// // Optional directive with argument validation
-/// validate_directive!(config, used, timeout, optional args(1) => [ServerConfigurationValue::Number(_, _)], {
-///     // only runs if directive exists and has correct arg type
-/// });
-///
-/// // Optional directive with any number of arguments of a specific type
+/// // Directive with any number of arguments of a specific type
 /// validate_directive!(config, used, tags, optional args(*) => [ServerConfigurationValue::String(_, _)], {
-///     // only runs if directive exists, validates all args are strings
+///     // validates all args are strings
 /// });
 ///
-/// // "Or" operator with optional directive
+/// // "Or" operator
 /// validate_directive!(config, used, setting, optional
 ///     args(1) => [ServerConfigurationValue::Boolean(_, _)]
 ///     | args(2) => [ServerConfigurationValue::String(_, _), ServerConfigurationValue::Number(_, _)]
 /// , {
-///     // only runs if directive exists and matches one of the signatures
+///     // matches one of the signatures
 /// });
 /// ```
+///
+/// The body runs once per directive. A directive that is not in the block is no error in any form.
 #[macro_export]
 macro_rules! validate_directive {
     // No arguments expected
@@ -102,24 +94,16 @@ macro_rules! validate_directive {
         $crate::validate_directive!(@inner_optional $config, $used, $name, exact $count, [$($pattern),+], $body)
     };
 
-    // Optional directive (no error if missing) - no args
-    ($config:expr_2021, $used:expr_2021, $name:ident, optional, $body:block) => {
-        $crate::validate_directive!(@inner_optional $config, $used, $name, none, $body)
-    };
-
-    // Optional directive with optional args
-    ($config:expr_2021, $used:expr_2021, $name:ident, optional args(?), $body:block) => {
-        $crate::validate_directive!(@inner_optional $config, $used, $name, any, $body)
-    };
-
     // Multiple variations with "or" operator - optional directive
     ($config:expr_2021, $used:expr_2021, $name:ident, optional args($count1:expr_2021) => [$($pattern1:pat),+] $(| args($countN:expr_2021) => [$($patternN:pat),+])+ , $body:block) => {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
                 let matched = $crate::validate_args!(@signature directive, $count1, [$($pattern1),+])
-                    $(|| $crate::validate_args!(@signature directive, $countN, [$($patternN),+]))+;
-                if !matched && !directive.args.is_empty() {
+                    || $crate::validate_args!(@bare_flag directive, $count1, [$($pattern1),+])
+                    $(|| $crate::validate_args!(@signature directive, $countN, [$($patternN),+])
+                        || $crate::validate_args!(@bare_flag directive, $countN, [$($patternN),+]))+;
+                if !matched {
                     return Err($crate::config::validator::ConfigurationValidationError {
                 inner: format!(
                         "Invalid directive '{}': argument count or type mismatch (expected one of the valid signatures)",
@@ -170,20 +154,9 @@ macro_rules! validate_directive {
                 span: directive.span.clone(),
             });
                 }
-                $crate::validate_args!(directive, [$($pattern),+]);
+                $crate::validate_args!(directive, $name, [$($pattern),+]);
                 let __empty = Default::default();
                 let $name = directive.children.as_ref().unwrap_or(&__empty);
-                $body
-            }
-        }
-    };
-
-    // Internal implementation for optional directives - none
-    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, none, $body:block) => {
-        if let Some(directives) = $config.directives.get(stringify!($name)) {
-            $used.insert(stringify!($name).to_string());
-            for directive in directives {
-                let $name = directive.children.as_ref();
                 $body
             }
         }
@@ -194,7 +167,7 @@ macro_rules! validate_directive {
         if let Some(directives) = $config.directives.get(stringify!($name)) {
             $used.insert(stringify!($name).to_string());
             for directive in directives {
-                if directive.args.len() != 0 {
+                if !$crate::validate_args!(@bare_flag directive, $count, [$($pattern),+]) {
                     if directive.args.len() != $count {
                         return Err($crate::config::validator::ConfigurationValidationError {
                 inner: format!(
@@ -204,7 +177,7 @@ macro_rules! validate_directive {
                 span: directive.span.clone(),
             });
                     }
-                    $crate::validate_args!(directive, [$($pattern),+]);
+                    $crate::validate_args!(directive, $name, [$($pattern),+]);
                 }
                 let __empty = Default::default();
                 let $name = directive.children.as_ref().unwrap_or(&__empty);
@@ -212,18 +185,6 @@ macro_rules! validate_directive {
             }
         }
     };
-
-    // Internal implementation for optional directives - any
-    (@inner_optional $config:expr_2021, $used:expr_2021, $name:ident, any, $body:block) => {
-        if let Some(directives) = $config.directives.get(stringify!($name)) {
-            $used.insert(stringify!($name).to_string());
-            for directive in directives {
-                let $name = directive.children.as_ref();
-                $body
-            }
-        }
-    };
-
 }
 
 /// Emit `UnknownDirective` diagnostics for directives in a block that were not tracked as used.

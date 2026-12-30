@@ -71,7 +71,7 @@ impl ferric_core::config::validator::ConfigurationValidator for HttpConfiguratio
             ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)
         ], {});
 
-        validate_directive!(config, ctx.used_directives, index, optional args(?), {});
+        ctx.used_directives.insert("index".to_owned());
         check_index_names(config)?;
 
         validate_directive!(config, ctx.used_directives, trailing_slash_redirect, optional args(1) => [
@@ -283,8 +283,6 @@ fn validate_http_block(
         }
 
         validate_nested!(http, used(sub), h1_enable_early_hints, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
-
-        validate_nested!(http, used(sub), early_hints, optional);
 
         validate_nested!(http, used(sub), h2_initial_window_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
         validate_nested!(http, used(sub), h2_max_frame_size, args(1) => [ServerConfigurationValue::Number(_, _)]);

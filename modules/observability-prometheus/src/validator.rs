@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorDiagnosticKind,
-    first_entry_span, validate_flag, validate_single_entry,
+    first_entry_span, validate_single_entry,
 };
 use ferric_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationValue,
@@ -28,22 +28,7 @@ impl ConfigurationValidator for PrometheusObservabilityConfigurationValidator {
         validate_directive!(config, validator_ctx.used_directives, endpoint_listen, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, endpoint_format, optional args(1) => [ServerConfigurationValue::String(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, endpoint_auth_token, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-        validate_directive!(
-            config,
-            validator_ctx.used_directives,
-            endpoint_native_histograms,
-            optional,
-            {}
-        );
-
-        for entry in config
-            .directives
-            .get("endpoint_native_histograms")
-            .into_iter()
-            .flatten()
-        {
-            validate_flag(entry, "endpoint_native_histograms")?;
-        }
+        validate_directive!(config, validator_ctx.used_directives, endpoint_native_histograms, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
 
         let endpoint = parse_endpoint(config)?;
         if !endpoint.listen.ip().is_loopback() && endpoint.auth_token.is_none() {
@@ -273,7 +258,7 @@ mod tests {
         ] {
             let config = block("endpoint_auth_token", args);
             let error = validate(&config).unwrap_err();
-            assert!(error.contains("`endpoint_auth_token`"), "{error}");
+            assert!(error.contains("endpoint_auth_token"), "{error}");
             assert!(PrometheusBackendConfig::parse(&config).is_err());
         }
     }
@@ -323,7 +308,7 @@ mod tests {
         assert_eq!(validate(vec![host(a, Some("x")), host(b, None)]), Ok(()));
         for other in [None, Some("secret-y")] {
             let error = validate(vec![host(a, Some("secret-x")), host(a, other)]).unwrap_err();
-            assert!(error.contains("`endpoint_auth_token`"), "{error}");
+            assert!(error.contains("endpoint_auth_token"), "{error}");
             assert!(!error.contains("secret-"), "{error}");
         }
 

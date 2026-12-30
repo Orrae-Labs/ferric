@@ -32,10 +32,10 @@
 ///     | args(3) => [ServerConfigurationValue::String(_, _), ServerConfigurationValue::String(_, _), ServerConfigurationValue::Boolean(_, _)]
 /// );
 ///
-/// // Optional subdirective - no error if missing
-/// validate_nested!(block, debug, optional);
+/// // Subdirective with a block and no arguments
+/// validate_nested!(block, metadata, no_args);
 ///
-/// // Optional subdirective with argument validation
+/// // `optional`: a subdirective that can be `true` may stand without a value, which means `true`
 /// validate_nested!(block, setting, optional args(1) => [ServerConfigurationValue::Boolean(_, _)]);
 ///
 /// // Optional subdirective with multiple variations
@@ -43,10 +43,9 @@
 ///     args(1) => [ServerConfigurationValue::Number(_, _)]
 ///     | args(2) => [ServerConfigurationValue::String(_, _), ServerConfigurationValue::Number(_, _)]
 /// );
-///
-/// // Optional subdirective with any number of args, positions checked against the patterns
-/// validate_nested!(block, items, optional args(?) => [ServerConfigurationValue::String(_, _)]);
 /// ```
+///
+/// A subdirective that is not in the block is no error in any form.
 #[macro_export]
 macro_rules! validate_nested {
     // Tracking variant: marks the subdirective name as used, then delegates to the non-tracking variant.
@@ -136,10 +135,18 @@ macro_rules! validate_nested {
         }
     };
 
-    // Optional subdirective - no error if missing, no args
-    ($block:expr_2021, $name:ident, optional) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            let _ = directives;
+    // Subdirective without arguments
+    ($block:expr_2021, $name:ident, no_args) => {
+        for directive in $block.directives.get(stringify!($name)).into_iter().flatten() {
+            if !directive.args.is_empty() {
+                return Err($crate::config::validator::ConfigurationValidationError {
+                    inner: format!(
+                        "Invalid directive '{}': expected 0 argument(s) in '{}' subdirective, got {}",
+                        stringify!($block), stringify!($name), directive.args.len()
+                    ).into(),
+                    span: directive.span.clone(),
+                });
+            }
         }
     };
 
@@ -147,6 +154,9 @@ macro_rules! validate_nested {
     ($block:expr_2021, $name:ident, optional args($count:expr_2021) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
         if let Some(directives) = $block.directives.get(stringify!($name)) {
             for directive in directives {
+                if $crate::validate_args!(@bare_flag directive, $count, [$($pattern $(if $guard)?),+]) {
+                    continue;
+                }
                 if directive.args.len() != $count {
                     return Err($crate::config::validator::ConfigurationValidationError {
                 inner: format!(
@@ -161,21 +171,14 @@ macro_rules! validate_nested {
         }
     };
 
-    // Optional subdirective with any number of args and type patterns
-    ($block:expr_2021, $name:ident, optional args(?) => [$($pattern:pat $(if $guard:expr_2021)?),+]) => {
-        if let Some(directives) = $block.directives.get(stringify!($name)) {
-            for directive in directives {
-                $crate::validate_nested!(@check_args $block, directive, [$($pattern $(if $guard)?),+], $name);
-            }
-        }
-    };
-
     // Optional subdirective with multiple variations
     ($block:expr_2021, $name:ident, optional args($count1:expr_2021) => [$($pattern1:pat),+] $(| args($countN:expr_2021) => [$($patternN:pat),+])+) => {
         if let Some(directives) = $block.directives.get(stringify!($name)) {
             for directive in directives {
                 let matched = $crate::validate_args!(@signature directive, $count1, [$($pattern1),+])
-                    $(|| $crate::validate_args!(@signature directive, $countN, [$($patternN),+]))+;
+                    || $crate::validate_args!(@bare_flag directive, $count1, [$($pattern1),+])
+                    $(|| $crate::validate_args!(@signature directive, $countN, [$($patternN),+])
+                        || $crate::validate_args!(@bare_flag directive, $countN, [$($patternN),+]))+;
                 if !matched {
                     return Err($crate::config::validator::ConfigurationValidationError {
                 inner: format!(

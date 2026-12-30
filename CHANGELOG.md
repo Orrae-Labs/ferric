@@ -104,6 +104,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`ModuleLoader` requires `Send`**: the Windows service moves the loader list to its service thread. All loaders in this repository already are `Send`. This removes an unsafe raw-pointer hand-off in the entrypoint.
 - **`ModuleLoader::prepare_configuration`**: a new step for work that can fail, such as reading files. It runs for every module before the first `register_modules`, so that a refused reload changes nothing.
 - **Configuration adapters return a `ConfigurationSource`**: Ferric calls its `watch` once it uses the configuration, so an adapter starts no thread before `ferric daemon` forks. `ConfigurationMetadata::config_files` holds the time of each file, `ConfigurationMetadata::modified()` replaces `config_mtime`, and `ferric_core::config::file_source` reads and watches files.
+- **`validate_directive!` and `validate_nested!` agree**: `optional args(1)` accepts a directive without a value only if its pattern accepts `true`. The forms `optional` and `optional args(?)`, which checked little or nothing, are gone, and `validate_nested!` has `no_args`. A diagnostic of the kind `InvalidConfiguration` refuses the configuration.
 
 #### OCSP stapling
 
@@ -291,6 +292,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Unsupported wildcard hostnames are refused**: an HTTP host block for a name such as `www.*.example.com` or `*.*.example.com` was accepted, but matched other names than it says, and when two such blocks matched the same names, the one that applied could change with each start. `ferron validate`, startup and reload now report an error for a `*` that is not the whole name or the whole first label, as in `*.example.com`.
 - **Reused HTTP/1.1 connections survive a reload better**: a response in progress during a reload or a stop had no `Connection: close`, although Ferron closed the connection after it, so a client or load balancer could send its next request into a closed connection. The response now has the header. A request that has already arrived on an idle connection is answered instead of dropped.
 - **Bans, limits and redirects come first in every build**: in a build without some of the optional modules, such as one without `basic_auth`, `auth_to` and the cache, `forward_proxy`, `scgi`, `fcgi`, `proxy`, `early_hints` or the content of a `status` could come before `abuse_protection`, `rate_limit` or the redirect to HTTPS. The order no longer depends on which modules a build has. The default build is not affected.
+- **Global directives are not applied twice without a matching host**: for a request that no host block matches, Ferric read the entries of the last global block twice for directives that can repeat and are not inherited.
 
 #### Reverse proxy
 
@@ -801,6 +803,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Active TLS connections**: the gauge stayed one too high for each connection that ended with an internal error.
 - **`control_plane` over Unix sockets**: its `metadata` and `span_links` were missing for requests over a Unix socket.
 - **Global `observability` blocks**: Ferric ignored one without a provider, or with one that does not exist. This is now an error, as it is for a host.
+- **`log` and `error_log` need a path**: without one, or with `true` instead of it, Ferric accepted them and wrote no log. Both are errors now.
 
 #### CGI, FastCGI and SCGI
 
@@ -1053,6 +1056,15 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Unknown values of `watch` are errors**: `watch=yes` or `watch=TRUE` in `--config-params` turned hot reload off without a message. The values are `true`, `1`, `false` and `0`.
 - **A deleted configuration file is drift**: Ferric did not report configuration drift when an included file was deleted or could no longer be read, or when it was replaced by an older one, although the next reload would fail or change the configuration.
 - **An unknown modification time is not 1970**: if the system does not tell the modification time of a configuration file, `config_file_mtime` in `GET /status` is `null`, and the metric `ferric.admin.config_mtime` is missing.
+- **A directive without its value is an error**: many directives that need a value, such as `host` of StatsD, `authorization` of OTLP, `buffer_request`, `mime_type`, `cert` in `tls` or `cache` of ACME, were accepted without one and then ignored. Only a directive that can be `true`, such as `compressed`, may stand without a value. **Check your configuration** with `ferric validate`.
+- **An invalid value that `ferric validate` reports stops the start**: some reports of the kind "Invalid configuration", such as a wrong `port` or `prefix` of StatsD, did not refuse the configuration, so `ferric validate` ended without an error and the server used a default value.
+- **A provider that is no name is an error**: `format 5` or `provider 5` counted as missing, so Ferric used the default format.
+- **More control plane mistakes are errors**: Ferric accepted a `span_links` block without a `trace_id` or `span_id`, or with an ID of only zeros, and left the link out without a message. It also ignored all but the first value of a key in `metadata`.
+- **Extra values of on and off settings are errors**: `gzip true 5` in the `logs`, `metrics` and `traces` blocks of OTLP was accepted.
+- **`early_hints` in an `http` block is reported as unknown**: it had no effect there. Put it into the host block.
+- **Negative IDs in `cpu_affinity` are errors**: Ferric ignored them.
+- **The limit for the path of a Unix socket is that of the system**: on macOS and BSD, a path of 104 to 107 bytes passed validation and failed at the start.
+- **The error for a duration names the units**: for `10ms`, it said that `10m` is not a number of seconds.
 
 #### Abuse protection
 

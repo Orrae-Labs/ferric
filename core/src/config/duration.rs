@@ -90,9 +90,12 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
                 .map(|number| (number.trim(), unit.seconds_per_unit, unit.name))
         })
         .unwrap_or((s, 1.0, "duration"));
-    let value: f64 = number
-        .parse()
-        .map_err(|e| format!("Invalid {unit} '{s}': {e}"))?;
+    let value: f64 = number.parse().map_err(|_error| {
+        format!(
+            "Invalid duration '{s}': expected a number, alone for seconds or with one of the \
+             units 's', 'm', 'h' and 'd'"
+        )
+    })?;
     checked_secs(value, seconds_per_unit, unit, s)
 }
 
@@ -119,6 +122,16 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_unit_is_named_as_such() {
+        // Requirement: docs/configuration/fundamentals/syntax.md: the units are `s`, `m`, `h`
+        // and `d`.
+        for text in ["10ms", "5w", "1h30m", "abc", "s", ""] {
+            let error = parse_duration(text).unwrap_err();
+            assert!(error.contains("units 's', 'm', 'h' and 'd'"), "{error}");
+        }
+    }
+
+    #[test]
     fn test_parse_duration_days() {
         assert_eq!(parse_duration("1d").unwrap(), Duration::from_hours(24));
         assert_eq!(parse_duration("2D").unwrap(), Duration::from_hours(48));
@@ -128,18 +141,6 @@ mod tests {
     fn test_parse_duration_plain_number() {
         // Plain numbers are treated as seconds
         assert_eq!(parse_duration("12").unwrap(), Duration::from_secs(12));
-    }
-
-    #[test]
-    fn test_parse_duration_invalid() {
-        assert_eq!(
-            parse_duration("abc"),
-            Err("Invalid duration 'abc': invalid float literal".to_string())
-        );
-        assert_eq!(
-            parse_duration(""),
-            Err("Invalid duration '': cannot parse float from empty string".to_string())
-        );
     }
 
     #[test]

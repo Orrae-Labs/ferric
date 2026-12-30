@@ -1,6 +1,5 @@
 use ferric_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
-    validate_single_entry,
+    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_single_entry,
 };
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
@@ -36,21 +35,7 @@ impl ConfigurationValidator for OtlpObservabilityConfigurationValidator {
             );
         }
 
-        validate_directive!(
-            config,
-            validator_ctx.used_directives,
-            no_verification,
-            optional,
-            {}
-        );
-        for entry in config
-            .directives
-            .get("no_verification")
-            .into_iter()
-            .flatten()
-        {
-            validate_flag(entry, "no_verification")?;
-        }
+        validate_directive!(config, validator_ctx.used_directives, no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
         if config.get_flag("no_verification") {
             let span = config
                 .directives
@@ -162,7 +147,7 @@ fn validate_signal_directives(
                 }
             }
         }
-        validate_nested!(logs, used(sub), gzip, optional args(?) => [ServerConfigurationValue::Boolean(_, _)]);
+        validate_nested!(logs, used(sub), gzip, optional args(1) => [ServerConfigurationValue::Boolean(_, _)]);
         ferric_core::check_unused_subdirectives!(logs, sub, &mut validator_ctx.diagnostics, validator_ctx.scope.clone());
     });
 
@@ -171,9 +156,9 @@ fn validate_signal_directives(
         validate_nested!(metrics, used(sub), protocol, optional args(1) => [ServerConfigurationValue::String(_, _)]);
         validate_nested!(metrics, used(sub), authorization, optional args(1) => [ServerConfigurationValue::String(_, _)]);
         validate_nested!(metrics, used(sub), read_interval, optional args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _) | ServerConfigurationValue::String(_, _)]);
-        validate_nested!(metrics, used(sub), gzip, optional args(?) => [ServerConfigurationValue::Boolean(_, _)]);
-        validate_nested!(metrics, used(sub), exemplars, optional args(?) => [ServerConfigurationValue::Boolean(_, _)]);
-        validate_nested!(metrics, used(sub), native_histograms, optional args(?) => [ServerConfigurationValue::Boolean(_, _)]);
+        validate_nested!(metrics, used(sub), gzip, optional args(1) => [ServerConfigurationValue::Boolean(_, _)]);
+        validate_nested!(metrics, used(sub), exemplars, optional args(1) => [ServerConfigurationValue::Boolean(_, _)]);
+        validate_nested!(metrics, used(sub), native_histograms, optional args(1) => [ServerConfigurationValue::Boolean(_, _)]);
         ferric_core::check_unused_subdirectives!(metrics, sub, &mut validator_ctx.diagnostics, validator_ctx.scope.clone());
     });
 
@@ -193,7 +178,7 @@ fn validate_signal_directives(
                 }
             }
         }
-        validate_nested!(traces, used(sub), gzip, optional args(?) => [ServerConfigurationValue::Boolean(_, _)]);
+        validate_nested!(traces, used(sub), gzip, optional args(1) => [ServerConfigurationValue::Boolean(_, _)]);
         ferric_core::check_unused_subdirectives!(traces, sub, &mut validator_ctx.diagnostics, validator_ctx.scope.clone());
     });
 
