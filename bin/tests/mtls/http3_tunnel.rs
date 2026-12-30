@@ -962,3 +962,38 @@ fn a_tunnel_over_http3_is_in_the_access_log() {
         "{over_http3}"
     );
 }
+
+// Requirement: clients can send larger packets than those of Ethernet where the network
+// lets them through (RFC 9000 sections 14.3 and 18.2).
+#[test]
+fn clients_can_send_large_packets() {
+    let lab = Lab::new();
+    let port = free_port();
+    let config = host(&lab, port, "", "status 200");
+    let _edge = Ferric::start(lab.path(), "edge", port, &format!("{GLOBAL}\n{config}"));
+    let mut tls = ferric_tls::builder::client_config_builder()
+        .unwrap()
+        .with_root_certificates(lab.ca.roots())
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+    let mut discovery = quinn::MtuDiscoveryConfig::default();
+    discovery.upper_bound(4096);
+    let mut transport = quinn::TransportConfig::default();
+    transport.mtu_discovery_config(Some(discovery));
+    let mut client = quinn::ClientConfig::new(Arc::new(tls));
+    client.transport_config(Arc::new(transport));
+    block_on(async {
+        let endpoint = quinn::Endpoint::client(([127, 0, 0, 1], 0).into()).unwrap();
+        let address = ([127, 0, 0, 1], port).into();
+        let connecting = endpoint.connect_with(client, address, "localhost").unwrap();
+        let connection = connecting.await.unwrap();
+        let grown = async {
+            while connection.stats().path.current_mtu < 4096 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let grown = tokio::time::timeout(Duration::from_secs(10), grown).await;
+        assert!(grown.is_ok(), "{:?}", connection.stats().path);
+    });
+}

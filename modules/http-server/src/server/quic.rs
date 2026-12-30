@@ -33,6 +33,11 @@ use crate::util::quinn_mt::{QuinnMTRuntime, quinn_mt_endpoints};
 /// How many requests a client can have open on one connection.
 const MAX_REQUESTS: u32 = 100;
 
+/// The largest UDP payload to receive, and to try to send. Networks between containers
+/// and jumbo frames allow more than Ethernet does. The buffer of a socket grows with it,
+/// but only takes memory for what has come.
+const MAX_UDP_PAYLOAD: u16 = 4096;
+
 /// The most data in bytes that one stream can have waiting to be read. An
 /// upload gets at most this much through in one round trip.
 const STREAM_RECEIVE_WINDOW: u32 = 512 * 1024;
@@ -123,7 +128,7 @@ fn transport_config() -> quinn::TransportConfig {
     // and because LiteSpeed's benchmarks demonstrate faster timing with upper bound
     // of 4096 vs. the default of 1472.
     let mut mtu_config = quinn::MtuDiscoveryConfig::default();
-    mtu_config.upper_bound(4096);
+    mtu_config.upper_bound(MAX_UDP_PAYLOAD);
     transport_config.mtu_discovery_config(Some(mtu_config));
     transport_config
 }
@@ -347,6 +352,9 @@ fn build_endpoint(
     let server_config = quic_server_config(Arc::new(tls));
 
     let mut endpoint_config = quinn::EndpointConfig::default();
+    endpoint_config
+        .max_udp_payload_size(MAX_UDP_PAYLOAD)
+        .map_err(io::Error::other)?;
     let cid_runtime = Arc::clone(&quinn_runtime);
     endpoint_config.cid_generator(move || Box::new(cid_runtime.cid_generator()));
 
