@@ -11,7 +11,7 @@ use std::{
 
 use parking_lot::Mutex;
 use socket2::{SockAddr, SockAddrStorage};
-use windows_sys::Win32::Networking::WinSock;
+use windows_sys::Win32::{Networking::WinSock, System::IO::OVERLAPPED};
 
 use crate::{
     EcnCodepoint, IO_ERROR_LOG_INTERVAL, RecvMeta, Transmit, UdpSockRef, cmsg, log_sendmsg_error,
@@ -24,7 +24,17 @@ use crate::{
 #[derive(Debug)]
 pub struct UdpSocketState {
     last_send_error: Mutex<Instant>,
+    recv_msg: RecvMsg,
 }
+
+/// The type of `WSARecvMsg`
+type RecvMsg = unsafe extern "system" fn(
+    WinSock::SOCKET,
+    *mut WinSock::WSAMSG,
+    *mut u32,
+    *mut OVERLAPPED,
+    WinSock::LPWSAOVERLAPPED_COMPLETION_ROUTINE,
+) -> i32;
 
 impl UdpSocketState {
     /// Makes the socket non-blocking and turns on what it needs.
@@ -38,11 +48,6 @@ impl UdpSocketState {
         let addr = socket.local_addr()?;
         let is_ipv6 = addr.is_ipv6();
         let is_ipv4 = addr.is_ipv4() || !socket.only_v6()?;
-
-        // We don't support old versions of Windows that do not enable access to `WSARecvMsg()`
-        if WSARECVMSG_PTR.is_none() {
-            return Err(no_recvmsg());
-        }
 
         if is_ipv4 {
             for option in [
@@ -67,6 +72,7 @@ impl UdpSocketState {
         let now = Instant::now();
         Ok(Self {
             last_send_error: Mutex::new(now.checked_sub(2 * IO_ERROR_LOG_INTERVAL).unwrap_or(now)),
+            recv_msg: recvmsg_pointer(&**socket)?,
         })
     }
 
@@ -122,9 +128,6 @@ impl UdpSocketState {
         let (Some(buf), Some(meta)) = (bufs.first_mut(), meta.first_mut()) else {
             return Ok(0);
         };
-        let Some(recv_msg) = *WSARECVMSG_PTR else {
-            return Err(no_recvmsg());
-        };
 
         // we cannot use [`socket2::MsgHdrMut`] as we do not have access to inner field which holds the WSAMSG
         let mut ctrl_buf = cmsg::Aligned(MaybeUninit::<[u8; CMSG_LEN]>::uninit());
@@ -149,7 +152,7 @@ impl UdpSocketState {
         // SAFETY: the message has only pointers to the address, the buffer and the control
         // messages, which outlive the call, each with its length. The last two may be null.
         let result = unsafe {
-            recv_msg(
+            (self.recv_msg)(
                 raw_socket(&*socket.0),
                 &raw mut wsa_msg,
                 &raw mut len,
@@ -251,13 +254,6 @@ impl UdpSocketState {
     pub const fn may_fragment(&self) -> bool {
         false
     }
-}
-
-fn no_recvmsg() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        "network stack does not support WSARecvMsg function",
-    )
 }
 
 /// The handle of a socket, in the type that Windows calls take it in.
@@ -412,21 +408,15 @@ const _: () = assert!(
     "the control messages of a datagram would not fit"
 );
 
-static WSARECVMSG_PTR: LazyLock<WinSock::LPFN_WSARECVMSG> = LazyLock::new(|| {
-    recvmsg_pointer().unwrap_or_else(|error| {
-        tracing::debug!("ignoring WSARecvMsg function pointer due to error: {error}");
-        None
-    })
-});
-
-/// Detect if OS expose `WSARecvMsg` API based on
+/// Asks for the `WSARecvMsg` of `socket`, based on
 /// <https://github.com/Azure/mio-uds-windows/blob/a3c97df82018086add96d8821edb4aa85ec1b42b/src/stdnet/ext.rs#L601>
+///
+/// Each provider of sockets has a function of its own, which takes no socket of another one.
 #[expect(
     unsafe_code,
     reason = "system call through windows-sys, which has no safe wrapper"
 )]
-fn recvmsg_pointer() -> io::Result<WinSock::LPFN_WSARECVMSG> {
-    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)?;
+fn recvmsg_pointer(socket: &impl AsRawSocket) -> io::Result<RecvMsg> {
     let guid = WinSock::WSAID_WSARECVMSG;
     let mut pointer: WinSock::LPFN_WSARECVMSG = None;
     let mut len = 0;
@@ -436,7 +426,7 @@ fn recvmsg_pointer() -> io::Result<WinSock::LPFN_WSARECVMSG> {
     // which is `None`.
     let result = unsafe {
         WinSock::WSAIoctl(
-            raw_socket(&socket),
+            raw_socket(socket),
             WinSock::SIO_GET_EXTENSION_FUNCTION_POINTER,
             (&raw const guid).cast(),
             from_usize(size_of_val(&guid)),
@@ -453,7 +443,12 @@ fn recvmsg_pointer() -> io::Result<WinSock::LPFN_WSARECVMSG> {
     if to_usize(len) != size_of_val(&pointer) {
         return Err(io::Error::other("pointer size mismatch"));
     }
-    Ok(pointer)
+    pointer.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "network stack does not support WSARecvMsg function",
+        )
+    })
 }
 
 static MAX_GSO_SEGMENTS: LazyLock<usize> = LazyLock::new(|| {
