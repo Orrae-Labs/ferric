@@ -279,6 +279,7 @@ On Unix, a `SIGHUP` signal also reloads it.
 Ferric accepts connections without a break during a reload. The ports and sockets that the new configuration still has stay open. Existing connections go on with the previous configuration, but only for a short time:
 
 - A request that is in progress runs to its end. Then Ferric closes the connection. With HTTP/1.1, the response says so with `Connection: close`, unless Ferric had already started to send it when the reload came.
+- An open WebSocket connection or a stream, such as server-sent events, is a request in progress too. It keeps the previous configuration until it ends, however long that takes. A client that you block in the new configuration therefore stays connected through one that is already open.
 - A connection without a request yet gets until 5 seconds after the reload, so that a client that has just connected gets a response. The previous configuration serves this request too, including its access rules. Ferric closes a connection whose TLS handshake ends later than that without a response.
 - The previous configuration answers only the first request of such a connection. With HTTP/2 and HTTP/3, it also answers the requests that the client has sent together with the first one.
 - An idle HTTP/1 connection can still have one request within 5 seconds after the reload. The response has `Connection: close`. After that time, Ferric closes the connection. With HTTP/2 and HTTP/3, Ferric tells the client at once that it has to open a new connection.

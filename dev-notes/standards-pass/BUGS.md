@@ -4,7 +4,7 @@ Found while applying the Rust standards (rust-practices.md, doc-version 6) to th
 
 The text comes from automated reviewers that read the code and, where a claim depends on a dependency, its source. Confidence is the reviewer's own. Verify each item before fixing it. Line numbers refer to the tree when the item was found and may have moved.
 
-Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed and reworded to what remains). Entries that need a security decision first are tracked outside this list. Some entries describe the same defect from different reviewers. The found number leaves out 24 older entries of the last section, which were never counted; the listed number includes them.
+Fixed and refuted entries are deleted from this list, so the counts below only say what each batch found and fixed at first. Entries that need a security decision first are tracked outside this list. Some entries describe the same defect from different reviewers.
 
 - Pilot: 23 found, 3 fixed.
 - Batch 1: 179 found, 26 fixed.
@@ -12,43 +12,17 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - Batch 3: 163 found, 65 fixed.
 - Batch 4: 144 found, 5 fixed.
 
-## Pilot (ferron-fmt, ferron-http-fcgi)
-
-### ferron-fmt
-
-- Quoting of bracketed IPv6 values is an open question.
-
 ## Batch 1
 
 ### FIXME left in code
 
-
-### ferron-config-ferronconf
-
-- `modules/config-ferronconf/src/translation.rs:212` (medium confidence): An `include ... { ... }` block is pushed inside the per-matched-file loop. Failure scenario: a glob that matches N files applies the block's directives N times, so every directive entry is duplicated N times. A glob that matches 0 files drops the block silently. This form is not documented (syntax.md describes only `include "path"`) and no test covers it.
-
 ### ferron-config-json
 
-
 ### ferron-doctest
-
 
 ### ferron-entrypoint
 
 - `entrypoint/src/panic.rs:13` (low confidence): If location() were None, the fallback reports the location inside panic_hook as the crash site, a wrong value presented as the real one (also at lines 24-26).
-
-
-
-
-### ferron-http-map
-
-
-
-
-
-
-
-
 
 ### ferron-metrics-process
 
@@ -56,9 +30,7 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-passwd
 
-
 ### ferron-serve
-
 
 ## Batch 2
 
@@ -70,21 +42,12 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `modules/admin-api/src/handlers/status.rs:35` (low confidence): An mtime before the epoch, which the clock cannot represent here, is reported as 0, and a client cannot tell it from a real value.
 
-### ferron-core
-
-- `core/src/shutdown.rs`: the reload outcome is still a token plus an `Option<String>` where None means success, and it finishes only if every exit path calls `set_state`. Module start failures on reload are now reported.
-
-### ferron-http-fproxy
-
-
 ### ferron-observability-otlp
 
 - `modules/observability-otlp/src/lib.rs:621` (medium confidence): `.ok()` discards the error. `event_sink` is the only channel through which `TracePipelineEntry::init`, `LogPipelineEntry::init` and `MetricPipelineEntry::init` report a failed transport (bad endpoint URI, bad authorization header, unsupported protocol). When this call fails, a misconfigured OTLP exporter drops all telemetry with no log line.
 - `modules/observability-otlp/build.rs:38` (medium confidence): `main` already returns `BuildResult`. An expected failure (a missing submodule) is a panic instead of an error return.
 - `modules/observability-otlp/src/pipeline/logs.rs:264` (medium confidence): The JoinHandle is dropped, which detaches the exporter task. A separate oneshot is hand-rolled to learn when it finishes, and wait_done's comment has to explain that an Err means 'panicked or was aborted', which the JoinHandle would report directly. Dropping a LogPipeline without cancelling the token leaves the task running with nothing able to abort it. The same pattern is in traces.rs:248 and metrics/mod.rs:857.
 - `modules/observability-otlp/src/transport/http_client.rs:20` (high confidence): CertificateResult can hold loaded certs and errors at the same time. load_certs_from_paths_internal keeps going after a bad file and pushes the error, so both vectors can be non-empty (rustls-native-certs-0.8.5/src/lib.rs:159-187 pem_error/io_error push, :240-257 loop over file and dirs). The first guard arm takes any result with an error and drops every cert that did load. Failure scenario: SSL_CERT_DIR holds one unreadable or bad PEM file next to a private CA. Every native cert is discarded, only webpki-roots stay, and OTLP export to a collector signed by that private CA fails TLS verification. The only trace is a warn line.
-
-
 
 ### ferron-ocsp-stapler
 
@@ -109,41 +72,12 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### FIXME left in code
 
-
-
-
-### ferron-http-server
-
-- `modules/http-server/src/handler/request_utils.rs:45` (high confidence): When HTTP/2 or HTTP/3 cookie fields are joined, any field with non-ASCII bytes is skipped, and the `insert` then replaces all Cookie headers. If at least one other field is ASCII, the skipped cookie disappears from the request without any error.
-- `modules/http-server/src/server/quic.rs:177` (high confidence): Bug: the `None` sentinel is queued right after the endpoint tasks are handed to the primary threads (an unbounded channel send that does not wait). Errors from build_endpoint are sent later by those tasks, so they normally arrive after the sentinel. new() then returns Ok, the receiver is dropped, and the failed send is discarded by unwrap_or_default. An HTTP/3 endpoint can fail to start with no error or log, contrary to the `# Errors` contract.
-- `modules/http-server/src/server/unix.rs:527` (medium confidence): A relative socket path is canonicalized only if it already exists, so its form depends on whether a previous socket file is there. `a.sock` and `./a.sock` pass duplicate detection on a first start. A symlink at the path is resolved, so build_unix_listener then removes the target socket.
-
 ## Batch 4
 
 ### FIXME left in code
 
-- `types/http/src/trace_context.rs:92`: Existing bug left in place with a FIXME: parse_traceparent accepts version ff, any text as the version, and ids of only zeros, which W3C Trace Context makes invalid. A fix changes which requests keep their trace.
 - `types/tls/src/config.rs:420`: Not in the audit list. `ocsp { enabled false }` is reported as disabled OCSP by the best-practice check, but OcspConfig::from_config ignores the nested directive and keeps stapling on. A fix would change behaviour, so it has a FIXME.
-
-### ferron-http
-
-- `types/http/src/trace_context.rs:38` (high confidence): parse_traceparent does not follow W3C Trace Context. The version is not checked at all (empty, `zz` or the forbidden `ff` pass), all-zero trace-id and parent-id are accepted, uppercase hex is accepted and lowercased, and a higher version with extra fields is refused. Scenario: `00-00000000000000000000000000000000-0000000000000000-01` from a trusted client is adopted and propagated as the request's trace.
-
-### ferron-http-proxy
-
 
 ### ferron-observability
 
 - `types/observability/src/sink_builder.rs:59` (medium confidence): A provider error is discarded with no log, and an unknown or non-string provider name is skipped silently at lines 45 to 51. If a provider fails here, that global backend simply receives no events. The five current providers always return Ok, so the error half is latent.
-
-## Found while fixing the bugs above
-
-These came up during the fixes and their reviews. Most were confirmed with a test or a running server; a few come from reading only.
-
-- `limit` of a proxy upstream applies per worker thread, not per server. docs/ says so; whether it should be a global limit is open.
-- Upstreams with `cert` or `ca` do not resume TLS sessions.
-- `environment` cannot override some CGI variables.
-- After a reload, open WebSocket connections and streams keep the configuration they started with.
-- A CGI program is stopped when its client leaves or it is silent for too long, but not the processes that it started.
-- After a reload with other Redis settings, the rate limiter keeps the old connection open until a restart (one per different setting). No request uses it.
-- `rewrite` checks whether a file exists with the percent-encoded path. (from reading)
