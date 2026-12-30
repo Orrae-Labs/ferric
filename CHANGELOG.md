@@ -540,6 +540,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`/health` answers `503` while Ferric stops**: it never did, although the documentation said so. The admin API now stays available until the last client is done. `POST /reload` answers `503` during that time.
 - **Windows lets Ferric stop in order**: Ctrl+C, Ctrl+Break, the end of the console, a logoff and the shutdown of the system ended the process at once, without its last logs and metrics. They now stop Ferric as on Unix. The Windows service also reports that it is stopping, and reacts to the shutdown of the system.
 - **`ferric-serve` removes its temporary file on Windows**: after Ctrl+C, the generated configuration stayed in the temporary directory.
+- **The OpenRC and SysV services wait for Ferric to stop**: OpenRC did not know the PID file, so `stop` and `reload` did not reach Ferric, and SysV gave it 10 seconds. Both now wait up to 90 seconds. The OpenRC service has the new command `reopen` for the log files, and its PID file is now `/run/ferric.pid`, which only root can change.
 - **A stop also ends CGI scripts**: a script whose response was not complete could go on running after Ferric had ended. It now gets `SIGTERM`, and `SIGKILL` after 3 seconds, as when a client disconnects.
 - **A stop ends HTTP/2 connections that never sent a request**: over HTTP/2 without TLS, a client that had only connected could hold its connection for 10 seconds.
 

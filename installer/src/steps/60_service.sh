@@ -79,10 +79,16 @@ UNIT_EOF
 
 name=$RC_SVCNAME
 command="/usr/sbin/ferric"
-command_args="daemon -c /etc/ferric/ferric.conf --pid-file /run/$RC_SVCNAME/$RC_SVCNAME.pid"
+command_args="run -c /etc/ferric/ferric.conf"
 command_user="ferric"
-start_stop_daemon_args="--capabilities ^cap_net_bind_service"
-extra_started_commands="reload"
+command_background="yes"
+# Only root may write to this directory, because root sends signals to the process in the file.
+pidfile="/run/$RC_SVCNAME.pid"
+# Ferric ends by itself after its shutdown_timeout.
+retry="TERM/90/KILL/5"
+# The start fails if Ferric does not run any more after a second.
+start_stop_daemon_args="--capabilities ^cap_net_bind_service --wait 1000"
+extra_started_commands="reload reopen"
 
 depend() {
     need net
@@ -96,6 +102,12 @@ start_pre() {
 reload() {
     ebegin "Reloading ${RC_SVCNAME}"
     start-stop-daemon --signal HUP --pidfile "${pidfile}"
+    eend $?
+}
+
+reopen() {
+    ebegin "Reopening the log files of ${RC_SVCNAME}"
+    start-stop-daemon --signal USR1 --pidfile "${pidfile}"
     eend $?
 }
 
@@ -150,7 +162,7 @@ case "$1" in
             -- daemon -c $CONF --pid-file $PIDFILE
         ;;
     stop)
-        start-stop-daemon --stop --pidfile $PIDFILE --retry 10
+        start-stop-daemon --stop --pidfile $PIDFILE --retry TERM/90/KILL/5
         rm -f $PIDFILE
         ;;
     reload)
@@ -171,7 +183,7 @@ case "$1" in
         exit 1
         ;;
     *)
-        echo "Usage: $0 {start|stop|restart|status}"
+        echo "Usage: $0 {start|stop|reload|restart|status}"
         exit 1
         ;;
 esac
