@@ -543,6 +543,29 @@ fn congestion() {
     pair.client_send(client_ch, s).write(&[42; 1024]).unwrap();
 }
 
+/// RFC 9002 section 7: packets may fill the congestion window, not only stay below it.
+#[test]
+fn full_initial_window() {
+    let _guard = subscribe();
+    let mut transport = TransportConfig::default();
+    // The initial window is a multiple of the size of the packets then
+    transport.mtu_discovery_config(None);
+    let mut config = client_config();
+    config.transport_config(Arc::new(transport));
+    let mut pair = Pair::default();
+    let (client_ch, _) = pair.connect_with(config);
+    let conn = pair.client_conn_mut(client_ch);
+    assert_eq!(conn.bytes_in_flight(), 0);
+    let window = conn.congestion_window();
+    assert_eq!(window % 1200, 0);
+    let stream = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
+    let data = vec![42; to_usize(2 * window)];
+    let written = pair.client_send(client_ch, stream).write(&data);
+    assert_eq!(written, Ok(data.len()));
+    pair.client.drive(pair.time, pair.server.addr);
+    assert_eq!(pair.client_conn_mut(client_ch).bytes_in_flight(), window);
+}
+
 #[test]
 fn high_latency_handshake() {
     let _guard = subscribe();

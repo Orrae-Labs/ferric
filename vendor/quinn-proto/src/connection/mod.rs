@@ -630,8 +630,7 @@ impl Connection {
 
                     let bytes_to_send = segment_size as u64 + untracked_bytes;
                     if waiting_mtu_probe.is_some()
-                        || self.path.in_flight.bytes + bytes_to_send
-                            >= self.path.congestion.window()
+                        || self.path.in_flight.bytes + bytes_to_send > self.path.congestion.window()
                     {
                         space_idx += 1;
                         congestion_blocked = true;

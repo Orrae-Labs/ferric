@@ -835,6 +835,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 gives a broken path time**: when all packets of a long period were lost, the server went on to send as much as before. It now starts again with four packets, as RFC 9002 requires, and sends more as the client acknowledges them.
 - **Repeated QUIC connection IDs do not end a connection**: a client sends its new connection IDs again when an acknowledgment gets lost. If the server had replaced them in the meantime, it counted each repetition, and closed the connection after a few of them. It now counts every connection ID once (RFC 9000 section 19.15).
 - **HTTP/3 uploads to backends don't jump after a pause**: when a connection to a backend had nothing to send for a while, its congestion window grew afterwards as if it had been busy all the time. The window now grows as in RFC 9438, which leaves pauses out and limits the growth for each round trip.
+- **HTTP/3 fills the congestion window**: the last packet of a full window waited for an acknowledgment, although it fitted (RFC 9002 section 7).
 
 #### HTTP basic authentication
 
