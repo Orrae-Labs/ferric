@@ -736,5 +736,7 @@ fn settings_that_exclude_http3_are_refused() {
     let (port, edge) = lab.edge("http3_only\nupstream \"{{request.header.x-to}}\"");
     let to = [("X-To", "http://127.0.0.1:1")];
     assert_eq!(get(port, "a.example", &to).status, 502);
-    assert!(edge.log().contains("http3_only"), "{}", edge.log());
+    wait_until("the log has the reason", || {
+        edge.log().contains("http3_only")
+    });
 }
