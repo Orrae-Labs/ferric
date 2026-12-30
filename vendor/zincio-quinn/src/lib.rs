@@ -55,6 +55,11 @@
     reason = "`pub(crate)` is the narrowest scope that reaches the crate root; `pub` would trip `unreachable_pub`"
 )]
 mod thread_bound;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the crate root; `pub` would trip `unreachable_pub`"
+)]
+mod wakers;
 
 use std::{
     fmt,
@@ -63,7 +68,7 @@ use std::{
     net::SocketAddr,
     pin::Pin,
     sync::Arc,
-    task::{Context, Poll, ready},
+    task::{Context, Poll, Waker, ready},
     time::Instant,
 };
 
@@ -73,6 +78,7 @@ use zincio::io::{AsyncReadPoll, AsyncWritePoll};
 use zincio::net::PollUdpSocket;
 
 use thread_bound::ThreadBound;
+use wakers::WriteWakers;
 
 /// A [`quinn::Runtime`] implementation for the `zincio` async runtime.
 ///
@@ -100,15 +106,7 @@ impl Runtime for ZincioRuntime {
 
     #[inline]
     fn wrap_udp_socket(&self, sock: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
-        let io = sock.try_clone()?;
-        io.set_nonblocking(true)?;
-        let socket = PollUdpSocket::from_std(sock)?;
-        let state = udp::UdpSocketState::new(&(&io).into())?;
-        Ok(Arc::new(ZincioUdpSocket {
-            io: ThreadBound::new(socket),
-            state,
-            socket: io,
-        }))
+        Ok(Arc::new(ZincioUdpSocket::new(sock)?))
     }
 
     #[inline]
@@ -150,9 +148,23 @@ struct ZincioUdpSocket {
     io: ThreadBound<PollUdpSocket>,
     state: udp::UdpSocketState,
     socket: std::net::UdpSocket,
+    writers: Arc<WriteWakers>,
 }
 
 impl ZincioUdpSocket {
+    fn new(socket: std::net::UdpSocket) -> io::Result<Self> {
+        let io = socket.try_clone()?;
+        io.set_nonblocking(true)?;
+        let socket = PollUdpSocket::from_std(socket)?;
+        let state = udp::UdpSocketState::new(&(&io).into())?;
+        Ok(Self {
+            io: ThreadBound::new(socket),
+            state,
+            socket: io,
+            writers: Arc::default(),
+        })
+    }
+
     /// The handle for I/O.
     ///
     /// # Errors
@@ -177,7 +189,10 @@ impl fmt::Debug for ZincioUdpSocket {
 impl AsyncUdpSocket for ZincioUdpSocket {
     #[inline]
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
-        Box::pin(ZincioUdpPoller { socket: self })
+        Box::pin(ZincioUdpPoller {
+            id: self.writers.new_id(),
+            socket: self,
+        })
     }
 
     #[inline]
@@ -227,6 +242,14 @@ impl AsyncUdpSocket for ZincioUdpSocket {
 
 struct ZincioUdpPoller {
     socket: Arc<ZincioUdpSocket>,
+    /// The identity of this poller among those of the socket
+    id: u64,
+}
+
+impl Drop for ZincioUdpPoller {
+    fn drop(&mut self) {
+        self.socket.writers.remove(self.id);
+    }
 }
 
 impl fmt::Debug for ZincioUdpPoller {
@@ -239,15 +262,118 @@ impl fmt::Debug for ZincioUdpPoller {
 impl UdpPoller for ZincioUdpPoller {
     #[inline]
     fn poll_writable(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.socket.io()?.poll_writable(cx)
+        let writers = &self.socket.writers;
+        let waker = Waker::from(Arc::clone(writers));
+        let result = self
+            .socket
+            .io()?
+            .poll_writable(&mut Context::from_waker(&waker));
+        if result.is_pending() {
+            // As in `poll_recv`, the driver cannot wake the tasks before this.
+            writers.wait(self.id, cx);
+        }
+        result
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{net::Ipv4Addr, thread};
+    use std::{
+        net::Ipv4Addr,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::Wake,
+        thread,
+        time::Duration,
+    };
 
     use super::*;
+
+    #[derive(Default)]
+    struct CountWakes(AtomicUsize);
+
+    impl CountWakes {
+        fn count(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Wake for CountWakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Runs `test` with each driver that the system has
+    fn with_each_driver<F: Future<Output = ()> + 'static>(test: impl Fn() -> F) {
+        for driver in [
+            #[cfg(unix)]
+            zincio::DriverKind::Mio,
+            #[cfg(windows)]
+            zincio::DriverKind::Iocp,
+            #[cfg(target_os = "linux")]
+            zincio::DriverKind::IoUring,
+        ] {
+            if let Ok(runtime) = zincio::RuntimeBuilder::new()
+                .driver(driver)
+                .enable_timer(true)
+                .build()
+            {
+                runtime.block_on(test());
+            }
+        }
+    }
+
+    fn local_socket() -> std::net::UdpSocket {
+        std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap()
+    }
+
+    fn wrap(socket: std::net::UdpSocket) -> Arc<ZincioUdpSocket> {
+        Arc::new(ZincioUdpSocket::new(socket).unwrap())
+    }
+
+    /// Lets the driver run until `is_done`
+    #[expect(
+        clippy::future_not_send,
+        reason = "a runtime polls it on the thread that made it"
+    )]
+    async fn wait_until(is_done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if is_done() {
+                return;
+            }
+            zincio::time::sleep(Duration::from_millis(1)).await;
+        }
+        panic!("it takes too long");
+    }
+
+    // Requirement: all connections of an endpoint that wait to send go on when the socket can
+    // take more, not only the last one. A connection that is gone is forgotten.
+    #[test]
+    fn a_writable_socket_wakes_every_connection() {
+        with_each_driver(|| async {
+            let socket = wrap(local_socket());
+            let counts = [(); 3].map(|()| Arc::new(CountWakes::default()));
+            let mut pollers = Vec::new();
+            for count in &counts {
+                let mut poller = socket.clone().create_io_poller();
+                socket
+                    .io()
+                    .unwrap()
+                    .try_io_writable(|| io::Result::<()>::Err(io::ErrorKind::WouldBlock.into()))
+                    .unwrap_err();
+                let waker = Waker::from(count.clone());
+                let result = poller
+                    .as_mut()
+                    .poll_writable(&mut Context::from_waker(&waker));
+                assert!(result.is_pending());
+                pollers.push(poller);
+            }
+            drop(pollers.pop());
+            assert_eq!(Arc::strong_count(&counts[2]), 1);
+            wait_until(|| counts.iter().take(2).all(|count| count.count() == 1)).await;
+            assert_eq!(counts[2].count(), 0);
+        });
+    }
 
     // Requirement: `quinn` hands its sockets to any thread. One without the runtime must not reach
     // the driver of the runtime.
