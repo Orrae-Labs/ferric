@@ -2456,7 +2456,12 @@ impl Connection {
         before: StateBefore,
     ) {
         // State transitions for error cases
-        if let Err(conn_err) = result {
+        if matches!(result, Err(ConnectionError::Reset))
+            && matches!(self.state, State::Draining | State::Drained)
+        {
+            // The reason why the peer closed the connection is known already
+            self.state = State::Drained;
+        } else if let Err(conn_err) = result {
             self.error = Some(conn_err.clone());
             self.state = State::after_error(conn_err);
         }

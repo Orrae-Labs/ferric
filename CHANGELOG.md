@@ -846,6 +846,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 clients learn at once that a busy connection closes**: when the server closed a connection whose congestion window was full, the message about it was never sent, and the client waited for its idle timeout.
 - **HTTP/3 connections with a second ClientHello work**: when the server asked a client for another key exchange, it continued before the protocol of the connection was known.
 - **A QUIC connection that its first packet closes is freed soon**: the server kept it until the idle timeout, although the client had already closed it.
+- **HTTP/3 reports why a connection was closed**: when the peer had closed a connection and then answered a late packet with a reset, the log could name the reset instead of the reason that the peer gave.
 
 #### HTTP basic authentication
 
