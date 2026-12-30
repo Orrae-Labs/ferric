@@ -3139,6 +3139,43 @@ fn if_modified_since_falls_back_to_the_date_of_the_response() {
     }
 }
 
+// Requirement: RFC 9110 section 6.6.1: a recipient that gets a response without
+// `Date` "MUST record the time it was received and append a corresponding Date
+// header field" if it caches it. A 304 without one then says when it came.
+#[test]
+fn a_response_without_date_gets_the_time_it_was_received() {
+    block_on(async {
+        let stage = test_stage();
+        let old = "Wed, 21 Oct 2015 07:28:00 GMT";
+        let page = [("cache-control", "public, max-age=300")];
+        let with_date = [page[0], ("date", old)];
+        for (upstream, is_old) in [
+            (upstream_response(http::StatusCode::OK, &page, ""), false),
+            (
+                upstream_response(http::StatusCode::OK, &with_date, ""),
+                true,
+            ),
+            (
+                upstream_response(http::StatusCode::NOT_MODIFIED, &[], ""),
+                false,
+            ),
+        ] {
+            let refresh = [("cache-control", "no-cache")];
+            let mut ctx = cached_context("/page", &refresh);
+            exchange(&stage, &mut ctx, upstream).await;
+            let unused = upstream_response(http::StatusCode::OK, &[], "unused");
+            let mut ctx = cached_context("/page", &[]);
+            let (asked_upstream, response) = exchange_response(&stage, &mut ctx, unused).await;
+            assert!(!asked_upstream);
+            let dates: Vec<_> = response.headers().get_all("date").iter().collect();
+            assert_eq!(dates.len(), 1);
+            let date = httpdate::parse_http_date(dates[0].to_str().unwrap()).unwrap();
+            let age = std::time::SystemTime::now().duration_since(date).unwrap();
+            assert_eq!(age.as_secs() > 60, is_old, "{date:?}");
+        }
+    });
+}
+
 /// A stage with a fresh page, one with `Vary`, an expired one and one in its
 /// stale-while-revalidate window.
 #[expect(

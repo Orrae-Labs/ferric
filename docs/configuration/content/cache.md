@@ -172,6 +172,8 @@ Stored responses never keep hop-by-hop fields: `Connection`, `Keep-Alive`, `Prox
 
 Trailers aren't stored either. Only the client whose request fetched the response from the upstream gets them.
 
+A response without `Date` gets the time when Ferric received it.
+
 When Ferric answers a conditional request from the cache, `If-None-Match` follows RFC 9110 section 13.1.2. Entity tags may contain commas, every header line counts, and comparison is weak. An `If-None-Match` that is not a valid list of entity tags never produces a `304`, and `*` counts only on its own. `If-Modified-Since` counts only for `GET` and `HEAD`, only without `If-None-Match`, and only when it holds a single valid date. It is compared with the stored `Last-Modified`, or with the time that the response was made when there is none. Both apply to every answer from the cache, also to a stale one and to one that the upstream has just confirmed. They count only for a stored `2xx` response: a stored `404` or redirect is sent as it is.
 
 ### `Cache-Control` parsing

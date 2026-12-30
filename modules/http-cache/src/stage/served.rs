@@ -1,5 +1,5 @@
 use std::io;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bytes::Bytes;
 use ferric_http::HttpResponse;
@@ -53,7 +53,7 @@ pub(super) fn answer(
     client: ClientRequest<'_>,
     emit_ls_headers: bool,
 ) -> HttpResponse {
-    if is_not_modified_for(client, entry.status, &entry.headers, entry.age) {
+    if is_not_modified_for(client, entry.status, &entry.headers) {
         HttpResponse::Custom(not_modified(served_headers(&entry, state, emit_ls_headers)))
     } else if entry.body.is_none() {
         let headers = served_headers(&entry, state, emit_ls_headers);
@@ -67,29 +67,24 @@ pub(super) fn answer(
 /// Whether the client's preconditions make a response with `status` and `headers`
 /// a 304. They count only for one that is a success (RFC 9110 section 13.2.1).
 ///
-/// Without `Last-Modified`, `If-Modified-Since` is compared with the time that
-/// the response was made (RFC 9111 section 4.3.2), which was `age` ago.
+/// Without `Last-Modified`, `If-Modified-Since` is compared with `Date` (RFC 9111
+/// section 4.3.2).
 pub(super) fn is_not_modified_for(
     client: ClientRequest<'_>,
     status: StatusCode,
     headers: &HeaderMap,
-    age: Duration,
 ) -> bool {
     if !status.is_success() {
         return false;
     }
-    let made_at = || {
-        headers.get(header::DATE).cloned().or_else(|| {
-            let made_at = SystemTime::now().checked_sub(age)?;
-            HeaderValue::from_str(&httpdate::fmt_http_date(made_at)).ok()
-        })
-    };
-    let modified = headers.get(header::LAST_MODIFIED).cloned().or_else(made_at);
+    let modified = headers
+        .get(header::LAST_MODIFIED)
+        .or_else(|| headers.get(header::DATE));
     client_conditionals_indicate_not_modified(
         client.method,
         client.headers,
         headers.get(header::ETAG),
-        modified.as_ref(),
+        modified,
     )
 }
 

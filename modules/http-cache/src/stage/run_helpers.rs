@@ -6,7 +6,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Instant, SystemTime};
 
 use ahash::AHashMap;
 use ferric_core::pipeline::{PipelineError, StageOutcome};
@@ -849,9 +849,10 @@ pub(super) async fn run_inverse_handler(
         return Ok(());
     };
 
-    let Some(response) = take_response(ctx)? else {
+    let Some(mut response) = take_response(ctx)? else {
         return Ok(());
     };
+    add_missing_date(response.headers_mut());
 
     // Also for a response that a stored one replaces below.
     let own_purge = apply_litespeed_purge(cache_stage, ctx, &state, response.headers());
@@ -1033,6 +1034,17 @@ fn take_response(ctx: &mut HttpContext) -> Result<Option<UpstreamResponse>, Pipe
             ctx.res = Some(HttpResponse::Abort);
             Ok(None)
         }
+    }
+}
+
+/// Adds the time when a response without `Date` was received, before it is cached or
+/// sent on (RFC 9110 section 6.6.1). Otherwise a stored response would seem to be
+/// as new as each answer that has it.
+fn add_missing_date(headers: &mut HeaderMap) {
+    if !headers.contains_key(header::DATE)
+        && let Ok(now) = HeaderValue::from_str(&httpdate::fmt_http_date(SystemTime::now()))
+    {
+        headers.insert(header::DATE, now);
     }
 }
 
@@ -1603,8 +1615,7 @@ fn buffered_response(
         state.config.emit_litespeed_headers,
     );
     let conditions_were_replaced = matches!(state.lookup_result, LookupResult::Revalidate { .. });
-    if conditions_were_replaced
-        && is_not_modified_for(state.client(), parts.status, &parts.headers, Duration::ZERO)
+    if conditions_were_replaced && is_not_modified_for(state.client(), parts.status, &parts.headers)
     {
         return HttpResponse::Custom(not_modified(parts.headers));
     }

@@ -311,6 +311,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Empty responses stay empty after a restart**: with `persist`, a stored response without content, such as an empty `200`, came back from the disk as the built-in error page of its status.
 - **A request with `no-cache` or `no-store` during a fetch**: it isn't answered with the response that another request fetches at the same time.
 - **`enable_stale_while_revalidate false` with concurrent requests**: a request that waited for another one never gets the expired response.
+- **`Date` of a stored response**: when the upstream sends no `Date`, a stored response has the time when Ferric received it. Each answer from the cache had the current time before, next to an `Age` that said otherwise.
 
 #### HTTP server core
 
