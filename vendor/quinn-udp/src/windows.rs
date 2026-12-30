@@ -8,8 +8,8 @@ use std::{
 };
 
 use libc::{c_int, c_uint};
-use once_cell::sync::Lazy;
 use parking_lot::Mutex;
+use std::sync::LazyLock;
 use windows_sys::Win32::Networking::WinSock;
 
 use crate::{
@@ -442,8 +442,7 @@ pub(crate) const BATCH_SIZE: usize = 1;
 const CMSG_LEN: usize = 128;
 const OPTION_ON: u32 = 1;
 
-// FIXME this could use [`std::sync::OnceLock`] once the MSRV is bumped to 1.70 and upper
-static WSARECVMSG_PTR: Lazy<WinSock::LPFN_WSARECVMSG> = Lazy::new(|| {
+static WSARECVMSG_PTR: LazyLock<WinSock::LPFN_WSARECVMSG> = LazyLock::new(|| {
     let s = unsafe { WinSock::socket(WinSock::AF_INET as _, WinSock::SOCK_DGRAM as _, 0) };
     if s == WinSock::INVALID_SOCKET {
         tracing::debug!(
@@ -491,7 +490,7 @@ static WSARECVMSG_PTR: Lazy<WinSock::LPFN_WSARECVMSG> = Lazy::new(|| {
     wsa_recvmsg_ptr
 });
 
-static MAX_GSO_SEGMENTS: Lazy<usize> = Lazy::new(|| {
+static MAX_GSO_SEGMENTS: LazyLock<usize> = LazyLock::new(|| {
     let socket = match std::net::UdpSocket::bind("[::]:0")
         .or_else(|_| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
     {

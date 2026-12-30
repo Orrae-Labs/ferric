@@ -3,7 +3,6 @@ publish = false
 edition = "2024"
 name = "quinn-udp"
 version = "0.5.16"
-build = "build.rs"
 autolib = false
 autobins = false
 autoexamples = false
@@ -18,9 +17,6 @@ categories = [
 ]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/quinn-rs/quinn"
-
-[features]
-fast-apple-datapath = []
 
 [lib]
 name = "quinn_udp"
@@ -48,14 +44,8 @@ features = [
     "net",
 ]
 
-[build-dependencies.cfg_aliases]
-version = "0.2"
-
 [dependencies.socket2]
 version = ">=0.5, <0.7"
-
-[target."cfg(windows)".dependencies.once_cell]
-version = "1.19"
 
 [target."cfg(windows)".dependencies.windows-sys]
 version = ">=0.52, <=0.61"

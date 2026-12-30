@@ -36,7 +36,6 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-#[cfg(any(unix, windows))]
 mod cmsg;
 
 #[cfg(unix)]
@@ -45,11 +44,6 @@ mod imp;
 
 #[cfg(windows)]
 #[path = "windows.rs"]
-mod imp;
-
-// No ECN support
-#[cfg(not(any(unix, windows)))]
-#[path = "fallback.rs"]
 mod imp;
 
 pub use imp::UdpSocketState;

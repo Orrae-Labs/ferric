@@ -4231,9 +4231,7 @@ dependencies = [
 name = "quinn-udp"
 version = "0.5.16"
 dependencies = [
- "cfg_aliases",
  "libc",
- "once_cell",
  "parking_lot",
  "socket2",
  "tokio",
