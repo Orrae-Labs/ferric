@@ -4,6 +4,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
+use ferric_core::config::ServerConfigurationHostFilters;
 use ferric_core::config_validator_scoped_key;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
@@ -16,10 +17,10 @@ use rustls::server::{ResolvesServerCert, WantsServerCert};
 use rustls::{ConfigBuilder, ServerConfig};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{CertEndpoint, Mode, TlsHttpConfig, TlsHttpOnDemandConfigData};
+use crate::config::{Mode, TlsHttpConfig, TlsHttpOnDemandConfigData};
 use crate::fetch::{
-    CertifiedKeyLock, ErrorMessageLock, EventSinkLock, OnDemandHost, OnDemandRequest,
-    fetch_tls_cert_loop, run_tls_http_background_task,
+    ErrorMessageLock, EventSinkLock, OnDemandHost, OnDemandRequest, PolledHost,
+    fetch_tls_cert_loop, https_client, run_tls_http_background_task,
 };
 
 mod config;
@@ -28,62 +29,70 @@ mod fetch;
 mod tests;
 mod validator;
 
-/// A certificate endpoint to poll for `host`, until `cancel` fires.
-struct PollJob {
-    endpoint: CertEndpoint,
-    certified_key: CertifiedKeyLock,
-    error_message: ErrorMessageLock,
-    host: String,
-    ocsp_handle: Option<OcspServiceHandle>,
-    cancel: Arc<CancellationToken>,
-}
-
-/// On-demand mode state, shared by every on-demand config block and the
-/// background listener, across reloads.
-struct OnDemandState {
-    /// Hosts of the configurations in use, and of the one being loaded.
-    hosts: parking_lot::Mutex<Vec<Weak<OnDemandHost>>>,
+/// Work for the background tasks of the module, which run across reloads.
+struct TlsHttpState {
+    /// Hosts to poll, each until its configuration is replaced.
+    polled_tx: async_channel::Sender<(PolledHost, Arc<CancellationToken>)>,
+    polled_rx: async_channel::Receiver<(PolledHost, Arc<CancellationToken>)>,
+    /// On-demand hosts of the configurations in use, and of the one being loaded.
+    on_demand_hosts: parking_lot::Mutex<Vec<Weak<OnDemandHost>>>,
     on_demand_tx: async_channel::Sender<OnDemandRequest>,
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
     event_sink: EventSinkLock,
-    is_listening: AtomicBool,
+    is_started: AtomicBool,
 }
 
-impl OnDemandState {
+impl TlsHttpState {
     fn new() -> Self {
-        let (tx, rx) = async_channel::bounded(ferric_tls::on_demand::REQUEST_QUEUE_LEN);
+        let (polled_tx, polled_rx) = async_channel::unbounded();
+        let (on_demand_tx, on_demand_rx) =
+            async_channel::bounded(ferric_tls::on_demand::REQUEST_QUEUE_LEN);
         Self {
-            hosts: parking_lot::Mutex::new(Vec::new()),
-            on_demand_tx: tx,
-            on_demand_rx: rx,
+            polled_tx,
+            polled_rx,
+            on_demand_hosts: parking_lot::Mutex::new(Vec::new()),
+            on_demand_tx,
+            on_demand_rx,
             event_sink: Arc::new(parking_lot::RwLock::new(Arc::new(CompositeEventSink::new(
                 Vec::new(),
             )))),
-            is_listening: AtomicBool::new(false),
+            is_started: AtomicBool::new(false),
         }
     }
 
-    /// The state for `config`: that of a host still in use with the same
-    /// settings, or a new one.
-    fn host(&self, config: TlsHttpOnDemandConfigData) -> Arc<OnDemandHost> {
-        let mut hosts = self.hosts.lock();
+    /// The on-demand state for `config`: that of a host still in use with the
+    /// same settings, or a new one.
+    fn on_demand_host(
+        &self,
+        config: TlsHttpOnDemandConfigData,
+    ) -> Result<Arc<OnDemandHost>, Box<dyn std::error::Error>> {
+        let mut hosts = self.on_demand_hosts.lock();
         hosts.retain(|host| host.strong_count() > 0);
         if let Some(host) = hosts
             .iter()
             .filter_map(Weak::upgrade)
             .find(|host| *host.config() == config)
         {
-            return host;
+            return Ok(host);
         }
-        let host = Arc::new(OnDemandHost::new(config));
+        let host =
+            OnDemandHost::new(config).map_err(|error| error as Box<dyn std::error::Error>)?;
+        let host = Arc::new(host);
         hosts.push(Arc::downgrade(&host));
-        host
+        drop(hosts);
+        Ok(host)
     }
+}
+
+/// Where a resolver finds the reason why there is no certificate.
+enum ErrorSource {
+    Polled(ErrorMessageLock),
+    OnDemand(Arc<OnDemandHost>),
 }
 
 struct TlsHttpResolver {
     config: Arc<ServerConfig>,
-    error_message: ErrorMessageLock,
+    error_source: ErrorSource,
 }
 
 #[async_trait::async_trait(?Send)]
@@ -94,8 +103,11 @@ impl TlsResolver for TlsHttpResolver {
     }
 
     #[inline]
-    fn get_tls_background_error(&self, _server_name: Option<&str>) -> Option<String> {
-        self.error_message.read().clone()
+    fn get_tls_background_error(&self, server_name: Option<&str>) -> Option<String> {
+        match &self.error_source {
+            ErrorSource::Polled(error_message) => error_message.read().clone(),
+            ErrorSource::OnDemand(host) => host.error(server_name?),
+        }
     }
 }
 
@@ -106,7 +118,7 @@ impl TlsHttpResolver {
         resumption: &SessionResumption,
         alpn: Option<&Vec<Vec<u8>>>,
         ocsp_handle: Option<&OcspServiceHandle>,
-        error_message: ErrorMessageLock,
+        error_source: ErrorSource,
     ) -> Self {
         let mut config = config_builder.with_cert_resolver(cert_resolver);
 
@@ -124,14 +136,13 @@ impl TlsHttpResolver {
 
         Self {
             config: Arc::new(config),
-            error_message,
+            error_source,
         }
     }
 }
 
 struct TlsHttpProvider {
-    tx: async_channel::Sender<PollJob>,
-    on_demand: Arc<OnDemandState>,
+    state: Arc<TlsHttpState>,
 }
 
 impl Provider<TlsContext> for TlsHttpProvider {
@@ -148,7 +159,6 @@ impl Provider<TlsContext> for TlsHttpProvider {
             build_server_config_builder(&tls_config.crypto, &tls_config.client_auth)?;
 
         let resumption = SessionResumption::from_config(&ctx.config, &ctx.registry)?;
-        let error_message = Arc::new(parking_lot::RwLock::new(None));
 
         let ocsp_handle = tls_config
             .ocsp
@@ -157,37 +167,17 @@ impl Provider<TlsContext> for TlsHttpProvider {
 
         match http_config.mode {
             Mode::OnDemand { ask } => {
-                let task_state = &self.on_demand;
-
-                let host = task_state.host(TlsHttpOnDemandConfigData {
+                let host = self.state.on_demand_host(TlsHttpOnDemandConfigData {
                     endpoint: http_config.endpoint,
                     ask,
                     filters: ctx.domain.clone(),
                     port: ctx.port,
                     is_ocsp_enabled: tls_config.ocsp.enabled,
-                });
-
-                let on_demand_resolver =
-                    crate::fetch::OnDemandCertResolver::new(host, task_state.on_demand_tx.clone());
-
-                ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
-                    config_builder,
-                    Arc::new(on_demand_resolver),
-                    &resumption,
-                    ctx.alpn.as_ref(),
-                    ocsp_handle.as_ref(),
-                    error_message,
-                )));
-            }
-            Mode::Polled => {
-                let host = ctx
-                    .domain
-                    .host
-                    .clone()
-                    .or_else(|| ctx.domain.ip.map(|i| i.to_canonical().to_string()))
-                    .unwrap_or_default();
-                let certified_key = Arc::new(parking_lot::RwLock::new(None));
-                let resolver = crate::fetch::PolledCertResolver::new(certified_key.clone());
+                })?;
+                let resolver = crate::fetch::OnDemandCertResolver::new(
+                    host.clone(),
+                    self.state.on_demand_tx.clone(),
+                );
 
                 ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
                     config_builder,
@@ -195,19 +185,35 @@ impl Provider<TlsContext> for TlsHttpProvider {
                     &resumption,
                     ctx.alpn.as_ref(),
                     ocsp_handle.as_ref(),
-                    error_message.clone(),
+                    ErrorSource::OnDemand(host),
+                )));
+            }
+            Mode::Polled => {
+                let client = https_client(http_config.endpoint.verification)
+                    .map_err(|error| error as Box<dyn std::error::Error>)?;
+                let polled = PolledHost {
+                    client,
+                    endpoint: http_config.endpoint,
+                    certified_key: Arc::default(),
+                    error_message: Arc::default(),
+                    host: host_name(&ctx.domain),
+                    ocsp_handle: ocsp_handle.clone(),
+                };
+                let resolver = crate::fetch::PolledCertResolver::new(polled.certified_key.clone());
+
+                ctx.resolver = Some(Arc::new(TlsHttpResolver::new(
+                    config_builder,
+                    Arc::new(resolver),
+                    &resumption,
+                    ctx.alpn.as_ref(),
+                    ocsp_handle.as_ref(),
+                    ErrorSource::Polled(polled.error_message.clone()),
                 )));
 
-                // The channel is unbounded and the module loader keeps the receiver,
-                // so the send cannot fail while this provider exists.
-                let _receiver_gone = self.tx.try_send(PollJob {
-                    endpoint: http_config.endpoint,
-                    certified_key,
-                    error_message,
-                    host,
-                    ocsp_handle,
-                    cancel: ferric_core::shutdown::CONFIGURATION_TOKEN.load_full(),
-                });
+                // The channel is unbounded and the state keeps the receiver, so
+                // the send cannot fail while this provider exists.
+                let cancel = ferric_core::shutdown::CONFIGURATION_TOKEN.load_full();
+                let _receiver_gone = self.state.polled_tx.try_send((polled, cancel));
             }
         }
 
@@ -215,9 +221,29 @@ impl Provider<TlsContext> for TlsHttpProvider {
     }
 }
 
+/// The host name or IP address of a host block, for logs and metrics. `*` is the
+/// block for all hosts.
+fn host_name(filters: &ServerConfigurationHostFilters) -> String {
+    filters
+        .host
+        .clone()
+        .or_else(|| filters.ip.map(|ip| ip.to_canonical().to_string()))
+        .unwrap_or_else(|| "*".to_string())
+}
+
+/// Polls each host until its configuration is replaced.
+async fn run_polling(
+    polled_rx: async_channel::Receiver<(PolledHost, Arc<CancellationToken>)>,
+    event_sink: EventSinkLock,
+) {
+    while let Ok((polled, cancel)) = polled_rx.recv().await {
+        let polling = fetch_tls_cert_loop(polled, event_sink.clone());
+        tokio::spawn(cancel.deref().clone().run_until_cancelled_owned(polling));
+    }
+}
+
 struct TlsHttpModule {
-    rx: async_channel::Receiver<PollJob>,
-    on_demand: Arc<OnDemandState>,
+    state: Arc<TlsHttpState>,
     event_sink: Arc<CompositeEventSink>,
 }
 
@@ -230,31 +256,18 @@ impl ferric_core::Module for TlsHttpModule {
         &self,
         runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let rx = self.rx.clone();
-        let sink = self.event_sink.clone();
-        runtime.spawn_secondary_task(async move {
-            while let Ok(job) = rx.recv().await {
-                tokio::spawn(job.cancel.deref().clone().run_until_cancelled_owned(
-                    fetch_tls_cert_loop(
-                        job.endpoint,
-                        job.certified_key,
-                        job.error_message,
-                        job.host,
-                        job.ocsp_handle,
-                        sink.clone(),
-                    ),
-                ));
-            }
-        });
-
-        // One listener serves every configuration, because each request names
-        // the host it is for.
-        let task_state = &self.on_demand;
-        *task_state.event_sink.write() = self.event_sink.clone();
-        if !task_state.is_listening.swap(true, Ordering::Relaxed) {
+        let state = &self.state;
+        *state.event_sink.write() = self.event_sink.clone();
+        // The tasks serve every configuration, because each message has the
+        // settings that it is for.
+        if !state.is_started.swap(true, Ordering::Relaxed) {
+            runtime.spawn_secondary_task(run_polling(
+                state.polled_rx.clone(),
+                state.event_sink.clone(),
+            ));
             runtime.spawn_secondary_task(run_tls_http_background_task(
-                task_state.on_demand_rx.clone(),
-                task_state.event_sink.clone(),
+                state.on_demand_rx.clone(),
+                state.event_sink.clone(),
             ));
         }
 
@@ -262,22 +275,14 @@ impl ferric_core::Module for TlsHttpModule {
     }
 }
 
-#[derive(Clone)]
 pub struct TlsHttpModuleLoader {
-    tx: async_channel::Sender<PollJob>,
-    rx: async_channel::Receiver<PollJob>,
-    on_demand: Arc<OnDemandState>,
-    loaded_module: Option<Arc<dyn ferric_core::Module>>,
+    state: Arc<TlsHttpState>,
 }
 
 impl Default for TlsHttpModuleLoader {
     fn default() -> Self {
-        let (tx, rx) = async_channel::unbounded();
         Self {
-            tx,
-            rx,
-            on_demand: Arc::new(OnDemandState::new()),
-            loaded_module: None,
+            state: Arc::new(TlsHttpState::new()),
         }
     }
 }
@@ -287,12 +292,10 @@ impl ModuleLoader for TlsHttpModuleLoader {
         &mut self,
         registry: ferric_core::registry::RegistryBuilder,
     ) -> ferric_core::registry::RegistryBuilder {
-        let tx = self.tx.clone();
-        let on_demand = self.on_demand.clone();
+        let state = self.state.clone();
         registry.with_provider::<TlsContext, _>(move || {
             Arc::new(TlsHttpProvider {
-                tx: tx.clone(),
-                on_demand: on_demand.clone(),
+                state: state.clone(),
             })
         })
     }
@@ -303,16 +306,10 @@ impl ModuleLoader for TlsHttpModuleLoader {
         modules: &mut Vec<Arc<dyn ferric_core::Module>>,
         config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let event_sink = build_composite_sink(&registry, &config.global_config, None);
-
-        if self.loaded_module.is_none() {
-            let module = Arc::new(TlsHttpModule {
-                rx: self.rx.clone(),
-                on_demand: self.on_demand.clone(),
-                event_sink,
-            });
-            modules.push(module);
-        }
+        modules.push(Arc::new(TlsHttpModule {
+            state: self.state.clone(),
+            event_sink: build_composite_sink(&registry, &config.global_config, None),
+        }));
         Ok(())
     }
 

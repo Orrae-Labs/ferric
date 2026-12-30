@@ -25,7 +25,7 @@ example.com {
 | ------------------------------- | ------------ | ------- | -------------------------------------------------- |
 | `provider`                      | `http`       | none    | Must be `http`.                                    |
 | `url`                           | `<string>`   | none    | URL to fetch the certificate from (required).      |
-| `refresh_interval`              | `<duration>` | `1h`    | How often to poll or refresh certificates.         |
+| `refresh_interval`              | `<duration>` | `1h`    | How often to poll or refresh certificates, at least one second. |
 | `no_verification`               | `<bool>`     | `false` | Skip TLS verification for the certificate endpoint. Without it, Ferric trusts the CA certificates of the operating system, or those of Mozilla if the system has no store. |
 | `on_demand`                     | `<bool>`     | `false` | Fetch certificates lazily on the first handshake.  |
 | `on_demand_ask`                 | `<string>`   | none    | Approval endpoint URL for on-demand requests.      |
@@ -43,6 +43,8 @@ example.com {
     }
 }
 ```
+
+A missing `url`, a `url` or `on_demand_ask` that is not an `https://` or `http://` URL, a variable that is not set, and a `refresh_interval` that is not a duration are configuration errors.
 
 ## Polling mode
 
@@ -104,6 +106,8 @@ The endpoint must return a JSON object:
 - `private_key`: PEM-encoded private key. RSA, EC, and Ed25519 keys are supported.
 - `certificate`: PEM-encoded certificate chain, with the leaf certificate first and intermediates after it.
 
+The response can have up to 1 MiB. Ferric refuses a response without a certificate, and one whose private key is not that of the leaf certificate.
+
 > [!warning]
 > A refresh fails when the endpoint returns invalid JSON, or when PEM data does not parse. The log reports one of these messages:
 >
@@ -117,7 +121,7 @@ Ferric compares each newly fetched chain with the loaded one. Identical certific
 
 A shorter `refresh_interval` applies certificate changes sooner but sends more requests. A longer interval reduces load on the certificate service but delays rotation.
 
-If a fetch fails, Ferric logs a warning and retries at the next interval. The loaded certificate stays in effect until a fetch succeeds.
+If a fetch fails, Ferric logs a warning and retries at the next interval. The error log of a failed TLS handshake has the reason as possible cause, for as long as the hostname has no certificate. The loaded certificate stays in effect until a fetch succeeds.
 
 ### Certificate not updating
 
@@ -140,7 +144,7 @@ If a fetch fails, Ferric logs a warning and retries at the next interval. The lo
 - Protect the certificate endpoint with authentication, such as API keys or mTLS.
 - Use `no_verification` only for internal endpoints with self-signed certificates.
 - Ferric uses a fetched chain even when it is not trusted. Make sure the endpoint returns certificates from trusted CAs.
-- In on-demand mode, always configure `on_demand_ask` in production. An `on_demand_ask` with an empty value, or with a variable that is not set, is a configuration error.
+- In on-demand mode, always configure `on_demand_ask` in production.
 - The approval endpoint must answer within 10 seconds, and the certificate endpoint within 30 seconds. In on-demand mode, Ferric handles up to 16 hostnames at the same time. After a refusal or an error, Ferric waits one minute before it tries the hostname again.
 - The endpoint receives the domain in `?domain=`. It must validate and authenticate requests.
 
@@ -160,18 +164,21 @@ If a fetch fails, Ferric logs a warning and retries at the next interval. The lo
 | `WARN`  | `Failed to parse the TLS certificate chain from TLS endpoint response: <error>` | PEM chain parse error                              |
 | `WARN`  | `Failed to parse the TLS private key from TLS endpoint response: <error>`       | PEM key parse error                                |
 | `WARN`  | `Failed to load the TLS private key: <error>`                                   | Key loading error                                  |
-| `WARN`  | `Can't build TLS client configuration for 'tls-http'`                           | Invalid TLS config                                 |
+| `WARN`  | `The TLS endpoint response has no certificate in its chain`                     | Empty `certificate` field                          |
+| `WARN`  | `The TLS private key is not that of the certificate: <error>`                   | Key and certificate do not match                   |
+| `WARN`  | `TLS certificate endpoint did not send its response within 30 seconds`          | Endpoint too slow                                  |
 | `ERROR` | `Certificate issuance denied`                                                   | Ask endpoint denied the request                    |
 | `ERROR` | `Ask endpoint error`                                                            | Ask endpoint request failed                        |
 
 ### Structured logs
 
+The `WARN` records of this table also have `ferric.tls_http.host` (string): hostname of the certificate.
+
 In OTLP log records, the `summary` field becomes the log body. The `attributes` are typed OpenTelemetry log record attributes.
 
 | Summary                                 | Level | Attributes                                                        |
 | --------------------------------------- | ----- | ----------------------------------------------------------------- |
-| TLS-HTTP polling started                | INFO  | `ferric.tls_http.url` (string): certificate endpoint URL          |
-| TLS-HTTP client config build failed     | WARN  | none                                                              |
+| TLS-HTTP polling started                | INFO  | `ferric.tls_http.url` (string): certificate endpoint URL without its query |
 | TLS-HTTP request build failed           | WARN  | `error.message` (string)                                          |
 | TLS-HTTP request failed                 | WARN  | `error.message` (string)                                          |
 | TLS-HTTP endpoint error                 | WARN  | `http.status_code` (int): HTTP status returned by endpoint        |
@@ -180,6 +187,7 @@ In OTLP log records, the `summary` field becomes the log body. The `attributes` 
 | TLS-HTTP certificate chain parse failed | WARN  | `error.message` (string)                                          |
 | TLS-HTTP private key parse failed       | WARN  | `error.message` (string)                                          |
 | TLS-HTTP private key load failed        | WARN  | `error.message` (string)                                          |
+| TLS-HTTP private key check failed       | WARN  | `error.message` (string)                                          |
 | TLS-HTTP certificate refreshed          | INFO  | `ferric.tls_http.host` (string): hostname this certificate serves |
 | On-demand certificate requested         | INFO  | `tls.sni` (string), `tls.port` (int)                              |
 | On-demand certificate fetched           | INFO  | `tls.sni` (string), `tls.port` (int)                              |
@@ -190,7 +198,7 @@ In OTLP log records, the `summary` field becomes the log body. The `attributes` 
 
 | Metric                                         | Type      | Attributes                                                                        | Description                                     |
 | ---------------------------------------------- | --------- | --------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `ferric.tls_http.requests_total`               | Counter   | `status` (`success`, `error`)                                                     | Total HTTP requests to the certificate endpoint |
+| `ferric.tls_http.requests_total`               | Counter   | `status` (`success`, `error`)                                                     | Total HTTP requests to the certificate endpoint. `error` includes responses with a status other than 2xx |
 | `ferric.tls_http.request_duration_seconds`     | Histogram | `status` (`success`, `error`)                                                     | HTTP request duration in seconds                |
 | `ferric.tls_http.certificates_refreshed_total` | Counter   | `status` (`success`, `error`)                                                     | Certificate refresh outcomes                    |
 | `ferric.tls_http.on_demand_requests_total`     | Counter   | None                                                                              | On-demand certificate requests                  |

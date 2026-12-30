@@ -59,7 +59,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `modules/http-abuseban/src/registry.rs:348`: FIXME added. record_event_with_config calls check_ban, which evicts an expired ban. When an event arrives before a request, the expiry log, counter and gauge reserved for the first observer are never emitted. Fixing it changes log output.
 - `modules/http-replace/src/stage.rs:75`: Replace rules run in reverse configuration order. The docs (docs/configuration/content/response-replace.md:10) say rules apply in order and each sees the output of the earlier ones. apply_replacement wraps the body with rules.into_iter().rev(), so the last rule runs first. A throwaway check confirmed it: with rules foo->bar then bar->qux, the body "foo and baz" becomes "bar and baz" instead of "qux and baz". Not fixed because the fix changes output. A FIXME is at the wrapping loop, and no test asserts the current order.
 - `modules/http-response/src/lib.rs:95`: The user-facing `allow` directive description says it allows access 'bypassing block rules', but an address in both lists is denied (block wins), per is_blocked and docs/configuration/routing/response.md. Not changed because it is user-facing text; a FIXME is at the registration, and the code's real behaviour is pinned by address_in_allow_and_block_is_denied.
-- `modules/tls-http/src/fetch.rs:337`: FIXME added: build_hyper_client drops the rustls client-config error with map_err(|_| ()), and no caller logs it. An on-demand fetch or refresh that fails at this step leaves no log, and the 'already logged at call sites' comment that was there was false.
 
 ### ferron-config-ferronconf
 
@@ -225,19 +224,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 ### ferron-serve
 
 - `utils/serve/src/main.rs:207` (medium confidence): If ferron-serve is terminated by a signal that does not reach the child (for example SIGTERM to the parent only, or SIGKILL), the ferron child keeps running, keeps the port, and is left pointing at a temp config file whose cleanup never ran. Nothing ties the child's lifetime to the caller.
-
-### ferron-tls-http
-
-- `modules/tls-http/src/fetch.rs:330` (high confidence): The comment is false. The only caller, fetch_cert_for_domain (line 120), propagates `Err(())` with no log, and so do its callers (lines 485-494 `else { continue; }`, 597). Same at line 122: `append_domain_to_url(url, domain).map_err(|_| ())?` drops the URI error silently. Failure scenario: client_config_builder or root store build fails, or the domain makes an invalid URI; on-demand issuance silently stops for that SNI with no log, and because of the existing_combinations set it is never retried. The `Result<_, ()>` return type (lines 119, 136, 229, 329) erases which failure happened.
-- `modules/tls-http/src/fetch.rs:402` (high confidence): A synchronous rustls resolver reads a tokio RwLock with try_read, which fails whenever a writer holds the lock (tokio-1.54.1/src/sync/rwlock.rs:660-664 returns Err on NoPermits). Failure scenario: while the background task inserts any certificate (fetch.rs:505-508, 619), handshakes for hostnames that already have a cached certificate get None and fail. No critical section on this lock awaits, so the async lock is not needed.
-- `modules/tls-http/src/fetch.rs`: the response body from the certificate endpoint is collected with no size bound (requests now have a 30 s deadline).
-- `modules/tls-http/src/config.rs:27` (high confidence): .ok() discards the URI parse error, so a present but malformed `url` reports "requires certificate URL endpoint", as if the directive were missing.
-- `modules/tls-http/src/config.rs:34` (high confidence): Malformed input decoded as the default. as_duration (core/src/config/mod.rs:382-388) returns None for an unparsable string, a negative number, and every InterpolatedString, and the validator (validator.rs:24) accepts String and InterpolatedString. Failure scenario: `refresh_interval "5 minutes"` or `refresh_interval -1` silently becomes 1 hour.
-- `modules/tls-http/src/fetch.rs:680` (high confidence): on_demand_ask is kept as a String in config (config.rs:17, 57) and parsed on every on-demand request. An invalid URL passes config load and then fails every issuance at runtime.
-- `modules/tls-http/src/config.rs:62` (high confidence): In on-demand mode this slot is shared with the TlsHttpOnDemandResolver (lib.rs:180, 216-219) but nothing ever writes it: the on-demand path logs only through emit_log_simple and fetch_cert_for_domain passes error_message None (fetch.rs:123). get_tls_background_error therefore always returns None for on-demand, so handshake failures never show the fetch or ask failure as a possible cause. `sni_hostname: Option<String>` (line 60) is always Some(host) and never read.
-- `modules/tls-http/src/fetch.rs:155` (medium confidence): ferron.tls_http.requests_total is emitted only with status=success (lines 183-191), and it is emitted before the status check at line 193, so a non-2xx response counts as success and transport errors are never counted.
-- `modules/tls-http/src/lib.rs:164` (medium confidence): unwrap_or_default hides a missing host: with neither host nor ip the host becomes "" and is used as the metric/log host and `sni_hostname: Some(host)`.
-- `modules/tls-http/src/lib.rs:322` (medium confidence): loaded_module is initialised to None and never assigned, so `if self.loaded_module.is_none()` (line 357) is always true and a new TlsHttpModule (with its forever-running dispatcher task, line 285) is pushed and started on every reload. Similarly TlsHttpTaskState::event_sink (line 44) is written in get_or_init but never read.
 
 ### ferron-tls-manual
 
@@ -429,7 +415,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 These came up during the fixes and their reviews. Most were confirmed with a test or a running server; a few come from reading only.
 
 - `limit` of a proxy upstream applies per worker thread, not per server. docs/ says so; whether it should be a global limit is open.
-- tls-http starts one more receive loop with each reload.
 - Upstreams with `cert` or `ca` do not resume TLS sessions.
 - `environment` cannot override some CGI variables.
 - After a reload, open WebSocket connections and streams keep the configuration they started with.

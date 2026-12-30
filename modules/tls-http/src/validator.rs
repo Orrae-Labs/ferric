@@ -9,6 +9,8 @@ use ferric_core::config::{
 use ferric_core::validate_directive;
 use ferric_tls::validate_tls_common;
 
+use crate::config::TlsHttpConfig;
+
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -29,9 +31,10 @@ impl ConfigurationValidator for TlsHttpConfigurationValidator {
 
         validate_directive!(config, validator_ctx.used_directives, on_demand, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-        ferric_tls::on_demand::validate_ask_url(config)?;
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask_auth, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, on_demand_ask_no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)], {});
+
+        TlsHttpConfig::from_config(config).map_err(|error| error.into_validation_error(config))?;
 
         add_http_tls_best_practice_diagnostics(config, validator_ctx);
 
@@ -101,29 +104,80 @@ mod tests {
 
     use super::*;
 
-    fn warnings(url: ServerConfigurationValue) -> usize {
-        let config = ServerConfigurationBlock {
+    fn block(directives: &[(&str, ServerConfigurationValue)]) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
             directives: Arc::new(
-                std::iter::once((
-                    "url".to_string(),
-                    vec![ServerConfigurationDirectiveEntry {
-                        args: vec![url],
-                        children: None,
-                        span: None,
-                    }],
-                ))
-                .collect(),
+                directives
+                    .iter()
+                    .map(|(name, value)| {
+                        let entry = ServerConfigurationDirectiveEntry {
+                            args: vec![value.clone()],
+                            ..Default::default()
+                        };
+                        ((*name).to_string(), vec![entry])
+                    })
+                    .collect(),
             ),
             ..Default::default()
-        };
-        let mut ctx = ConfigurationValidatorContext {
+        }
+    }
+
+    fn text(value: &str) -> ServerConfigurationValue {
+        ServerConfigurationValue::String(value.to_string(), None)
+    }
+
+    fn context() -> ConfigurationValidatorContext {
+        ConfigurationValidatorContext {
             used_directives: std::collections::HashSet::new(),
             is_global: false,
             scoped_validators: std::rc::Rc::default(),
             diagnostics: Vec::new(),
             scope: None,
+        }
+    }
+
+    // Requirement: a value that cannot work is an error that names the directive.
+    // The default does not take its place.
+    #[test]
+    fn unusable_settings_are_errors() {
+        let validate = |extra: &[(&str, ServerConfigurationValue)]| {
+            let mut directives = vec![("url", text("https://certs.internal/cert"))];
+            directives.extend_from_slice(extra);
+            TlsHttpConfigurationValidator.validate_block(&block(&directives), &mut context())
         };
-        add_http_tls_best_practice_diagnostics(&config, &mut ctx);
+        assert!(validate(&[]).is_ok());
+        assert!(validate(&[("refresh_interval", text("30m"))]).is_ok());
+        assert!(
+            validate(&[(
+                "refresh_interval",
+                ServerConfigurationValue::Number(60, None)
+            )])
+            .is_ok()
+        );
+        for (directive, value) in [
+            ("refresh_interval", text("5 minutes")),
+            ("refresh_interval", text("0s")),
+            (
+                "refresh_interval",
+                ServerConfigurationValue::Number(-1, None),
+            ),
+            ("on_demand_ask", text("ask.internal")),
+            ("url", text("certs.internal/cert")),
+            ("url", text("https://certs internal")),
+        ] {
+            let error = validate(&[(directive, value)]).unwrap_err().to_string();
+            assert!(error.contains(&format!("Invalid `{directive}`")), "{error}");
+        }
+        let error = TlsHttpConfigurationValidator
+            .validate_block(&block(&[]), &mut context())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Missing `url`"), "{error}");
+    }
+
+    fn warnings(url: ServerConfigurationValue) -> usize {
+        let mut ctx = context();
+        add_http_tls_best_practice_diagnostics(&block(&[("url", url)]), &mut ctx);
         ctx.diagnostics.len()
     }
 

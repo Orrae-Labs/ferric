@@ -2154,7 +2154,6 @@ dependencies = [
 name = "ferric-tls-http"
 version = "3.0.0-rc.11"
 dependencies = [
- "anyhow",
  "async-channel",
  "async-trait",
  "bytes",
@@ -2162,6 +2161,7 @@ dependencies = [
  "ferric-observability",
  "ferric-ocsp",
  "ferric-tls",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-rustls",
@@ -2174,7 +2174,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
- "urlencoding",
 ]
 
 [[package]]

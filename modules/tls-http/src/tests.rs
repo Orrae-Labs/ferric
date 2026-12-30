@@ -11,7 +11,7 @@ use ferric_core::providers::Provider;
 use ferric_tls::{TlsContext, TlsResolver};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use crate::{OnDemandState, TlsHttpProvider};
+use crate::{TlsHttpProvider, TlsHttpState};
 
 type Requests = Arc<parking_lot::Mutex<Vec<String>>>;
 
@@ -69,15 +69,14 @@ impl Fixture {
         let address = listener.local_addr()?;
         let requests = Requests::default();
         runtime.spawn(serve(listener, requests.clone()));
-        let on_demand = Arc::new(OnDemandState::new());
+        let state = Arc::new(TlsHttpState::new());
         runtime.spawn(crate::fetch::run_tls_http_background_task(
-            on_demand.on_demand_rx.clone(),
-            on_demand.event_sink.clone(),
+            state.on_demand_rx.clone(),
+            state.event_sink.clone(),
         ));
-        let (tx, _rx) = async_channel::unbounded();
         Ok(Self {
             runtime,
-            provider: TlsHttpProvider { tx, on_demand },
+            provider: TlsHttpProvider { state },
             address,
             requests,
         })
@@ -230,4 +229,40 @@ fn a_fetched_certificate_is_queued_for_ocsp() {
             .values()
             .any(|host| host == "ocsp.example.com")
     }));
+}
+
+// Requirement: a failed handshake of an on-demand host can say why its hostname
+// has no certificate.
+#[test]
+fn a_refused_hostname_has_a_background_error() {
+    let fixture = Fixture::new().unwrap();
+    let resolver = fixture.load("*.example.com", 443, "deny").unwrap();
+    assert!(!Fixture::handshake(&*resolver, "a.example.com").unwrap());
+    assert!(fixture.eventually(|| {
+        resolver
+            .get_tls_background_error(Some("a.example.com"))
+            .is_some_and(|error| error.contains("refused"))
+    }));
+    assert_eq!(
+        resolver.get_tls_background_error(Some("b.example.com")),
+        None
+    );
+}
+
+// Requirement: a host block without a name is `*` in logs and metrics.
+#[test]
+fn a_block_for_all_hosts_has_a_name() {
+    let filters = |ip: Option<&str>, host: Option<&str>| ServerConfigurationHostFilters {
+        ip: ip.map(|ip| ip.parse().unwrap()),
+        host: host.map(ToString::to_string),
+    };
+    assert_eq!(crate::host_name(&filters(None, None)), "*");
+    assert_eq!(
+        crate::host_name(&filters(Some("::ffff:192.0.2.1"), None)),
+        "192.0.2.1"
+    );
+    assert_eq!(
+        crate::host_name(&filters(None, Some("example.com"))),
+        "example.com"
+    );
 }
