@@ -188,6 +188,14 @@ impl SendStream {
         Poll::Ready(Ok(result))
     }
 
+    /// Fails if the server refused 0-RTT. The identity of this stream may belong to another by now.
+    fn check_0rtt(&self, conn: &State) -> Result<(), ClosedStream> {
+        if self.is_0rtt && conn.check_0rtt().is_err() {
+            return Err(ClosedStream::default());
+        }
+        Ok(())
+    }
+
     /// Notify the peer that no more data will ever be written to this stream
     ///
     /// It is an error to write to a [`SendStream`] after `finish()`ing it. [`reset()`](Self::reset)
@@ -202,9 +210,10 @@ impl SendStream {
     ///
     /// # Errors
     ///
-    /// If the stream was finished or reset before.
+    /// If the stream was finished or reset before, or if the server refused 0-RTT.
     pub fn finish(&mut self) -> Result<(), ClosedStream> {
         let mut conn = self.conn.state.lock();
+        self.check_0rtt(&conn)?;
         let result = conn.inner.send_stream(self.stream).finish();
         if result.is_ok() {
             conn.wake();
@@ -252,23 +261,21 @@ impl SendStream {
     ///
     /// # Errors
     ///
-    /// If the stream was reset, or its end was acknowledged, before.
+    /// If the stream was reset, or its end was acknowledged, before, or if the server refused 0-RTT.
     pub fn set_priority(&self, priority: i32) -> Result<(), ClosedStream> {
-        self.conn
-            .state
-            .lock()
-            .inner
-            .send_stream(self.stream)
-            .set_priority(priority)
+        let mut conn = self.conn.state.lock();
+        self.check_0rtt(&conn)?;
+        conn.inner.send_stream(self.stream).set_priority(priority)
     }
 
     /// Get the priority of the send stream
     ///
     /// # Errors
     ///
-    /// If the stream was reset, or its end was acknowledged, before.
+    /// If the stream was reset, or its end was acknowledged, before, or if the server refused 0-RTT.
     pub fn priority(&self) -> Result<i32, ClosedStream> {
         let mut conn = self.conn.state.lock();
+        self.check_0rtt(&conn)?;
         conn.inner.send_stream(self.stream).priority()
     }
 
@@ -395,10 +402,14 @@ impl Drop for SendStream {
     fn drop(&mut self) {
         let mut conn = self.conn.state.lock();
 
+        if self.check_0rtt(&conn).is_err() {
+            return;
+        }
+
         // clean up any previously registered wakers
         conn.blocked_writers.remove(&self.stream);
 
-        if conn.error.is_some() || (self.is_0rtt && conn.check_0rtt().is_err()) {
+        if conn.error.is_some() {
             return;
         }
         match conn.inner.send_stream(self.stream).finish() {

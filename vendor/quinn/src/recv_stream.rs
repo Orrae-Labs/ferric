@@ -561,24 +561,18 @@ impl tokio::io::AsyncRead for RecvStream {
 impl Drop for RecvStream {
     fn drop(&mut self) {
         if self.all_data_read {
-            debug_assert!(
-                !self
-                    .conn
-                    .state
-                    .lock()
-                    .blocked_readers
-                    .contains_key(&self.stream),
-                "Stream {} should not have a blocked reader when all data read is true",
-                self.stream
-            );
             return;
         }
         let mut conn = self.conn.state.lock();
+        if self.is_0rtt && conn.check_0rtt().is_err() {
+            // The identity of this stream may belong to another by now.
+            return;
+        }
 
         // clean up any previously registered wakers
         conn.blocked_readers.remove(&self.stream);
 
-        if conn.error.is_some() || (self.is_0rtt && conn.check_0rtt().is_err()) {
+        if conn.error.is_some() {
             return;
         }
 

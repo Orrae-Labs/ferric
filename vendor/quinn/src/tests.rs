@@ -1232,3 +1232,65 @@ async fn an_endpoint_that_ends_is_idle() {
         .unwrap();
     soon(endpoint.wait_idle()).await;
 }
+
+// Requirement: after a server refused 0-RTT, the client starts its streams again with the same
+// identities (RFC 9001 Section 4.6.2). What is left of the old ones must not affect the new ones.
+#[tokio::test]
+async fn streams_of_refused_0rtt_leave_the_new_ones_alone() {
+    let _guard = subscribe();
+    let factory = EndpointFactory::new();
+    let client = factory.endpoint();
+    let (first, server) = soon(connect_to_itself(&client)).await;
+    // The ticket for 0-RTT arrives before what is sent after it.
+    server
+        .open_uni()
+        .await
+        .unwrap()
+        .write_all(b"hello")
+        .await
+        .unwrap();
+    soon(first.accept_uni()).await.unwrap();
+
+    // Another server does not know the ticket.
+    let server = factory.endpoint();
+    let (connection, accepted) = client
+        .connect(server.local_addr().unwrap(), "localhost")
+        .unwrap()
+        .into_0rtt()
+        .unwrap_or_else(|_| panic!("missing 0-RTT keys"));
+    let (mut old_send, old_recv) = connection.open_bi().await.unwrap();
+    old_send.write_all(b"old").await.unwrap();
+    let server_connection = soon(server.accept()).await.unwrap();
+    let (server_connection, is_accepted) = join!(server_connection, accepted);
+    let server_connection = server_connection.unwrap();
+    assert!(!is_accepted);
+
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    assert_eq!(send.id(), old_send.id());
+    old_send.finish().unwrap_err();
+    old_send.set_priority(1).unwrap_err();
+    old_send.priority().unwrap_err();
+    assert_eq!(send.priority(), Ok(0));
+    send.write_all(b"new").await.unwrap();
+    let (waker, wake_counter) = new_count_waker();
+    let mut buffer = [0; 5];
+    {
+        let reading = pin!(recv.read(&mut buffer));
+        assert!(reading.poll(&mut Context::from_waker(&waker)).is_pending());
+    }
+    drop((old_send, old_recv));
+    send.write_all(b" data").await.unwrap();
+    send.finish().unwrap();
+
+    let (mut answer, mut request) = soon(server_connection.accept_bi()).await.unwrap();
+    assert_eq!(soon(request.read_to_end(100)).await.unwrap(), b"new data");
+    answer.write_all(b"hello").await.unwrap();
+    soon(async {
+        while wake_counter.wakes() == 0 {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    soon(recv.read_exact(&mut buffer)).await.unwrap();
+    assert_eq!(&buffer, b"hello");
+}
