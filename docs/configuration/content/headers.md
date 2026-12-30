@@ -25,6 +25,8 @@ example.com {
 
 Ferric applies the `header` directives of outer blocks first and those of inner blocks, such as `location`, last. An inner `header` therefore overrides an outer one with the same name.
 
+A name or value that a header cannot have, a missing value, and more than one value are configuration errors.
+
 ### Interpolation variables
 
 | Variable             | Value                              |
@@ -69,7 +71,7 @@ example.com {
 
 ### Preflight and response headers
 
-Ferric answers a preflight request when an `OPTIONS` request has both `Origin` and `Access-Control-Request-Method`. The response is `204 No Content` with the CORS headers.
+Ferric answers a preflight request when an `OPTIONS` request has both `Origin` and `Access-Control-Request-Method`. If `cors` allows the origin, the response is `204 No Content` with the CORS headers and the headers of `header` directives. For other origins the request goes on to the next stages, such as the reverse proxy.
 
 With CORS enabled, Ferric adds CORS headers to all responses, including error responses: `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`, `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, `Access-Control-Max-Age`, `Access-Control-Expose-Headers`, and `Vary: Origin`.
 
@@ -77,6 +79,7 @@ With CORS enabled, Ferric adds CORS headers to all responses, including error re
 
 - With `"*"` in `origins`, Ferric allows any origin and sets `Access-Control-Allow-Origin` to `*`.
 - Otherwise, Ferric compares the request `Origin` with the list. On a match it echoes the origin back. On a mismatch it adds no CORS headers.
+- An origin in the list is written as browsers send it: a scheme, a host, and a port that is not the default one, in lowercase and without a path, such as `https://example.com:8443`. `null` is also possible. Other values are configuration errors, and so are methods and header names that HTTP does not allow.
 
 Allow all origins:
 

@@ -1539,12 +1539,12 @@ name = "ferric-http-headers"
 version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
- "bytes",
  "ferric-core",
  "ferric-http",
  "ferric-observability",
  "http",
  "http-body-util",
+ "tokio",
  "typemap_rev",
 ]
 

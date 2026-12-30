@@ -22,7 +22,7 @@ use ferric_observability::{
     Event, LogAttributeValue, LogEvent, LogLevel, Measurement, MetricAttributeValue, MetricEvent,
     TraceAttributeValue, UnsignedOrFloat,
 };
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, Empty};
 
 pub use validator::HttpHeadersConfigurationValidator;
 
@@ -77,48 +77,45 @@ impl ferric_core::pipeline::Stage<HttpContext> for HeadersStage {
             }
         };
 
-        if let (Some(cors), Some(req)) = (config.cors.as_ref(), ctx.req.as_ref()) {
-            let origin = req
-                .headers()
-                .get("origin")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-
-            if cors::is_preflight(req.method(), req.headers()) {
-                let response = cors::build_preflight_response(cors, origin)
-                    .map_err(|e| PipelineError::Custom(e.to_string()))?;
-                let response = response.map(|b| b.map_err(|e| match e {}).boxed_unsync());
-                let status_code = response.status().as_u16();
-                ctx.res = Some(HttpResponse::Custom(response));
-                ctx.events.emit(Event::Metric(MetricEvent {
-                    name: "ferric.http.server.cors_preflights",
-                    attributes: vec![(
-                        "http.response.status_code",
-                        MetricAttributeValue::I64(i64::from(status_code)),
-                    )],
-                    measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
-                    unit: Some("{request}"),
-                    description: Some(
-                        "Number of CORS preflight requests handled before the rest of the HTTP pipeline.",
-                    ),
-                    trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
-                }));
-                return Ok(StageOutcome::Stop);
-            }
+        let origin = ctx
+            .req
+            .as_ref()
+            .and_then(|request| request.headers().get(http::header::ORIGIN))
+            .cloned();
+        // The application can have its own answer for an origin that the policy does not allow.
+        let is_preflight =
+            ctx.req
+                .as_ref()
+                .zip(config.cors.as_ref())
+                .is_some_and(|(request, cors)| {
+                    cors::is_preflight(request.method(), request.headers())
+                        && cors::allows(cors, origin.as_ref())
+                });
+        ctx.extensions
+            .insert::<HeadersContext>(HeadersContext { config, origin });
+        if !is_preflight {
+            return Ok(StageOutcome::Continue);
         }
 
-        let headers_ctx = HeadersContext {
-            config,
-            origin: ctx
-                .req
-                .as_ref()
-                .and_then(|r| r.headers().get("origin").and_then(|v| v.to_str().ok()))
-                .unwrap_or("")
-                .to_string(),
-        };
-        ctx.extensions.insert::<HeadersContext>(headers_ctx);
-
-        Ok(StageOutcome::Continue)
+        // `run_inverse` adds the headers.
+        let mut response =
+            http::Response::new(Empty::new().map_err(|error| match error {}).boxed_unsync());
+        *response.status_mut() = http::StatusCode::NO_CONTENT;
+        ctx.res = Some(HttpResponse::Custom(response));
+        ctx.events.emit(Event::Metric(MetricEvent {
+            name: "ferric.http.server.cors_preflights",
+            attributes: vec![(
+                "http.response.status_code",
+                MetricAttributeValue::I64(i64::from(http::StatusCode::NO_CONTENT.as_u16())),
+            )],
+            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
+            unit: Some("{request}"),
+            description: Some(
+                "Number of CORS preflight requests handled before the rest of the HTTP pipeline.",
+            ),
+            trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
+        }));
+        Ok(StageOutcome::Stop)
     }
 
     #[inline]
@@ -142,7 +139,7 @@ impl ferric_core::pipeline::Stage<HttpContext> for HeadersStage {
                 ctx.hide_server = true;
             }
             if let Some(cors) = header_ctx.config.cors.as_ref() {
-                cors::apply_cors_headers(headers, cors, &header_ctx.origin);
+                cors::apply_cors_headers(headers, cors, header_ctx.origin.as_ref());
             }
         }
 
@@ -329,7 +326,8 @@ impl ModuleLoader for HttpHeadersModuleLoader {
 
 struct HeadersContext {
     pub config: crate::config::HeadersConfig,
-    pub origin: String,
+    /// The `Origin` of the request.
+    pub origin: Option<http::HeaderValue>,
 }
 
 impl typemap_rev::TypeMapKey for HeadersContext {
@@ -340,6 +338,10 @@ impl typemap_rev::TypeMapKey for HeadersContext {
 mod tests {
     use super::*;
     use config::HeaderAction;
+    use ferric_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
+    use ferric_core::pipeline::Stage as _;
     use http::header::{HeaderName, SERVER};
 
     #[test]
@@ -360,5 +362,90 @@ mod tests {
         let values: Vec<_> = headers.get_all(&x_test).iter().collect();
         assert_eq!(values, ["a", "b"]);
         assert!(!headers.contains_key(SERVER));
+    }
+
+    fn entry(
+        args: &[&str],
+        children: Option<ServerConfigurationBlock>,
+    ) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args: args
+                .iter()
+                .map(|arg| ServerConfigurationValue::String((*arg).to_string(), None))
+                .collect(),
+            children,
+            span: None,
+        }
+    }
+
+    fn block(entries: Vec<(&str, ServerConfigurationDirectiveEntry)>) -> ServerConfigurationBlock {
+        ServerConfigurationBlock {
+            directives: Arc::new(
+                entries
+                    .into_iter()
+                    .map(|(name, entry)| (name.to_string(), vec![entry]))
+                    .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        }
+    }
+
+    // Requirement: `cors` answers the preflight requests of the origins that it allows, and
+    // the `header` directives apply to this response as to any other. For other origins the
+    // request goes on, as the application can have an answer of its own.
+    #[tokio::test]
+    async fn preflight_of_an_allowed_origin_is_answered() {
+        for (allowed, origin, is_answered) in [
+            ("https://a.example", "https://a.example", true),
+            ("*", "https://b.example", true),
+            ("https://a.example", "https://b.example", false),
+        ] {
+            let mut ctx = HttpContext::default();
+            ctx.configuration.add_layer(Arc::new(block(vec![
+                (
+                    "header",
+                    entry(&["Strict-Transport-Security", "max-age=1"], None),
+                ),
+                (
+                    "cors",
+                    entry(&[], Some(block(vec![("origins", entry(&[allowed], None))]))),
+                ),
+            ])));
+            ctx.req = Some(
+                http::Request::options("/")
+                    .header("origin", origin)
+                    .header("access-control-request-method", "PUT")
+                    .body(Empty::new().map_err(|error| match error {}).boxed_unsync())
+                    .unwrap(),
+            );
+
+            let stage = HeadersStage::new();
+            let outcome = stage.run(&mut ctx).await.unwrap();
+            let expected = if is_answered {
+                StageOutcome::Stop
+            } else {
+                StageOutcome::Continue
+            };
+            assert_eq!(outcome, expected, "{allowed} {origin}");
+            assert_eq!(ctx.res.is_some(), is_answered);
+            stage.run_inverse(&mut ctx).await.unwrap();
+
+            let (status, headers) = match ctx.res.unwrap() {
+                HttpResponse::Custom(response) => {
+                    (response.status().as_u16(), response.headers().clone())
+                }
+                HttpResponse::BuiltinError(status, headers) => (status, headers.unwrap()),
+                HttpResponse::Abort => panic!("aborted"),
+            };
+            assert_eq!(status, if is_answered { 204 } else { 404 });
+            assert_eq!(
+                headers.get("strict-transport-security").unwrap(),
+                "max-age=1"
+            );
+            assert_eq!(
+                headers.contains_key("access-control-allow-origin"),
+                is_answered
+            );
+        }
     }
 }

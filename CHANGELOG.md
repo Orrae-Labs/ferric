@@ -1190,6 +1190,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **`header` and `cors` in an inner block win over outer ones**: a global or host `header` ran after the one of a `location`, and an outer `cors` replaced the inner one. A broad `origins "*"` policy therefore also applied to locations with a stricter policy. The most specific `cors` block now applies, and inner `header` directives run last.
 - **`cors false` turns CORS off**: Ferron ignored the value and sent CORS headers, also for `cors "false"`. `cors false` now turns CORS off, also in a `location` when the host has a policy. Every value other than `true` and `false` is an error.
+- **Preflight responses have the headers of `header`**: headers such as `Strict-Transport-Security` were missing from the responses that Ferric gives to CORS preflight requests.
+- **Preflight requests of other origins reach the application**: Ferric answered each of them with `204 No Content`, also if `origins` did not list the origin or was not set. It now passes them on.
+- **Values that cannot work are configuration errors**: an origin such as `https://example.com/` never matched, and a method or header name with a space or a control character removed the whole CORS header without a message. Extra arguments of `header` were ignored.
+- **`Vary` of the application stays as it is**: with `origins`, Ferric rewrote the `Vary` header and left out values with bytes that are not UTF-8. It now adds a second `Vary: Origin`.
 
 #### Variable mapping
 

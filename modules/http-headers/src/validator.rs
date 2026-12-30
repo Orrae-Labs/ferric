@@ -9,6 +9,7 @@ use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use http::header::HeaderName;
+use http::{HeaderValue, Method};
 
 use crate::config::{HeaderOperation, split_header_target};
 
@@ -46,6 +47,15 @@ impl ConfigurationValidator for HttpHeadersConfigurationValidator {
                     ))
                     .with_span(entry_span(e))
                 })?;
+                let most_args = if needs_value { 2 } else { 1 };
+                if e.args.len() > most_args {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Invalid `header`: `{first}` takes {}, got {}",
+                        if needs_value { "one value" } else { "no value" },
+                        e.args.len() - 1
+                    ))
+                    .with_span(entry_span(e)));
+                }
                 if needs_value
                     && e.args
                         .get(1)
@@ -56,6 +66,14 @@ impl ConfigurationValidator for HttpHeadersConfigurationValidator {
                         "Invalid `header` — requires a value for add/replace operations",
                     )
                     .with_span(entry_span(e)));
+                }
+                for value in e.args.iter().skip(1).filter_map(|value| value.as_str()) {
+                    HeaderValue::from_str(value).map_err(|error| {
+                        ConfigurationValidationError::from(format!(
+                            "Invalid `header`: the value of `{name}` cannot be in a header: {error}"
+                        ))
+                        .with_span(entry_span(e))
+                    })?;
                 }
             }
         }
@@ -106,8 +124,60 @@ fn validate_cors_block(
         );
     }
 
+    check_values(
+        block,
+        "origins",
+        "an origin, such as `https://example.com`",
+        is_origin,
+    )?;
+    check_values(block, "methods", "a method", |method| {
+        Method::from_bytes(method.as_bytes()).is_ok()
+    })?;
+    for directive in ["headers", "expose_headers"] {
+        check_values(block, directive, "a header name", |name| {
+            HeaderName::from_str(name).is_ok()
+        })?;
+    }
+
     ferric_core::check_unused_subdirectives!(block, sub, &mut ctx.diagnostics, ctx.scope.clone());
     Ok(())
+}
+
+/// Checks each value of the directive that has no variables.
+fn check_values(
+    block: &ServerConfigurationBlock,
+    directive: &str,
+    expected: &str,
+    is_valid: fn(&str) -> bool,
+) -> Result<(), ConfigurationValidationError> {
+    for entry in block.directives.get(directive).into_iter().flatten() {
+        let mut values = entry
+            .args
+            .iter()
+            .filter_map(ServerConfigurationValue::as_str);
+        if let Some(value) = values.find(|value| !is_valid(value)) {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `{directive}` in `cors`: `{}` is not {expected}",
+                value.escape_debug()
+            ))
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a request can have this `Origin`, which is a scheme, a host and maybe a port in
+/// lowercase (RFC 6454 section 6.2), or `null`. `*` stands for every origin.
+fn is_origin(text: &str) -> bool {
+    let is_scheme_and_host = text.split_once("://").is_some_and(|(scheme, authority)| {
+        !scheme.is_empty()
+            && !authority.is_empty()
+            && !authority.contains(['/', '?', '#', '@', ',', '*'])
+    });
+    let has_valid_characters = text
+        .bytes()
+        .all(|byte| byte.is_ascii_graphic() && !byte.is_ascii_uppercase());
+    matches!(text, "*" | "null") || (is_scheme_and_host && has_valid_characters)
 }
 
 fn origins_allow_all(block: &ServerConfigurationBlock) -> bool {
@@ -201,6 +271,109 @@ mod tests {
         ] {
             let error = validate(value).unwrap_err();
             assert!(error.contains("`max_age`"), "{error}");
+        }
+    }
+
+    fn validate(
+        name: &str,
+        entry: ServerConfigurationDirectiveEntry,
+        is_in_cors: bool,
+    ) -> Result<(), String> {
+        let block = |name: &str, entry| ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                std::iter::once((name.to_string(), vec![entry])).collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        let config = if is_in_cors {
+            let cors = ServerConfigurationDirectiveEntry {
+                children: Some(block(name, entry)),
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            block("cors", cors)
+        } else {
+            block(name, entry)
+        };
+        let mut ctx = ferric_core::config::validator::ConfigurationValidatorContext {
+            used_directives: std::collections::HashSet::new(),
+            is_global: false,
+            scoped_validators: std::rc::Rc::default(),
+            diagnostics: Vec::new(),
+            scope: None,
+        };
+        HttpHeadersConfigurationValidator
+            .validate_block(&config, &mut ctx)
+            .map_err(|error| error.to_string())
+    }
+
+    fn entry(args: &[&str]) -> ServerConfigurationDirectiveEntry {
+        ServerConfigurationDirectiveEntry {
+            args: args
+                .iter()
+                .map(|arg| ServerConfigurationValue::String((*arg).to_string(), None))
+                .collect(),
+            ..ServerConfigurationDirectiveEntry::default()
+        }
+    }
+
+    // Requirement: a value that would be ignored, or that would remove a CORS header from
+    // each response, is a configuration error.
+    #[test]
+    fn cors_values_must_fit_their_header() {
+        for (directive, valid, invalid) in [
+            (
+                "origins",
+                &[
+                    "*",
+                    "null",
+                    "https://a.example",
+                    "http://[::1]:8080",
+                    "app+x://a",
+                ][..],
+                &[
+                    "",
+                    "a.example",
+                    "https://a.example/",
+                    "https://A.example",
+                    "https://a\n",
+                ][..],
+            ),
+            (
+                "methods",
+                &["GET", "PROPFIND", "*"],
+                &["", "GET POST", "GET,"],
+            ),
+            ("headers", &["X-A", "*"], &["", "X A", "X-A:"]),
+            ("expose_headers", &["X-A", "*"], &["", "X A", "X\nA"]),
+        ] {
+            for value in valid {
+                assert_eq!(
+                    validate(directive, entry(&[value]), true),
+                    Ok(()),
+                    "{value}"
+                );
+            }
+            for value in invalid {
+                let error = validate(directive, entry(&[value]), true).unwrap_err();
+                assert!(error.contains(&format!("Invalid `{directive}`")), "{error}");
+            }
+        }
+    }
+
+    // Requirement: `header` takes the arguments of its operation, and no others.
+    #[test]
+    fn header_arguments_must_fit_the_operation() {
+        for args in [&["-X-A"][..], &["X-A", "one"], &["+X-A", "one"]] {
+            assert_eq!(validate("header", entry(args), false), Ok(()), "{args:?}");
+        }
+        for args in [
+            &["-X-A", "one"][..],
+            &["X-A"],
+            &["X-A", "one", "two"],
+            &["+X-A", "one", "two"],
+            &["X-A", "a\nb"],
+        ] {
+            assert!(validate("header", entry(args), false).is_err(), "{args:?}");
         }
     }
 }
