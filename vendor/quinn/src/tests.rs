@@ -1079,6 +1079,14 @@ struct Faults {
     without_stride: AtomicBool,
     /// Whether each call to send fails
     failing_sends: AtomicBool,
+    /// Whether the next datagrams arrive only after [`Faults::DELAY`]
+    late: AtomicBool,
+    /// Whether that has happened
+    was_late: AtomicBool,
+}
+
+impl Faults {
+    const DELAY: Duration = Duration::from_secs(10);
 }
 
 /// A socket of the Tokio runtime that fails when it is told to
@@ -1117,6 +1125,9 @@ impl AsyncUdpSocket for FaultySocket {
             return Poll::Ready(Err(io::Error::other("cannot receive")));
         }
         let count = std::task::ready!(self.inner.poll_recv(cx, bufs, meta))?;
+        if self.faults.late.swap(false, Ordering::SeqCst) {
+            self.faults.was_late.store(true, Ordering::SeqCst);
+        }
         if self.faults.without_stride.load(Ordering::SeqCst) {
             for meta in meta.iter_mut().take(count) {
                 meta.stride = 0;
@@ -1127,6 +1138,10 @@ impl AsyncUdpSocket for FaultySocket {
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
         self.inner.local_addr()
+    }
+
+    fn max_receive_segments(&self) -> usize {
+        self.inner.max_receive_segments()
     }
 }
 
@@ -1438,4 +1453,64 @@ async fn a_canceled_wait_for_a_stop_leaves_nothing() {
     recv.stop(1u32.into()).unwrap();
     assert_eq!(soon(fourth).await.unwrap(), Ok(Some(1u32.into())));
     assert_eq!(send.awaited_stops(), 0);
+}
+
+/// The Tokio runtime with a clock that jumps when datagrams were late
+#[derive(Debug)]
+struct JumpingClock(Arc<Faults>);
+
+impl crate::Runtime for JumpingClock {
+    fn new_timer(&self, i: Instant) -> Pin<Box<dyn crate::AsyncTimer>> {
+        TokioRuntime.new_timer(i)
+    }
+
+    fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) {
+        TokioRuntime.spawn(future);
+    }
+
+    fn wrap_udp_socket(&self, socket: UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+        Ok(Arc::new(FaultySocket {
+            inner: TokioRuntime.wrap_udp_socket(socket)?,
+            faults: self.0.clone(),
+        }))
+    }
+
+    fn now(&self) -> Instant {
+        let is_late = self.0.was_late.load(Ordering::SeqCst);
+        Instant::now()
+            + if is_late {
+                Faults::DELAY
+            } else {
+                Duration::ZERO
+            }
+    }
+}
+
+// Requirement: a datagram has the time at which it was received, not that at which the endpoint
+// began to look for datagrams. Here, the attempt to connect would be too old to be accepted.
+#[tokio::test]
+async fn datagrams_have_the_time_of_their_arrival() {
+    let _guard = subscribe();
+    let factory = EndpointFactory::new();
+    let mut transport = TransportConfig::default();
+    transport.max_idle_timeout(Some((Faults::DELAY / 2).try_into().unwrap()));
+    let key = PrivateKeyDer::Pkcs8(factory.cert.signing_key.serialize_der().into());
+    let mut config = tls::server_config(factory.cert.cert.der().clone(), key);
+    config.transport_config(Arc::new(transport));
+    let faults = Arc::new(Faults {
+        late: true.into(),
+        ..Faults::default()
+    });
+    let server = Endpoint::new(
+        EndpointConfig::default(),
+        Some(config),
+        UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+        Arc::new(JumpingClock(faults)),
+    )
+    .unwrap();
+    let client = factory.endpoint();
+    let _connecting = client
+        .connect(server.local_addr().unwrap(), "localhost")
+        .unwrap();
+    soon(server.accept()).await.unwrap().accept().unwrap();
 }
