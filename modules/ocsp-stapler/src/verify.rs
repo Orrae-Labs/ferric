@@ -442,7 +442,7 @@ const CLOCK_SKEW: Duration = Duration::from_secs(60);
 /// # Errors
 ///
 /// Fails when `this_update` is more than `CLOCK_SKEW` after `now`, or
-/// `next_update` is absent or before `now`.
+/// `next_update` is absent, before `this_update` or before `now`.
 fn check_current(
     this_update: &GeneralizedTime,
     next_update: Option<&GeneralizedTime>,
@@ -451,7 +451,12 @@ fn check_current(
     // RFC 9919 section 5: a client rejects a response without nextUpdate.
     let next_update = next_update.ok_or(StatusError::NoNextUpdate)?;
     let latest_this_update = DateTime::<Utc>::from(now + CLOCK_SKEW);
-    if *this_update > latest_this_update || *next_update < DateTime::<Utc>::from(now) {
+    if *this_update > latest_this_update
+        // RFC 6960 section 4.2.2.1: nextUpdate is when newer information is
+        // available, so it cannot come first. Both can be within `CLOCK_SKEW`.
+        || next_update < this_update
+        || *next_update < DateTime::<Utc>::from(now)
+    {
         return Err(StatusError::NotCurrent);
     }
     Ok(SystemTime::from(*next_update))
@@ -670,6 +675,16 @@ mod tests {
                 now() - Duration::from_secs(3600),
                 Some(now() - Duration::from_secs(1))
             ),
+            "OCSP response is not current"
+        );
+    }
+
+    // Requirement (RFC 6960 section 4.2.2.1): nextUpdate is after thisUpdate.
+    #[test]
+    fn next_update_before_this_update_is_refused() {
+        let [this_update, next_update] = [40, 20].map(|ahead| now() + Duration::from_secs(ahead));
+        assert_eq!(
+            not_current(this_update, Some(next_update)),
             "OCSP response is not current"
         );
     }

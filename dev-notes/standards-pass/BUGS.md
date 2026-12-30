@@ -34,20 +34,11 @@ Fixed and refuted entries are deleted from this list, so the counts below only s
 
 ## Batch 2
 
-### FIXME left in code
-
-- `modules/ocsp-stapler/src/fetch.rs:42`: Left in place with a FIXME. When rustls_native_certs::load_native_certs reports any error, every native certificate that did load is thrown away and only webpki-roots are used. Fixing this would change behaviour.
-
 ### ferron-admin-api
 
 - `modules/admin-api/src/handlers/status.rs:35` (low confidence): An mtime before the epoch, which the clock cannot represent here, is reported as 0, and a client cannot tell it from a real value.
 
 
-
-### ferron-ocsp-stapler
-
-- `modules/ocsp-stapler/src/fetch.rs:44` (high confidence): CertificateResult carries both certs and errors (rustls-native-certs-0.8.5/src/lib.rs:128-135; errors are per file). One unreadable file in the store throws away every native root that did load, and the code then logs 'no native root CAs available'. OCSP responders served under a private or OS-only root then fail TLS. The root_store.is_empty() error at line 75 can never fire after webpki roots are added.
-- `modules/ocsp-stapler/src/fetch.rs:244` (medium confidence): A response with nextUpdate before thisUpdate is malformed (RFC 6960), but unwrap_or_default turns it into a zero validity window and the response is cached anyway.
 
 ### ferron-tls-acme
 
