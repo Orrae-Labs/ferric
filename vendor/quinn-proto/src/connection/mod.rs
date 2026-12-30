@@ -1265,6 +1265,7 @@ impl Connection {
                         self.path = prev;
                     }
                     self.path.challenge = None;
+                    self.refresh_reset_token();
                 }
                 Timer::Pacing => trace!("pacing timer expired"),
                 Timer::PushNewCid => {
@@ -3202,6 +3203,7 @@ impl Connection {
             Timer::PathValidation,
             now + 3 * cmp::max(self.pto(SpaceId::Data), prev_pto),
         );
+        self.refresh_reset_token();
     }
 
     /// Handle a change in the local address, i.e. an active migration
@@ -3222,6 +3224,13 @@ impl Connection {
             .retire_cids
             .extend(retired);
         self.set_reset_token(reset_token);
+    }
+
+    /// Tells the endpoint that a stateless reset now comes from the address of the current path
+    fn refresh_reset_token(&mut self) {
+        if let Some(reset_token) = self.peer_params.stateless_reset_token {
+            self.set_reset_token(reset_token);
+        }
     }
 
     fn set_reset_token(&mut self, reset_token: ResetToken) {

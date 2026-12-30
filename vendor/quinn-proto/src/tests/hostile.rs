@@ -455,3 +455,40 @@ fn small_path_validation_is_repeated() {
         assert_eq!(pair.server_conn_mut(server_ch).remote_address(), client);
     }
 }
+
+/// RFC 9000 section 10.3.1: a stateless reset counts for the address that is in use, also when
+/// the peer seemed to move for a while.
+#[test]
+fn stateless_reset_after_failed_migration() {
+    let _guard = subscribe();
+    let mut endpoint_config = EndpointConfig::default();
+    endpoint_config.cid_generator(|| Box::new(HashedConnectionIdGenerator::from_key(0)));
+    let endpoint_config = Arc::new(endpoint_config);
+    let mut pair = Pair::new(endpoint_config.clone(), server_config());
+    let (client_ch, server_ch) = pair.connect();
+    pair.drive();
+    let (now, victim) = (pair.time, some_address(1));
+    let packet = pair
+        .client_conn_mut(client_ch)
+        .encode_packet(now, SpaceId::Data, PING, SMALL);
+    deliver(&mut pair.server, now, victim, packet);
+    assert_eq!(pair.server_conn_mut(server_ch).remote_address(), victim);
+    pair.time += Duration::from_secs(5);
+    pair.drive();
+    let client = pair.client.addr;
+    assert_eq!(pair.server_conn_mut(server_ch).remote_address(), client);
+
+    // The client forgets the connection
+    pair.client.endpoint = Endpoint::new(endpoint_config, None, true, None);
+    pair.client.connections.clear();
+    pair.server_conn_mut(server_ch).ping();
+    pair.drive();
+    assert!(
+        std::iter::from_fn(|| pair.server_conn_mut(server_ch).poll()).any(|event| matches!(
+            event,
+            Event::ConnectionLost {
+                reason: ConnectionError::Reset
+            }
+        ))
+    );
+}
