@@ -6,11 +6,12 @@ use rand::RngExt;
 use tracing::{debug, trace};
 
 use super::{
-    Connection, SentFrames,
+    Connection,
     packet_builder::{PacketBuilder, PacketStart},
     paths::{Challenge, PathData, PathResponse},
     side::ConnectionSide,
     timer::Timer,
+    write_frames::SentFrames,
 };
 use crate::{Instant, MIN_INITIAL_SIZE, Transmit, coding::BufMutExt, frame, packet::SpaceId};
 
