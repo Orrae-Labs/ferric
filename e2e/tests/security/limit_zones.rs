@@ -133,8 +133,7 @@ host-b.example.com:80 {
         (9..15).contains(&first_host_allowed),
         "host-a should be rate limited by global zone (allowed={first_host_allowed})"
     );
-    // The drained global bucket would allow host-b about one request per second. The
-    // bound is not 10 because of the FIXME at `parse_rate_limit_config`.
+    // The drained global bucket would allow host-b about one request per second.
     assert!(
         second_host_allowed >= 5,
         "host-b should have its own zone (allowed={second_host_allowed})"
