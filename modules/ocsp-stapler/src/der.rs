@@ -40,6 +40,44 @@ pub(crate) fn extract_tbs_bytes(basic_der: &[u8]) -> Result<Vec<u8>> {
         .ok_or_else(|| anyhow::anyhow!("tbsResponseData out of bounds"))
 }
 
+/// The bytes of each `tbsCertificate` in the `certs` field of a
+/// `BasicOcspResponse`, in order, and none when the field is absent.
+///
+/// They are what the CA signed, which a re-encoding need not be.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn extract_certificate_tbs_bytes(basic_der: &[u8]) -> Result<Vec<&[u8]>> {
+    const CERTS_TAG: u8 = 0xA0;
+
+    let response = children(basic_der, parse_tlv(basic_der, 0)?)?;
+    let Some(certs) = response.iter().find(|field| field.tag == CERTS_TAG) else {
+        return Ok(Vec::new());
+    };
+    children(basic_der, parse_tlv(basic_der, certs.content.start)?)?
+        .into_iter()
+        .map(|certificate| {
+            let tbs = parse_tlv(basic_der, certificate.content.start)?;
+            basic_der
+                .get(tbs.start..tbs.content.end)
+                .ok_or_else(|| anyhow::anyhow!("tbsCertificate out of bounds"))
+        })
+        .collect()
+}
+
+/// The TLVs in the content of `parent`.
+fn children(data: &[u8], parent: Tlv) -> Result<Vec<Tlv>> {
+    let mut children = Vec::new();
+    let mut offset = parent.content.start;
+    while offset < parent.content.end {
+        let child = parse_tlv(data, offset)?;
+        offset = child.content.end;
+        children.push(child);
+    }
+    Ok(children)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tlv {
     tag: u8,

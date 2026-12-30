@@ -4,17 +4,61 @@ use std::time::{Duration, SystemTime};
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use chrono::{DateTime, Utc};
-use rasn::types::{BitString, GeneralizedTime, Integer, OctetString, Oid};
+use rasn::prelude::*;
+use rasn::types::{Any, BitString, GeneralizedTime, Integer, OctetString, Oid};
 use rasn_ocsp::{
-    BasicOcspResponse, CertId, CertStatus, OcspResponse, OcspResponseStatus, ResponderId,
-    ResponseBytes, ResponseData, SingleResponse,
+    CertId, CertStatus, OcspResponse, OcspResponseStatus, ResponderId, ResponseBytes, ResponseData,
+    SingleResponse,
 };
-use rasn_pkix::{AccessDescription, AlgorithmIdentifier, Certificate, GeneralName};
+use rasn_pkix::{
+    AccessDescription, AlgorithmIdentifier, Certificate, GeneralName, Name, SubjectPublicKeyInfo,
+    Validity, Version,
+};
 
 use crate::crypto::CertIdHash;
 
 const ECDSA_WITH_SHA256: &Oid = rasn::oid!("1.2.840.10045.4.3.2");
 const ID_PKIX_OCSP_BASIC: &Oid = rasn::oid!("1.3.6.1.5.5.7.48.1.1");
+
+/// A `BasicOcspResponse` that keeps the exact bytes of its certificates.
+#[derive(AsnType, Encode)]
+struct WireBasicResponse {
+    tbs_response_data: ResponseData,
+    signature_algorithm: AlgorithmIdentifier,
+    signature: BitString,
+    #[rasn(tag(explicit(context, 0)))]
+    certs: Option<Vec<Any>>,
+}
+
+/// An extension that states `critical` also when it has its default value,
+/// which some CAs do and a re-encoding leaves out.
+#[derive(AsnType, Encode)]
+struct WireExtension {
+    extn_id: ObjectIdentifier,
+    critical: bool,
+    extn_value: OctetString,
+}
+
+#[derive(AsnType, Encode)]
+struct WireTbsCertificate {
+    #[rasn(tag(explicit(context, 0)))]
+    version: Version,
+    serial_number: Integer,
+    signature: AlgorithmIdentifier,
+    issuer: Name,
+    validity: Validity,
+    subject: Name,
+    subject_public_key_info: SubjectPublicKeyInfo,
+    #[rasn(tag(explicit(context, 3)))]
+    extensions: Vec<WireExtension>,
+}
+
+#[derive(AsnType, Encode)]
+struct WireCertificate {
+    tbs_certificate: WireTbsCertificate,
+    signature_algorithm: AlgorithmIdentifier,
+    signature_value: BitString,
+}
 
 pub(crate) struct TestPki {
     issuer_params: rcgen::CertificateParams,
@@ -53,6 +97,14 @@ fn algorithm(oid: &Oid) -> AlgorithmIdentifier {
         algorithm: oid.to_owned(),
         parameters: None,
     }
+}
+
+fn sign(key: &rcgen::KeyPair, message: &[u8]) -> BitString {
+    let signature = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, key.serialized_der())
+        .unwrap()
+        .sign(&aws_lc_rs::rand::SystemRandom::new(), message)
+        .unwrap();
+    BitString::from_slice(signature.as_ref())
 }
 
 fn generalized(time: SystemTime) -> GeneralizedTime {
@@ -116,17 +168,51 @@ impl TestPki {
         (key, rasn::der::decode(certificate.der()).unwrap())
     }
 
+    /// The DER of `certificate` with explicit default values, signed by the CA.
+    pub(crate) fn with_explicit_defaults(&self, certificate: &Certificate) -> Vec<u8> {
+        let tbs = certificate.tbs_certificate.clone();
+        let tbs_certificate = WireTbsCertificate {
+            version: tbs.version,
+            serial_number: tbs.serial_number,
+            signature: tbs.signature,
+            issuer: tbs.issuer,
+            validity: tbs.validity,
+            subject: tbs.subject,
+            subject_public_key_info: tbs.subject_public_key_info,
+            extensions: tbs
+                .extensions
+                .unwrap()
+                .iter()
+                .map(|extension| WireExtension {
+                    extn_id: extension.extn_id.clone(),
+                    critical: extension.critical,
+                    extn_value: extension.extn_value.clone(),
+                })
+                .collect(),
+        };
+        let signature = sign(
+            &self.issuer_key,
+            &rasn::der::encode(&tbs_certificate).unwrap(),
+        );
+        rasn::der::encode(&WireCertificate {
+            tbs_certificate,
+            signature_algorithm: algorithm(ECDSA_WITH_SHA256),
+            signature_value: signature,
+        })
+        .unwrap()
+    }
+
     /// A successful `OCSPResponse` with `entries`, signed by the CA.
     pub(crate) fn response(&self, entries: &[Entry<'_>], now: SystemTime) -> Vec<u8> {
         self.response_signed_by(&self.issuer_key, None, entries, now)
     }
 
     /// Like [`Self::response`], signed with `signer_key` and with
-    /// `signer_certificate` in the `certs` field.
+    /// the DER `signer_certificate` in the `certs` field.
     pub(crate) fn response_signed_by(
         &self,
         signer_key: &rcgen::KeyPair,
-        signer_certificate: Option<Certificate>,
+        signer_certificate: Option<Vec<u8>>,
         entries: &[Entry<'_>],
         now: SystemTime,
     ) -> Vec<u8> {
@@ -140,17 +226,12 @@ impl TestPki {
                 .collect(),
             response_extensions: None,
         };
-        let random = aws_lc_rs::rand::SystemRandom::new();
-        let signature =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, signer_key.serialized_der())
-                .unwrap()
-                .sign(&random, &rasn::der::encode(&tbs_response_data).unwrap())
-                .unwrap();
-        let basic_response = BasicOcspResponse {
+        let signature = sign(signer_key, &rasn::der::encode(&tbs_response_data).unwrap());
+        let basic_response = WireBasicResponse {
             tbs_response_data,
             signature_algorithm: algorithm(ECDSA_WITH_SHA256),
-            signature: BitString::from_slice(signature.as_ref()),
-            certs: signer_certificate.map(|certificate| vec![certificate]),
+            signature,
+            certs: signer_certificate.map(|certificate| vec![Any::new(certificate)]),
         };
         rasn::der::encode(&OcspResponse {
             status: OcspResponseStatus::Successful,

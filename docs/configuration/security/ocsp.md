@@ -35,6 +35,8 @@ example.com {
 
 When a TLS provider loads or obtains a certificate, Ferric reads the OCSP responder URL from the certificate's Authority Information Access (AIA) extension, fetches a response in the background, caches it, and staples it during handshakes. The server does not wait for the response, so handshakes in the first moments can be without one. It refreshes responses before they expire. When it cannot get a new response in time, it staples nothing after the old one has expired. If the certificate has no OCSP URL, Ferric skips stapling for that certificate without an error. A response without an expiry time (`nextUpdate`) is refused.
 
+The CA has to sign the response itself or through a responder certificate in the response that it issued for OCSP signing. Ferric accepts RSA signatures (PKCS #1 and PSS), ECDSA and, except in FIPS builds, Ed25519. When no signature counts, `OCSP fetch failed` gives the reason for the CA and for each responder certificate.
+
 Ferric identifies the certificate to the responder with SHA-256 (RFC 9919). It asks again with SHA-1 when the responder does not know the certificate that way, except in FIPS builds. Requests use HTTP `GET`, so that caches can answer them, and `POST` when the URL would be longer than 255 characters when the responder refuses `GET`, or when `GET` gets no complete response within 5 seconds.
 
 A fetch may take 15 seconds in total, and a response may have up to 64 KiB. Ferric runs at most four fetches at a time for each responder, so a responder that is slow or does not answer does not delay the responses from others. Ferric stops fetching responses for a certificate when it expires.

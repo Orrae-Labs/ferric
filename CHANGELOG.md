@@ -858,6 +858,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A warning for Must-Staple certificates without stapling**: clients can refuse a certificate with the OCSP Must-Staple extension (RFC 7633) when `ocsp false` is set. Ferric now logs a warning when it loads such a certificate.
 - **A slow OCSP responder no longer stops all refreshes**: Ferric fetched one OCSP response after the other and waited without a limit, so a responder that did not answer kept every certificate from getting a new response. A fetch now ends after 15 seconds or when the response is longer than 64 KiB, and responders no longer wait for each other. Ferric repeats a failed fetch after a few minutes, as before.
 - **Expired certificates are forgotten**: Ferric went on to fetch OCSP responses for every certificate that it had ever used, until a restart. It now stops when a certificate expires, and frees the memory.
+- **OCSP responses signed with RSASSA-PSS.** Ferric read the parameters of the signature from the key of the CA instead of from the signature (RFC 4055), so it refused such responses from a CA with an ordinary RSA key. An RSASSA-PSS key now also limits which signatures count.
+- **Responder certificates with another DER form.** Ferric checked the signature of a delegated OCSP responder certificate over a new encoding of it, which could differ from the bytes that the CA signed. It uses the received bytes now.
+- **`OCSP fetch failed` names every signer that was tried.** The message gives the reason for the CA and for each responder certificate in the response, not only the last one.
 
 #### Automatic TLS
 

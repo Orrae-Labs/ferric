@@ -92,7 +92,7 @@ fn a_delegated_signer_has_to_be_valid_now() {
         accept_response(
             pki.response_signed_by(
                 &key,
-                Some(certificate.clone()),
+                Some(rasn::der::encode(&certificate).unwrap()),
                 &[Entry::good(&pki.leaf)],
                 time,
             ),
@@ -109,9 +109,74 @@ fn a_delegated_signer_has_to_be_valid_now() {
     for time in [now - 2 * day, now + 2 * day] {
         assert_eq!(
             result_at(time),
-            Err("OCSP signer certificate is expired or not yet valid".to_string())
+            Err(
+                "OCSP response has no valid signature: issuer: Signature verification failed; \
+                 responder certificate 1: expired or not yet valid"
+                    .to_string()
+            )
         );
     }
+}
+
+// Requirement: the error says why the issuer and each certificate in the
+// response do not count as the signer.
+#[test]
+fn every_refused_signer_is_reported() {
+    let pki = TestPki::new();
+    let now = SystemTime::now();
+    let day = Duration::from_hours(24);
+    let (key, _) = pki.delegate(now - day, now + day);
+    let (_, foreign) = TestPki::new().delegate(now - day, now + day);
+    let (_, other_delegate) = pki.delegate(now - day, now + day);
+
+    for (certificate, reason) in [
+        (
+            foreign,
+            "not signed by the issuer (Signature verification failed)",
+        ),
+        (pki.leaf.clone(), "no extended key usage for OCSP signing"),
+        (other_delegate, "Signature verification failed"),
+    ] {
+        let response = pki.response_signed_by(
+            &key,
+            Some(rasn::der::encode(&certificate).unwrap()),
+            &[Entry::good(&pki.leaf)],
+            now,
+        );
+        let error =
+            accept_response(response, &pki.leaf, &pki.issuer, CertIdHash::Sha256, now).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "OCSP response has no valid signature: issuer: Signature verification failed; \
+                 responder certificate 1: {reason}"
+            )
+        );
+    }
+}
+
+// Requirement (RFC 5280 section 4.1.1.3): the signature of the responder
+// certificate is over the bytes that the CA wrote, also when they state a
+// default value that DER leaves out.
+#[test]
+fn the_received_bytes_of_a_responder_certificate_count() {
+    let pki = TestPki::new();
+    let now = SystemTime::now();
+    let day = Duration::from_hours(24);
+    let (key, certificate) = pki.delegate(now - day, now + day);
+    let received = pki.with_explicit_defaults(&certificate);
+    let decoded: rasn_pkix::Certificate = rasn::der::decode(&received).unwrap();
+    assert_ne!(rasn::der::encode(&decoded).unwrap(), received);
+
+    let accepted = accept_response(
+        pki.response_signed_by(&key, Some(received), &[Entry::good(&pki.leaf)], now),
+        &pki.leaf,
+        &pki.issuer,
+        CertIdHash::Sha256,
+        now,
+    )
+    .unwrap();
+    assert_eq!(accepted.cert_status, CertStatus::Good);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
