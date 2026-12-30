@@ -26,14 +26,7 @@ impl BandwidthEstimation {
         self.sent_time = Some(now);
     }
 
-    pub(crate) fn on_ack(
-        &mut self,
-        now: Instant,
-        _sent: Instant,
-        bytes: u64,
-        round: u64,
-        app_limited: bool,
-    ) {
+    pub(crate) fn on_ack(&mut self, now: Instant, bytes: u64, round: u64, app_limited: bool) {
         self.prev_total_acked = self.total_acked;
         self.total_acked += bytes;
         self.prev_acked_time = self.acked_time;
@@ -71,7 +64,7 @@ impl BandwidthEstimation {
         self.total_acked - self.acked_at_last_window
     }
 
-    pub(crate) const fn end_acks(&mut self, _current_round: u64, _app_limited: bool) {
+    pub(crate) const fn end_acks(&mut self) {
         self.acked_at_last_window = self.total_acked;
     }
 

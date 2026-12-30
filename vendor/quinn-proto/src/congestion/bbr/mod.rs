@@ -75,11 +75,11 @@ impl Bbr {
             recovery_state: RecoveryState::NotInRecovery,
             recovery_window: 0,
             is_at_full_bandwidth: false,
-            pacing_gain: K_DEFAULT_HIGH_GAIN,
-            high_gain: K_DEFAULT_HIGH_GAIN,
-            drain_gain: 1.0 / K_DEFAULT_HIGH_GAIN,
-            cwnd_gain: K_DEFAULT_HIGH_GAIN,
-            high_cwnd_gain: K_DEFAULT_HIGH_GAIN,
+            pacing_gain: HIGH_GAIN,
+            high_gain: HIGH_GAIN,
+            drain_gain: 1.0 / HIGH_GAIN,
+            cwnd_gain: HIGH_GAIN,
+            high_cwnd_gain: HIGH_GAIN,
             last_cycle_start: None,
             current_cycle_offset: 0,
             init_cwnd: initial_window,
@@ -111,14 +111,14 @@ impl Bbr {
 
     fn enter_probe_bandwidth_mode(&mut self, now: Instant) {
         self.mode = Mode::ProbeBw;
-        self.cwnd_gain = K_DERIVED_HIGH_CWNDGAIN;
+        self.cwnd_gain = HIGH_CWND_GAIN;
         self.last_cycle_start = Some(now);
         // Pick a random offset for the gain cycle out of {0, 2..7} range. 1 is
         // excluded because in that case increased gain and decreased gain would not
         // follow each other.
         let mut rand_index = self
             .random_number_generator
-            .random_range(0..K_PACING_GAIN.len() - 1);
+            .random_range(0..PACING_GAIN.len() - 1);
         if rand_index >= 1 {
             rand_index += 1;
         }
@@ -135,7 +135,7 @@ impl Bbr {
             // Enter conservation on the first loss.
             RecoveryState::NotInRecovery if self.loss_state.has_losses() => {
                 self.recovery_state = RecoveryState::Conservation;
-                // This will cause the |recovery_window| to be set to the
+                // This will cause the `recovery_window` to be set to the
                 // correct value in CalculateRecoveryWindow().
                 self.recovery_window = 0;
                 // Since the conservation phase is meant to be lasting for a whole
@@ -179,12 +179,11 @@ impl Bbr {
         let drained = self.pacing_gain < 1.0 && in_flight <= self.get_target_cwnd(1.0);
 
         if drained || (min_rtt_passed && !probing) {
-            self.current_cycle_offset = (self.current_cycle_offset + 1) % K_PACING_GAIN.len();
+            self.current_cycle_offset = (self.current_cycle_offset + 1) % PACING_GAIN.len();
             self.last_cycle_start = Some(now);
             // Stay in low gain mode until the target BDP is hit.  Low gain mode
             // will be exited immediately when the target BDP is achieved.
-            if DRAIN_TO_TARGET
-                && self.pacing_gain < 1.0
+            if self.pacing_gain < 1.0
                 && (gain_of_cycle(self.current_cycle_offset) - 1.0).abs() < f32::EPSILON
                 && in_flight > self.get_target_cwnd(1.0)
             {
@@ -209,7 +208,7 @@ impl Bbr {
         !app_limited
             && self
                 .probe_rtt_last_started_at
-                .is_none_or(|last| now.saturating_duration_since(last) > Duration::from_secs(10))
+                .is_none_or(|last| now.saturating_duration_since(last) > MIN_RTT_EXPIRY)
     }
 
     fn maybe_enter_or_exit_probe_rtt(
@@ -224,7 +223,7 @@ impl Bbr {
             self.mode = Mode::ProbeRtt;
             self.pacing_gain = 1.0;
             // Do not decide on the time to exit ProbeRtt until the
-            // |bytes_in_flight| is at the target small value.
+            // `bytes_in_flight` is at the target small value.
             self.exit_probe_rtt_at = None;
             self.probe_rtt_last_started_at = Some(now);
         }
@@ -237,8 +236,7 @@ impl Bbr {
                     // kMinimumCongestionWindow, but we allow an extra packet since QUIC
                     // checks CWND before sending a packet.
                     if bytes_in_flight < self.get_probe_rtt_cwnd() + self.current_mtu {
-                        const K_PROBE_RTT_TIME: Duration = Duration::from_millis(200);
-                        self.exit_probe_rtt_at = Some(now + K_PROBE_RTT_TIME);
+                        self.exit_probe_rtt_at = Some(now + PROBE_RTT_TIME);
                     }
                 }
                 Some(exit_time) if is_round_start && now >= exit_time => {
@@ -267,11 +265,7 @@ impl Bbr {
     }
 
     fn get_probe_rtt_cwnd(&self) -> u64 {
-        const K_MODERATE_PROBE_RTT_MULTIPLIER: f32 = 0.75;
-        if PROBE_RTT_BASED_ON_BDP {
-            return self.get_target_cwnd(K_MODERATE_PROBE_RTT_MULTIPLIER);
-        }
-        self.min_cwnd
+        self.get_target_cwnd(PROBE_RTT_GAIN)
     }
 
     fn calculate_pacing_rate(&mut self) {
@@ -314,7 +308,7 @@ impl Bbr {
             target_window += excess_acked;
         }
         // Instead of immediately setting the target CWND as the new one, BBR grows
-        // the CWND towards |target_window| by only increasing it |bytes_acked| at a
+        // the CWND towards `target_window` by only increasing it `bytes_acked` at a
         // time.
         if self.is_at_full_bandwidth {
             self.cwnd = target_window.min(self.cwnd + bytes_acked);
@@ -351,13 +345,13 @@ impl Bbr {
             self.recovery_window = self.current_mtu;
         }
         // In CONSERVATION mode, just subtracting losses is sufficient.  In GROWTH,
-        // release additional |bytes_acked| to achieve a slow-start-like behavior.
+        // release additional `bytes_acked` to achieve a slow-start-like behavior.
         if self.recovery_state == RecoveryState::Growth {
             self.recovery_window += bytes_acked;
         }
 
         // Sanity checks.  Ensure that we always allow to send at least an MSS or
-        // |bytes_acked| in response, whichever is larger.
+        // `bytes_acked` in response, whichever is larger.
         self.recovery_window = self
             .recovery_window
             .max(in_flight + bytes_acked)
@@ -369,7 +363,7 @@ impl Bbr {
         if app_limited {
             return;
         }
-        let target = from_f64(to_f64(self.bw_at_last_round) * f64::from(K_STARTUP_GROWTH_TARGET));
+        let target = from_f64(to_f64(self.bw_at_last_round) * f64::from(STARTUP_GROWTH_TARGET));
         let bw = self.max_bandwidth.get_estimate();
         if bw >= target {
             self.bw_at_last_round = bw;
@@ -379,7 +373,7 @@ impl Bbr {
         }
 
         self.round_wo_bw_gain += 1;
-        if self.round_wo_bw_gain >= u64::from(K_ROUND_TRIPS_WITHOUT_GROWTH_BEFORE_EXITING_STARTUP)
+        if self.round_wo_bw_gain >= u64::from(ROUND_TRIPS_WITHOUT_GROWTH_BEFORE_EXITING_STARTUP)
             || (self.recovery_state.in_recovery())
         {
             self.is_at_full_bandwidth = true;
@@ -396,13 +390,13 @@ impl Controller for Bbr {
     fn on_ack(
         &mut self,
         now: Instant,
-        sent: Instant,
+        _sent: Instant,
         bytes: u64,
         app_limited: bool,
         rtt: &RttEstimator,
     ) {
         self.max_bandwidth
-            .on_ack(now, sent, bytes, self.round_count, app_limited);
+            .on_ack(now, bytes, self.round_count, app_limited);
         self.acked_bytes += bytes;
         if self.is_min_rtt_expired(now, app_limited) || self.min_rtt > rtt.min() {
             self.min_rtt = rtt.min();
@@ -423,7 +417,7 @@ impl Controller for Bbr {
             self.round_count,
             self.max_bandwidth.get_estimate(),
         );
-        self.max_bandwidth.end_acks(self.round_count, app_limited);
+        self.max_bandwidth.end_acks();
         if let Some(largest_acked_packet) = largest_packet_num_acked {
             self.max_acked_packet_number = largest_acked_packet;
         }
@@ -522,7 +516,7 @@ impl BbrConfig {
 impl Default for BbrConfig {
     fn default() -> Self {
         Self {
-            initial_window: K_MAX_INITIAL_CONGESTION_WINDOW * BASE_DATAGRAM_SIZE,
+            initial_window: MAX_INITIAL_CONGESTION_WINDOW * BASE_DATAGRAM_SIZE,
         }
     }
 }
@@ -623,24 +617,28 @@ const fn calculate_min_window(current_mtu: u64) -> u64 {
 }
 
 // The gain used for the STARTUP, equal to 2/ln(2).
-const K_DEFAULT_HIGH_GAIN: f32 = 2.885;
+const HIGH_GAIN: f32 = 2.885;
 // The newly derived CWND gain for STARTUP, 2.
-const K_DERIVED_HIGH_CWNDGAIN: f32 = 2.0;
+const HIGH_CWND_GAIN: f32 = 2.0;
 // The cycle of gains used during the ProbeBw stage.
-const K_PACING_GAIN: [f32; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+const PACING_GAIN: [f32; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
 
 fn gain_of_cycle(offset: usize) -> f32 {
-    K_PACING_GAIN.get(offset).copied().unwrap_or(1.0)
+    PACING_GAIN.get(offset).copied().unwrap_or(1.0)
 }
 
-const K_STARTUP_GROWTH_TARGET: f32 = 1.25;
-const K_ROUND_TRIPS_WITHOUT_GROWTH_BEFORE_EXITING_STARTUP: u8 = 3;
+const STARTUP_GROWTH_TARGET: f32 = 1.25;
+const ROUND_TRIPS_WITHOUT_GROWTH_BEFORE_EXITING_STARTUP: u8 = 3;
 
 // Do not allow initial congestion window to be greater than 200 packets.
-const K_MAX_INITIAL_CONGESTION_WINDOW: u64 = 200;
+const MAX_INITIAL_CONGESTION_WINDOW: u64 = 200;
 
-const PROBE_RTT_BASED_ON_BDP: bool = true;
-const DRAIN_TO_TARGET: bool = true;
+// The part of the bandwidth-delay product that stays in flight during the ProbeRtt stage.
+const PROBE_RTT_GAIN: f32 = 0.75;
+// How long that stage lasts at least.
+const PROBE_RTT_TIME: Duration = Duration::from_millis(200);
+// How long a measurement of the lowest round-trip time is good for.
+const MIN_RTT_EXPIRY: Duration = Duration::from_secs(10);
 
 #[cfg(test)]
 mod tests {
