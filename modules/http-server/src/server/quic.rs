@@ -18,9 +18,9 @@ use zincio_http::{Http3, Http3Options, HttpProtocol};
 use crate::client_auth::ClientAuthPolicy;
 use crate::handler::ConnectionSecurity;
 use crate::server::common::{
-    ConfigArcSwap, ConnectionCountGuard, HttpConnectionOptions, abort_grace_over,
+    ConfigArcSwap, ConnectionCountGuard, ConnectionSetup, HttpConnectionOptions, abort_grace_over,
     build_request_handler, emit_error, normalize_host_for_lookup, resolve_http_connection_options,
-    resolve_observability_sink, setup_grace_over,
+    resolve_observability_sink,
 };
 use crate::server::native_sockets::{
     ConnectionAddr, HttpConnection, Transport, TransportErrorKind, connection_error_attrs,
@@ -450,13 +450,9 @@ async fn serve_quic_connection(
         ),
     );
 
+    let setup = ConnectionSetup::start(server_config.connection_setup_timeout);
     let tls_config = quic_resolver.resolve(local_ip);
-    let accepted = tokio::select! {
-        biased;
-        accepted = accept_quic(incoming, tls_config) => accepted,
-        () = setup_grace_over() => return,
-    };
-    let (connection, handshake) = match accepted {
+    let (connection, handshake) = match accept_quic(incoming, tls_config, &setup).await {
         Ok(accepted) => accepted,
         Err(FailedHandshake { server_name, error }) => {
             let hinted_hostname = server_name.as_deref().and_then(normalize_host_for_lookup);
@@ -519,10 +515,16 @@ struct FailedHandshake {
 ///
 /// # Errors
 ///
-/// Returns an error when the client goes away or cannot agree with the server.
+/// Returns an error when the client goes away, takes longer than `setup`
+/// allows, or cannot agree with the server.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+)]
 async fn accept_quic(
     incoming: Incoming,
     server_config: Arc<quinn::ServerConfig>,
+    setup: &ConnectionSetup,
 ) -> Result<(quinn::Connection, HostHandshake), FailedHandshake> {
     let unnamed = |error| FailedHandshake {
         server_name: None,
@@ -536,12 +538,13 @@ async fn accept_quic(
         data.downcast::<HostHandshake>()
             .map_err(|_| io::Error::other("the handshake was not done by a host"))
     };
-    let handshake = *handshake.await.map_err(unnamed)?;
-    match connecting.await {
+    let handshake = *setup.run(handshake).await.map_err(unnamed)?;
+    let connection = async { Ok(connecting.await?) };
+    match setup.run(connection).await {
         Ok(connection) => Ok((connection, handshake)),
         Err(error) => Err(FailedHandshake {
             server_name: handshake.server_name,
-            error: error.into(),
+            error,
         }),
     }
 }

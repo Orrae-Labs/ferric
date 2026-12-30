@@ -593,6 +593,34 @@ fn a_client_hello_can_arrive_out_of_order() {
     }
 }
 
+// Requirement: a client that never completes its `ClientHello` is let go after the 15
+// seconds that a client has over TCP, although it still sends.
+#[test]
+fn an_incomplete_handshake_ends() {
+    let lab = Lab::new();
+    let port = free_port();
+    let config = format!(
+        "{GLOBAL}{}",
+        host(&lab, port, "127.0.0.1", "").replace("status 200", "console_log\nstatus 200")
+    );
+    let ferric = Ferric::start(lab.path(), "server", port, &config);
+    let start = std::time::Instant::now();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.spawn(async move {
+        let mut first = None;
+        let only_first = move |datagrams: &mut Vec<Vec<u8>>| {
+            datagrams.truncate(1);
+            datagrams.clone_from(first.get_or_insert_with(|| datagrams.clone()));
+        };
+        let (address, _) = network(port, only_first).await;
+        let _never = Client::new(None).connect(address, "public.test").await;
+    });
+    wait_until("the client is let go", || {
+        ferric.log().contains("took too long to set up")
+    });
+    assert!(start.elapsed() >= Duration::from_secs(14));
+}
+
 // Requirement: HTTP/3 is advertised for a host with `client_auth`, unless a client that
 // cannot send its certificate over HTTP/3 would become an unknown one without notice.
 #[test]
