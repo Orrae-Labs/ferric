@@ -301,6 +301,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`Cache-Status` no longer says `stored` in a zone with `max_entries 0`**: such a zone stores nothing. Ferric now sends `stored=?0` with `zone-without-capacity` in `detail`, and doesn't count the response as stored in the metrics.
 - **Cache zones that a reload removes free their memory**: Ferric kept the responses of a host or zone that is no longer in the configuration until the process ended. With `persist`, waiting changes are written first, and a later configuration with the same zone restores them.
 - **Responses that wait to be written to disk use a limited amount of memory**: with `persist`, up to 8192 of them could wait for a slow disk, whatever their length. Now at most 64 MiB wait for each zone. Above that, Ferric writes a new snapshot instead, as it did before at 8192.
+- **Empty responses stay empty after a restart**: with `persist`, a stored response without content, such as an empty `200`, came back from the disk as the built-in error page of its status.
 
 #### HTTP server core
 

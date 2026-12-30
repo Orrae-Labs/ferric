@@ -40,7 +40,7 @@ use crate::store::types::{StoredEntry, VaryRule};
 
 /// The first bytes of a snapshot and of a journal. The last byte is the
 /// version of the format.
-pub(in crate::store) const FORMAT_MARKER: &[u8; 8] = b"FERRICC\x01";
+pub(in crate::store) const FORMAT_MARKER: &[u8; 8] = b"FERRICC\x02";
 
 const RECORD_PUT: u8 = 0x01;
 const RECORD_DELETE: u8 = 0x02;
@@ -272,10 +272,11 @@ fn encode_entry_payload(
     }
     match &entry.body {
         Some(body) => {
+            out.push(1);
             put_u32(out, u32::try_from(body.len()).map_err(|_| FieldTooLong)?);
             out.extend_from_slice(body);
         }
-        None => put_u32(out, 0),
+        None => out.push(0),
     }
     put_i64(out, created_at_epoch_ms(entry.created_at));
     put_u64(out, millis(entry.ttl));
@@ -310,11 +311,11 @@ fn decode_entry(dec: &mut Decoder<'_>) -> Result<StoredEntry, DecodeError> {
         headers.append(name, value);
     }
 
-    let body_len = dec.u32()? as usize;
-    let body = if body_len == 0 {
-        None
-    } else {
+    let body = if dec.flag()? {
+        let body_len = dec.u32()? as usize;
         Some(Bytes::copy_from_slice(dec.take(body_len)?))
+    } else {
+        None
     };
 
     let created_at = instant_from_epoch_ms(dec.i64()?);
@@ -757,6 +758,22 @@ mod tests {
             a.abs_diff(b) < Duration::from_secs(1),
             "age drifted: {a:?} vs {b:?}"
         );
+    }
+
+    // Requirement: a response without content, such as a 204, is not the builtin
+    // error page of its status, which is what an entry without a body stands for.
+    #[test]
+    fn an_empty_body_stays_a_body() {
+        for body in [Some(Bytes::new()), None] {
+            let mut entry = test_entry();
+            entry.body.clone_from(&body);
+            let bytes = encode_put("key", &entry).unwrap();
+            let (record, _) = decode_next(&bytes, 0).unwrap().unwrap();
+            let DecodedRecord::Put { entry, .. } = record else {
+                panic!("expected a Put record");
+            };
+            assert_eq!(entry.body, body);
+        }
     }
 
     #[test]
