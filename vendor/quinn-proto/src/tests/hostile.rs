@@ -747,3 +747,38 @@ fn conflicting_connection_ids() {
         );
     }
 }
+
+/// RFC 9000 section 12.5: which frames a client can send as early data
+#[test]
+fn frames_in_early_data() {
+    const VIOLATION: Option<TransportErrorCode> = Some(TransportErrorCode::PROTOCOL_VIOLATION);
+    let _guard = subscribe();
+    for (expected, payload) in [
+        (None, PING),
+        // STREAM and an application's CONNECTION_CLOSE
+        (None, &[0x0a, 2, 1, b'x']),
+        (None, &[0x1d, 0, 0]),
+        // ACK, CRYPTO, NEW_TOKEN, RETIRE_CONNECTION_ID, PATH_RESPONSE and HANDSHAKE_DONE
+        (VIOLATION, &[0x02, 0, 0, 0, 0]),
+        (VIOLATION, &[0x06, 0, 1, 0]),
+        (VIOLATION, &[0x07, 1, 0]),
+        (VIOLATION, &[0x19, 0]),
+        (VIOLATION, &[0x1b, 0, 0, 0, 0, 0, 0, 0, 0]),
+        (VIOLATION, &[0x1e]),
+    ] {
+        let (mut pair, config) = pair_with_ticket();
+        let client_ch = pair.begin_connect(config);
+        let (now, client) = (pair.time, pair.client.addr);
+        pair.drive_client();
+        pair.server.drive(now, client);
+        let server_ch = pair.server.assert_accept();
+        let packet =
+            pair.client_conn_mut(client_ch)
+                .encode_packet(now, SpaceId::Data, payload, SMALL);
+        // A long header, with the type of a 0-RTT packet
+        assert_eq!(packet[0] & 0xb0, 0x90);
+        deliver(&mut pair.server, now, client, packet);
+        let code = close_code(pair.server_conn_mut(server_ch));
+        assert_eq!(code, expected, "{payload:?}");
+    }
+}

@@ -207,6 +207,36 @@ impl Frame {
         }
     }
 
+    /// Whether 0-RTT packets can have this frame (RFC 9000 section 12.4, table 3)
+    pub(crate) const fn is_allowed_in_0rtt(&self) -> bool {
+        match self {
+            Self::Ack(_)
+            | Self::Crypto(_)
+            | Self::NewToken(_)
+            | Self::RetireConnectionId { .. }
+            | Self::PathResponse(_)
+            | Self::Close(Close::Connection(_))
+            | Self::HandshakeDone => false,
+            Self::Padding
+            | Self::Ping
+            | Self::ResetStream(_)
+            | Self::StopSending(_)
+            | Self::Stream(_)
+            | Self::MaxData(_)
+            | Self::MaxStreamData { .. }
+            | Self::MaxStreams { .. }
+            | Self::DataBlocked { .. }
+            | Self::StreamDataBlocked { .. }
+            | Self::StreamsBlocked { .. }
+            | Self::NewConnectionId(_)
+            | Self::PathChallenge(_)
+            | Self::Close(Close::Application(_))
+            | Self::Datagram(_)
+            | Self::AckFrequency(_)
+            | Self::ImmediateAck => true,
+        }
+    }
+
     pub(crate) const fn is_ack_eliciting(&self) -> bool {
         !matches!(*self, Self::Ack(_) | Self::Padding | Self::Close(_))
     }

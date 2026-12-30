@@ -2818,12 +2818,7 @@ impl Connection {
             self.stats.frame_rx.record(&frame);
             trace_frame(&frame);
 
-            if packet.header.is_0rtt()
-                && matches!(
-                    frame,
-                    Frame::Crypto(_) | Frame::Close(Close::Application(_))
-                )
-            {
+            if packet.header.is_0rtt() && !frame.is_allowed_in_0rtt() {
                 return Err(TransportError::PROTOCOL_VIOLATION(
                     "illegal frame type in 0-RTT",
                 ));
