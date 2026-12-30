@@ -54,7 +54,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 ### ferron-config-ferronconf
 
 - `modules/config-ferronconf/src/translation.rs:212` (medium confidence): An `include ... { ... }` block is pushed inside the per-matched-file loop. Failure scenario: a glob that matches N files applies the block's directives N times, so every directive entry is duplicated N times. A glob that matches 0 files drops the block silently. This form is not documented (syntax.md describes only `include "path"`) and no test covers it.
-- `modules/config-ferronconf/src/translation.rs:535` (high confidence): The error reports the enclosing block's location, not the nested host block's. Failure scenario: a host block nested 40 lines inside a global `{ }` block is reported at the global block's opening line.
 
 ### ferron-config-json
 

@@ -714,9 +714,9 @@ fn translate_block<'a>(
                     snippet_stack,
                 )?));
             }
-            Statement::HostBlock(_) => {
+            Statement::HostBlock(host_block) => {
                 return Err(TranslationError::NestedHostBlock {
-                    at: position(file, block.span.line, block.span.column),
+                    at: position(file, host_block.span.line, host_block.span.column),
                 });
             }
             Statement::MatchBlock(_) | Statement::SnippetBlock(_) | Statement::Comment(..) => {}
