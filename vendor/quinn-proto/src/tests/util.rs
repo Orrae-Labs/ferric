@@ -149,7 +149,7 @@ impl Pair {
             }
             if buffer[0] & packet::LONG_HEADER_FORM == 0 {
                 let spin = buffer[0] & packet::SPIN_BIT != 0;
-                self.spins += (spin == self.last_spin) as u64;
+                self.spins += u64::from(spin == self.last_spin);
                 self.last_spin = spin;
             }
             if let Some(ref socket) = self.client.socket {
@@ -414,7 +414,7 @@ impl TestEndpoint {
 
         loop {
             let mut endpoint_events: Vec<(ConnectionHandle, EndpointEvent)> = vec![];
-            for (ch, conn) in self.connections.iter_mut() {
+            for (ch, conn) in &mut self.connections {
                 if self.timeout.is_some_and(|x| x <= now) {
                     self.timeout = None;
                     conn.handle_timeout(now);
@@ -442,10 +442,10 @@ impl TestEndpoint {
             }
 
             for (ch, event) in endpoint_events {
-                if let Some(event) = self.handle_event(ch, event) {
-                    if let Some(conn) = self.connections.get_mut(&ch) {
-                        conn.handle_event(event);
-                    }
+                if let Some(event) = self.handle_event(ch, event)
+                    && let Some(conn) = self.connections.get_mut(&ch)
+                {
+                    conn.handle_event(event);
                 }
             }
         }
@@ -457,7 +457,9 @@ impl TestEndpoint {
     }
 
     fn is_idle(&self) -> bool {
-        self.connections.values().all(|x| x.is_idle())
+        self.connections
+            .values()
+            .all(super::super::connection::Connection::is_idle)
     }
 
     pub(super) fn delay_outbound(&mut self) {
@@ -514,7 +516,7 @@ impl TestEndpoint {
     }
 
     pub(super) fn assert_no_accept(&self) {
-        assert!(self.accepted.is_none(), "server did unexpectedly connect")
+        assert!(self.accepted.is_none(), "server did unexpectedly connect");
     }
 }
 
@@ -699,7 +701,7 @@ pub(super) fn min_opt<T: Ord>(x: Option<T>, y: Option<T>) -> Option<T> {
     }
 }
 
-/// The maximum of datagrams TestEndpoint will produce via `poll_transmit`
+/// The maximum of datagrams `TestEndpoint` will produce via `poll_transmit`
 const MAX_DATAGRAMS: usize = 10;
 
 fn split_transmit(transmit: Transmit, buffer: &[u8]) -> Vec<(Transmit, Bytes)> {
@@ -730,9 +732,10 @@ fn split_transmit(transmit: Transmit, buffer: &[u8]) -> Vec<(Transmit, Bytes)> {
 }
 
 fn packet_size(transmit: &Transmit, buffer: &Bytes) -> usize {
-    if transmit.segment_size.is_some() {
-        panic!("This transmit is meant to be split into multiple packets!");
-    }
+    assert!(
+        transmit.segment_size.is_none(),
+        "This transmit is meant to be split into multiple packets!"
+    );
 
     buffer.len()
 }
@@ -741,9 +744,12 @@ fn set_congestion_experienced(
     x: Option<EcnCodepoint>,
     congestion_experienced: bool,
 ) -> Option<EcnCodepoint> {
-    x.map(|codepoint| match congestion_experienced {
-        true => EcnCodepoint::Ce,
-        false => codepoint,
+    x.map(|codepoint| {
+        if congestion_experienced {
+            EcnCodepoint::Ce
+        } else {
+            codepoint
+        }
     })
 }
 

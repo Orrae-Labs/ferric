@@ -103,6 +103,7 @@ impl EndpointConfig {
     //
     // While `get_` accessors are typically unidiomatic in Rust, we favor concision for setters,
     // which will be used far more heavily.
+    #[must_use]
     pub fn get_max_udp_payload_size(&self) -> u64 {
         self.max_udp_payload_size.into()
     }
@@ -118,7 +119,7 @@ impl EndpointConfig {
     /// Enabled by default. Helps protect against protocol ossification and makes traffic less
     /// identifiable to observers. Disable if helping observers identify this traffic as QUIC is
     /// desired.
-    pub fn grease_quic_bit(&mut self, value: bool) -> &mut Self {
+    pub const fn grease_quic_bit(&mut self, value: bool) -> &mut Self {
         self.grease_quic_bit = value;
         self
     }
@@ -133,7 +134,7 @@ impl EndpointConfig {
     ///
     /// [ISAKMP/IKE
     /// amplification]: https://bughunters.google.com/blog/5960150648750080/preventing-cross-service-udp-loops-in-quic#isakmp-ike-amplification-vs-quic
-    pub fn min_reset_interval(&mut self, value: Duration) -> &mut Self {
+    pub const fn min_reset_interval(&mut self, value: Duration) -> &mut Self {
         self.min_reset_interval = value;
         self
     }
@@ -144,7 +145,7 @@ impl EndpointConfig {
     /// However, you can seed the rng yourself through this method (e.g. if you need to run quinn
     /// deterministically or if you are using quinn in an environment that doesn't have a source of
     /// entropy available).
-    pub fn rng_seed(&mut self, seed: Option<[u8; 32]>) -> &mut Self {
+    pub const fn rng_seed(&mut self, seed: Option<[u8; 32]>) -> &mut Self {
         self.rng_seed = seed;
         self
     }
@@ -256,7 +257,7 @@ impl ServerConfig {
     /// Duration after a retry token was issued for which it's considered valid
     ///
     /// Defaults to 15 seconds.
-    pub fn retry_token_lifetime(&mut self, value: Duration) -> &mut Self {
+    pub const fn retry_token_lifetime(&mut self, value: Duration) -> &mut Self {
         self.retry_token_lifetime = value;
         self
     }
@@ -265,7 +266,7 @@ impl ServerConfig {
     ///
     /// Improves behavior for clients that move between different internet connections or suffer NAT
     /// rebinding. Enabled by default.
-    pub fn migration(&mut self, value: bool) -> &mut Self {
+    pub const fn migration(&mut self, value: bool) -> &mut Self {
         self.migration = value;
         self
     }
@@ -273,7 +274,7 @@ impl ServerConfig {
     /// The preferred IPv4 address that will be communicated to clients during handshaking
     ///
     /// If the client is able to reach this address, it will switch to it.
-    pub fn preferred_address_v4(&mut self, address: Option<SocketAddrV4>) -> &mut Self {
+    pub const fn preferred_address_v4(&mut self, address: Option<SocketAddrV4>) -> &mut Self {
         self.preferred_address_v4 = address;
         self
     }
@@ -281,7 +282,7 @@ impl ServerConfig {
     /// The preferred IPv6 address that will be communicated to clients during handshaking
     ///
     /// If the client is able to reach this address, it will switch to it.
-    pub fn preferred_address_v6(&mut self, address: Option<SocketAddrV6>) -> &mut Self {
+    pub const fn preferred_address_v6(&mut self, address: Option<SocketAddrV6>) -> &mut Self {
         self.preferred_address_v6 = address;
         self
     }
@@ -297,7 +298,7 @@ impl ServerConfig {
     /// The default value is set to 65536. With a typical Ethernet MTU of 1500 bytes, this limits
     /// memory consumption from this to under 100 MiB--a generous amount that still prevents memory
     /// exhaustion in most contexts.
-    pub fn max_incoming(&mut self, max_incoming: usize) -> &mut Self {
+    pub const fn max_incoming(&mut self, max_incoming: usize) -> &mut Self {
         self.max_incoming = max_incoming;
         self
     }
@@ -313,7 +314,7 @@ impl ServerConfig {
     /// The default value is set to 10 MiB--an amount such that in most situations a client would
     /// not transmit that much 0-RTT data faster than the server handles the corresponding
     /// [`Incoming`][crate::Incoming].
-    pub fn incoming_buffer_size(&mut self, incoming_buffer_size: u64) -> &mut Self {
+    pub const fn incoming_buffer_size(&mut self, incoming_buffer_size: u64) -> &mut Self {
         self.incoming_buffer_size = incoming_buffer_size;
         self
     }
@@ -329,7 +330,10 @@ impl ServerConfig {
     ///
     /// The default value is set to 100 MiB--a generous amount that still prevents memory
     /// exhaustion in most contexts.
-    pub fn incoming_buffer_size_total(&mut self, incoming_buffer_size_total: u64) -> &mut Self {
+    pub const fn incoming_buffer_size_total(
+        &mut self,
+        incoming_buffer_size_total: u64,
+    ) -> &mut Self {
         self.incoming_buffer_size_total = incoming_buffer_size_total;
         self
     }
@@ -344,7 +348,7 @@ impl ServerConfig {
         self
     }
 
-    pub(crate) fn has_preferred_address(&self) -> bool {
+    pub(crate) const fn has_preferred_address(&self) -> bool {
         self.preferred_address_v4.is_some() || self.preferred_address_v6.is_some()
     }
 }
@@ -444,10 +448,10 @@ pub struct ValidationTokenConfig {
 impl ValidationTokenConfig {
     /// Duration after an address validation token was issued for which it's considered valid
     ///
-    /// This refers only to tokens sent in NEW_TOKEN frames, in contrast to retry tokens.
+    /// This refers only to tokens sent in `NEW_TOKEN` frames, in contrast to retry tokens.
     ///
     /// Defaults to 2 weeks.
-    pub fn lifetime(&mut self, value: Duration) -> &mut Self {
+    pub const fn lifetime(&mut self, value: Duration) -> &mut Self {
         self.lifetime = value;
         self
     }
@@ -455,7 +459,7 @@ impl ValidationTokenConfig {
     /// Set a custom [`TokenLog`]
     ///
     /// Defaults to [`NoneTokenLog`], which makes the server ignore all address validation tokens
-    /// (that is, tokens originating from NEW_TOKEN frames--retry tokens are not affected).
+    /// (that is, tokens originating from `NEW_TOKEN` frames--retry tokens are not affected).
     pub fn log(&mut self, log: Arc<dyn TokenLog>) -> &mut Self {
         self.log = log;
         self
@@ -463,10 +467,10 @@ impl ValidationTokenConfig {
 
     /// Number of address validation tokens sent to a client when its path is validated
     ///
-    /// This refers only to tokens sent in NEW_TOKEN frames, in contrast to retry tokens.
+    /// This refers only to tokens sent in `NEW_TOKEN` frames, in contrast to retry tokens.
     ///
     /// Defaults to 0.
-    pub fn sent(&mut self, value: u32) -> &mut Self {
+    pub const fn sent(&mut self, value: u32) -> &mut Self {
         self.sent = value;
         self
     }
@@ -476,7 +480,7 @@ impl Default for ValidationTokenConfig {
     fn default() -> Self {
         let log = Arc::new(NoneTokenLog);
         Self {
-            lifetime: Duration::from_secs(2 * 7 * 24 * 60 * 60),
+            lifetime: Duration::from_hours(336),
             log,
             sent: 0,
         }
@@ -560,7 +564,7 @@ impl ClientConfig {
     }
 
     /// Set the QUIC version to use
-    pub fn version(&mut self, version: u32) -> &mut Self {
+    pub const fn version(&mut self, version: u32) -> &mut Self {
         self.version = version;
         self
     }

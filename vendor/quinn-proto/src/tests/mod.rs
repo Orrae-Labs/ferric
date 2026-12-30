@@ -116,7 +116,7 @@ fn version_negotiate_server() {
     // RFC 9000 §5.2.2: packets too small to initiate a connection are dropped
     let event = server.handle(now, client_addr, None, None, header[..].into(), &mut buf);
     assert!(event.is_none());
-    assert!(buf.is_empty());
+    assert_eq!(buf, [] as [u8; 0]);
 
     let mut packet = header.to_vec();
     packet.resize(MIN_INITIAL_SIZE as usize, 0);
@@ -290,7 +290,9 @@ fn stateless_reset_limit() {
     let event = endpoint.handle(time, remote, None, None, [0u8; 1024][..].into(), &mut buf);
     assert!(event.is_none());
     let event = endpoint.handle(
-        time + endpoint_config.min_reset_interval - Duration::from_nanos(1),
+        (time + endpoint_config.min_reset_interval)
+            .checked_sub(Duration::from_nanos(1))
+            .unwrap(),
         remote,
         None,
         None,
@@ -547,7 +549,7 @@ fn congestion() {
 fn high_latency_handshake() {
     let _guard = subscribe();
     let mut pair = Pair::default();
-    pair.latency = Duration::from_micros(200 * 1000);
+    pair.latency = Duration::from_millis(200);
     let (client_ch, server_ch) = pair.connect();
     assert_eq!(pair.client_conn_mut(client_ch).bytes_in_flight(), 0);
     assert_eq!(pair.server_conn_mut(server_ch).bytes_in_flight(), 0);
@@ -1540,10 +1542,10 @@ fn idle_timeout() {
     while !pair.client_conn_mut(client_ch).is_closed()
         || !pair.server_conn_mut(server_ch).is_closed()
     {
-        if !pair.step() {
-            if let Some(t) = min_opt(pair.client.next_wakeup(), pair.server.next_wakeup()) {
-                pair.time = t;
-            }
+        if !pair.step()
+            && let Some(t) = min_opt(pair.client.next_wakeup(), pair.server.next_wakeup())
+        {
+            pair.time = t;
         }
         pair.client.inbound.clear(); // Simulate total S->C packet loss
     }
@@ -1616,7 +1618,7 @@ fn migration() {
     let client_stats_after_connect = pair.client_conn_mut(client_ch).stats();
 
     pair.client.addr = SocketAddr::new(
-        Ipv4Addr::new(127, 0, 0, 1).into(),
+        Ipv4Addr::LOCALHOST.into(),
         CLIENT_PORTS.lock().next().unwrap(),
     );
     pair.client_conn_mut(client_ch).ping();
@@ -1878,10 +1880,10 @@ fn keep_alive() {
     // Run a good while longer than the idle timeout
     let end = pair.time + Duration::from_millis(20 * IDLE_TIMEOUT);
     while pair.time < end {
-        if !pair.step() {
-            if let Some(time) = min_opt(pair.client.next_wakeup(), pair.server.next_wakeup()) {
-                pair.time = time;
-            }
+        if !pair.step()
+            && let Some(time) = min_opt(pair.client.next_wakeup(), pair.server.next_wakeup())
+        {
+            pair.time = time;
         }
         assert!(!pair.client_conn_mut(client_ch).is_closed());
         assert!(!pair.server_conn_mut(server_ch).is_closed());
@@ -1926,10 +1928,10 @@ fn cid_rotation() {
         stop += CID_TIMEOUT;
         // Run a while until PushNewCID timer fires
         while pair.time < stop {
-            if !pair.step() {
-                if let Some(time) = min_opt(pair.client.next_wakeup(), pair.server.next_wakeup()) {
-                    pair.time = time;
-                }
+            if !pair.step()
+                && let Some(time) = min_opt(pair.client.next_wakeup(), pair.server.next_wakeup())
+            {
+                pair.time = time;
             }
         }
         info!(
@@ -2495,7 +2497,7 @@ fn datagram_unsupported() {
     match pair.client_datagrams(client_ch).send(Bytes::new(), true) {
         Err(SendDatagramError::UnsupportedByPeer) => {}
         Err(e) => panic!("unexpected error: {e}"),
-        Ok(_) => panic!("unexpected success"),
+        Ok(()) => panic!("unexpected success"),
     }
 }
 
@@ -2895,7 +2897,7 @@ fn migrate_detects_new_mtu_and_respects_original_peer_max_udp_payload_size() {
     // Migrate client to a different port (and simulate a higher path MTU)
     pair.mtu = 1500;
     pair.client.addr = SocketAddr::new(
-        Ipv4Addr::new(127, 0, 0, 1).into(),
+        Ipv4Addr::LOCALHOST.into(),
         CLIENT_PORTS.lock().next().unwrap(),
     );
     pair.client_conn_mut(client_ch).ping();
@@ -2986,9 +2988,7 @@ fn blackhole_after_mtu_change_repairs_itself() {
     pair.client_send(client_ch, s).write(&payload).unwrap();
     let out_of_bounds = pair.drive_bounded();
 
-    if out_of_bounds {
-        panic!("Connections never reached an idle state");
-    }
+    assert!(!out_of_bounds, "Connections never reached an idle state");
 
     let recv = pair.server_recv(server_ch, s);
     let buf = stream_chunks(recv);
@@ -3602,7 +3602,7 @@ fn pure_sender_voluntarily_acks() {
 }
 
 /// Initials rejected under saturation (here via `max_incoming(0)`) are dropped without
-/// sending a response: the client times out rather than receiving a CONNECTION_REFUSED.
+/// sending a response: the client times out rather than receiving a `CONNECTION_REFUSED`.
 #[test]
 fn silently_drop_rejected_initials() {
     let _guard = subscribe();
@@ -4181,7 +4181,7 @@ fn path_changes_unblock_oversized_datagrams() {
     }
 }
 
-/// Verify that dropping oversized datagrams will trigger a DatagramsUnblocked event.
+/// Verify that dropping oversized datagrams will trigger a `DatagramsUnblocked` event.
 #[test]
 fn oversized_datagrams_trigger_unblock() {
     let _guard = subscribe();
@@ -4206,7 +4206,7 @@ fn oversized_datagrams_trigger_unblock() {
             .client_datagrams(client_ch)
             .send(data.clone().into(), false)
         {
-            Ok(_) => {}
+            Ok(()) => {}
             Err(SendDatagramError::Blocked(_)) => {
                 break;
             }

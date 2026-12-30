@@ -35,7 +35,7 @@ pub(super) struct MinMax {
 }
 
 impl MinMax {
-    pub(super) fn get(&self) -> u64 {
+    pub(super) const fn get(&self) -> u64 {
         self.samples[0].value
     }
 
@@ -44,10 +44,10 @@ impl MinMax {
     }
 
     pub(super) fn reset(&mut self) {
-        self.fill(Default::default())
+        self.fill(Default::default());
     }
 
-    /// update_min is also defined in the original source, but removed here since it is not used.
+    /// `update_min` is also defined in the original source, but removed here since it is not used.
     pub(super) fn update_max(&mut self, current_round: u64, measurement: u64) {
         let sample = MinMaxSample {
             time: current_round,
@@ -73,7 +73,7 @@ impl MinMax {
     }
 
     /* As time advances, update the 1st, 2nd, and 3rd choices. */
-    fn subwin_update(&mut self, sample: MinMaxSample) {
+    const fn subwin_update(&mut self, sample: MinMaxSample) {
         let dt = sample.time - self.samples[0].time;
         if dt > self.window {
             /*

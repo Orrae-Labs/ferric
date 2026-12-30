@@ -100,7 +100,7 @@ impl SendBuffer {
             // When the offset is known, we know how many bytes are required to encode it.
             // Offset 0 requires no space
             if range.start != 0 {
-                max_len -= VarInt::size(unsafe { VarInt::from_u64_unchecked(range.start) });
+                max_len -= VarInt(range.start).size();
             }
             if range.end - range.start < max_len as u64 {
                 encode_length = true;
@@ -119,7 +119,7 @@ impl SendBuffer {
         // When the offset is known, we know how many bytes are required to encode it.
         // Offset 0 requires no space
         if self.unsent != 0 {
-            max_len -= VarInt::size(unsafe { VarInt::from_u64_unchecked(self.unsent) });
+            max_len -= VarInt(self.unsent).size();
         }
         if self.offset - self.unsent < max_len as u64 {
             encode_length = true;
@@ -144,7 +144,7 @@ impl SendBuffer {
         let base_offset = self.offset - self.unacked_len as u64;
 
         let mut segment_offset = base_offset;
-        for segment in self.unacked_segments.iter() {
+        for segment in &self.unacked_segments {
             if offsets.start >= segment_offset
                 && offsets.start < segment_offset + segment.len() as u64
             {
@@ -159,7 +159,7 @@ impl SendBuffer {
         &[]
     }
 
-    /// Release abandoned data while preserving the final offset for RESET_STREAM
+    /// Release abandoned data while preserving the final offset for `RESET_STREAM`
     pub(super) fn discard(&mut self) {
         *self = Self {
             offset: self.offset,
@@ -181,12 +181,12 @@ impl SendBuffer {
 
     /// First stream offset unwritten by the application, i.e. the offset that the next write will
     /// begin at
-    pub(super) fn offset(&self) -> u64 {
+    pub(super) const fn offset(&self) -> u64 {
         self.offset
     }
 
     /// Whether all sent data has been acknowledged
-    pub(super) fn is_fully_acked(&self) -> bool {
+    pub(super) const fn is_fully_acked(&self) -> bool {
         self.unacked_len == 0
     }
 
@@ -198,7 +198,7 @@ impl SendBuffer {
     }
 
     /// Bytes still retained from application writes, including acknowledged data
-    pub(super) fn buffered(&self) -> u64 {
+    pub(super) const fn buffered(&self) -> u64 {
         (self.unacked_len + self.front_trimmed) as u64
     }
 }
@@ -399,7 +399,7 @@ mod tests {
 
     fn aggregate_unacked(buf: &SendBuffer) -> Vec<u8> {
         let mut result = Vec::new();
-        for segment in buf.unacked_segments.iter() {
+        for segment in &buf.unacked_segments {
             result.extend_from_slice(&segment[..]);
         }
         result

@@ -4,13 +4,14 @@ use crate::Instant;
 use crate::connection::spaces::PacketSpace;
 use crate::crypto::{HeaderKey, KeyPair, PacketKey};
 use crate::packet::{Packet, PartialDecode, SpaceId};
+use crate::per::PerSpace;
 use crate::token::ResetToken;
 use crate::{RESET_TOKEN_SIZE, TransportError};
 
 /// Removes header protection of a packet, or returns `None` if the packet was dropped
 pub(super) fn unprotect_header(
     partial_decode: PartialDecode,
-    spaces: &[PacketSpace; 3],
+    spaces: &PerSpace<PacketSpace>,
     zero_rtt_crypto: Option<&ZeroRttCrypto>,
     stateless_reset_token: Option<ResetToken>,
 ) -> Option<UnprotectHeaderResult> {
@@ -39,7 +40,11 @@ pub(super) fn unprotect_header(
 
     let packet = partial_decode.data();
     let stateless_reset = packet.len() >= RESET_TOKEN_SIZE + 5
-        && stateless_reset_token.as_deref() == Some(&packet[packet.len() - RESET_TOKEN_SIZE..]);
+        && stateless_reset_token.is_some_and(|expected| {
+            packet
+                .last_chunk::<RESET_TOKEN_SIZE>()
+                .is_some_and(|token| expected == ResetToken::from(*token))
+        });
 
     match partial_decode.finish(header_crypto) {
         Ok(packet) => Some(UnprotectHeaderResult {
@@ -68,7 +73,7 @@ pub(super) struct UnprotectHeaderResult {
 /// Decrypts a packet's body in-place
 pub(super) fn decrypt_packet_body(
     packet: &mut Packet,
-    spaces: &[PacketSpace; 3],
+    spaces: &PerSpace<PacketSpace>,
     zero_rtt_crypto: Option<&ZeroRttCrypto>,
     conn_key_phase: bool,
     prev_crypto: Option<&PrevCrypto>,
@@ -85,9 +90,9 @@ pub(super) fn decrypt_packet_body(
 
     let mut crypto_update = false;
     let crypto = if packet.header.is_0rtt() {
-        &zero_rtt_crypto.unwrap().packet
+        &zero_rtt_crypto.ok_or(None)?.packet
     } else if packet_key_phase == conn_key_phase || space != SpaceId::Data {
-        &spaces[space].crypto.as_ref().unwrap().packet.remote
+        &spaces[space].crypto.as_ref().ok_or(None)?.packet.remote
     } else if let Some(prev) = prev_crypto.filter(|&crypto|
         // Use the previous keys if this packet comes prior to acknowledgment of the
         // key update by the peer; otherwise, this must be a remotely-initiated key
@@ -101,7 +106,7 @@ pub(super) fn decrypt_packet_body(
         // lower-numbered packet. The key phase mismatch must therefore represent a new
         // remotely-initiated key update.
         crypto_update = true;
-        &next_crypto.unwrap().remote
+        &next_crypto.ok_or(None)?.remote
     };
 
     crypto
@@ -117,12 +122,8 @@ pub(super) fn decrypt_packet_body(
         )));
     }
 
-    let mut outgoing_key_update_acked = false;
-    if let Some(prev) = prev_crypto {
-        if prev.end_packet.is_none() && packet_key_phase == conn_key_phase {
-            outgoing_key_update_acked = true;
-        }
-    }
+    let outgoing_key_update_acked = prev_crypto.is_some_and(|prev| prev.end_packet.is_none())
+        && packet_key_phase == conn_key_phase;
 
     if crypto_update {
         // Validate incoming key update

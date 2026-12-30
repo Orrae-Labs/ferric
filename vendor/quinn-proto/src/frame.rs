@@ -45,7 +45,7 @@ impl coding::Codec for FrameType {
     }
 }
 
-pub(crate) trait FrameStruct {
+pub trait FrameStruct {
     /// Smallest number of bytes this type of frame is guaranteed to fit within.
     const SIZE_BOUND: usize;
 }
@@ -82,13 +82,13 @@ macro_rules! frame_types {
 struct StreamInfo(u8);
 
 impl StreamInfo {
-    fn fin(self) -> bool {
+    const fn fin(self) -> bool {
         self.0 & 0x01 != 0
     }
-    fn len(self) -> bool {
+    const fn len(self) -> bool {
         self.0 & 0x02 != 0
     }
-    fn off(self) -> bool {
+    const fn off(self) -> bool {
         self.0 & 0x04 != 0
     }
 }
@@ -97,7 +97,7 @@ impl StreamInfo {
 struct DatagramInfo(u8);
 
 impl DatagramInfo {
-    fn len(self) -> bool {
+    const fn len(self) -> bool {
         self.0 & 0x01 != 0
     }
 }
@@ -137,7 +137,7 @@ const STREAM_TYS: RangeInclusive<u64> = RangeInclusive::new(0x08, 0x0f);
 const DATAGRAM_TYS: RangeInclusive<u64> = RangeInclusive::new(0x30, 0x31);
 
 #[derive(Debug)]
-pub(crate) enum Frame {
+pub enum Frame {
     Padding,
     Ping,
     Ack(Ack),
@@ -164,8 +164,13 @@ pub(crate) enum Frame {
 }
 
 impl Frame {
-    pub(crate) fn ty(&self) -> FrameType {
-        use Frame::*;
+    pub(crate) const fn ty(&self) -> FrameType {
+        use Frame::{
+            Ack, AckFrequency, Close, Crypto, DataBlocked, Datagram, HandshakeDone, ImmediateAck,
+            MaxData, MaxStreamData, MaxStreams, NewConnectionId, NewToken, Padding, PathChallenge,
+            PathResponse, Ping, ResetStream, RetireConnectionId, StopSending, Stream,
+            StreamDataBlocked, StreamsBlocked,
+        };
         match *self {
             Padding => FrameType::PADDING,
             ResetStream(_) => FrameType::RESET_STREAM,
@@ -205,7 +210,7 @@ impl Frame {
         }
     }
 
-    pub(crate) fn is_ack_eliciting(&self) -> bool {
+    pub(crate) const fn is_ack_eliciting(&self) -> bool {
         !matches!(*self, Self::Ack(_) | Self::Padding | Self::Close(_))
     }
 }
@@ -224,7 +229,7 @@ impl Close {
         }
     }
 
-    pub(crate) fn is_transport_layer(&self) -> bool {
+    pub(crate) const fn is_transport_layer(&self) -> bool {
         matches!(*self, Self::Connection(_))
     }
 }
@@ -308,13 +313,13 @@ pub struct ApplicationClose {
 
 impl fmt::Display for ApplicationClose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !self.reason.as_ref().is_empty() {
+        if self.reason.as_ref().is_empty() {
+            self.error_code.fmt(f)?;
+        } else {
             f.write_str(&String::from_utf8_lossy(&self.reason))?;
             f.write_str(" (code ")?;
             self.error_code.fmt(f)?;
             f.write_str(")")?;
-        } else {
-            self.error_code.fmt(f)?;
         }
         Ok(())
     }
@@ -347,7 +352,7 @@ impl fmt::Debug for Ack {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut ranges = "[".to_string();
         let mut first = true;
-        for range in self.iter() {
+        for range in self {
             if !first {
                 ranges.push(',');
             }
@@ -402,7 +407,7 @@ impl Ack {
             prev = block.start;
         }
         if let Some(x) = ecn {
-            x.encode(buf)
+            x.encode(buf);
         }
     }
 
@@ -449,7 +454,7 @@ impl EcnCounts {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Stream {
+pub struct Stream {
     pub(crate) id: StreamId,
     pub(crate) offset: u64,
     pub(crate) fin: bool,
@@ -462,7 +467,7 @@ impl FrameStruct for Stream {
 
 /// Metadata from a stream frame
 #[derive(Debug, Clone)]
-pub(crate) struct StreamMeta {
+pub struct StreamMeta {
     pub(crate) id: StreamId,
     pub(crate) offsets: Range<u64>,
     pub(crate) fin: bool,
@@ -503,10 +508,10 @@ impl StreamMeta {
 }
 
 /// A vector of [`StreamMeta`] with optimization for the single element case
-pub(crate) type StreamMetaVec = TinyVec<[StreamMeta; 1]>;
+pub type StreamMetaVec = TinyVec<[StreamMeta; 1]>;
 
 #[derive(Debug, Clone)]
-pub(crate) struct Crypto {
+pub struct Crypto {
     pub(crate) offset: u64,
     pub(crate) data: Bytes,
 }
@@ -523,7 +528,7 @@ impl Crypto {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct NewToken {
+pub struct NewToken {
     pub(crate) token: Bytes,
 }
 
@@ -539,7 +544,7 @@ impl NewToken {
     }
 }
 
-pub(crate) struct Iter {
+pub struct Iter {
     bytes: Bytes,
     last_ty: Option<FrameType>,
 }
@@ -636,14 +641,14 @@ impl Iter {
                     delay,
                     largest,
                     additional: self.bytes.split_to(n),
-                    ecn: if ty != FrameType::ACK_ECN {
-                        None
-                    } else {
+                    ecn: if ty == FrameType::ACK_ECN {
                         Some(EcnCounts {
                             ect0: self.bytes.get_var()?,
                             ect1: self.bytes.get_var()?,
                             ce: self.bytes.get_var()?,
                         })
+                    } else {
+                        None
                     },
                 })
             }
@@ -745,7 +750,7 @@ impl Iterator for Iter {
 }
 
 #[derive(Debug)]
-pub(crate) struct InvalidFrame {
+pub struct InvalidFrame {
     pub(crate) ty: Option<FrameType>,
     pub(crate) reason: &'static str,
 }
@@ -779,8 +784,8 @@ enum IterErr {
 }
 
 impl IterErr {
-    fn reason(&self) -> &'static str {
-        use IterErr::*;
+    const fn reason(&self) -> &'static str {
+        use IterErr::{InvalidFrameId, Malformed, UnexpectedEnd};
         match *self {
             UnexpectedEnd => "unexpected end",
             InvalidFrameId => "invalid frame ID",
@@ -802,7 +807,7 @@ pub struct AckIter<'a> {
 }
 
 impl<'a> AckIter<'a> {
-    fn new(largest: u64, data: &'a [u8]) -> Self {
+    const fn new(largest: u64, data: &'a [u8]) -> Self {
         Self { largest, data }
     }
 }
@@ -823,7 +828,7 @@ impl Iterator for AckIter<'_> {
 }
 
 #[derive(Debug, Copy, Clone)]
-pub(crate) struct ResetStream {
+pub struct ResetStream {
     pub(crate) id: StreamId,
     pub(crate) error_code: VarInt,
     pub(crate) final_offset: VarInt,
@@ -843,7 +848,7 @@ impl ResetStream {
 }
 
 #[derive(Debug, Copy, Clone)]
-pub(crate) struct StopSending {
+pub struct StopSending {
     pub(crate) id: StreamId,
     pub(crate) error_code: VarInt,
 }
@@ -856,12 +861,12 @@ impl StopSending {
     pub(crate) fn encode<W: BufMut>(&self, out: &mut W) {
         out.write(FrameType::STOP_SENDING); // 1 byte
         out.write(self.id); // <= 8 bytes
-        out.write(self.error_code) // <= 8 bytes
+        out.write(self.error_code); // <= 8 bytes
     }
 }
 
 #[derive(Debug, Copy, Clone)]
-pub(crate) struct NewConnectionId {
+pub struct NewConnectionId {
     pub(crate) sequence: u64,
     pub(crate) retire_prior_to: u64,
     pub(crate) id: ConnectionId,
@@ -884,7 +889,7 @@ impl FrameStruct for NewConnectionId {
 }
 
 /// Smallest number of bytes this type of frame is guaranteed to fit within.
-pub(crate) const RETIRE_CONNECTION_ID_SIZE_BOUND: usize = 9;
+pub const RETIRE_CONNECTION_ID_SIZE_BOUND: usize = 9;
 
 /// An unreliable datagram
 #[derive(Debug, Clone)]
@@ -917,7 +922,7 @@ impl Datagram {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub(crate) struct AckFrequency {
+pub struct AckFrequency {
     pub(crate) sequence: VarInt,
     pub(crate) ack_eliciting_threshold: VarInt,
     pub(crate) request_max_ack_delay: VarInt,

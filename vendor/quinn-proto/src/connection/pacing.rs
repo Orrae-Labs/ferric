@@ -35,7 +35,7 @@ impl Pacer {
 
     /// Record that a packet has been transmitted.
     pub(super) fn on_transmit(&mut self, packet_length: u16) {
-        self.tokens = self.tokens.saturating_sub(packet_length.into())
+        self.tokens = self.tokens.saturating_sub(packet_length.into());
     }
 
     /// Return how long we need to wait before sending `bytes_to_send`
@@ -89,7 +89,7 @@ impl Pacer {
         }
 
         let elapsed_rtts = time_elapsed.as_secs_f64() / smoothed_rtt.as_secs_f64();
-        let new_tokens = window as f64 * 1.25 * elapsed_rtts;
+        let new_tokens = f64::from(window) * 1.25 * elapsed_rtts;
         self.tokens = self
             .tokens
             .saturating_add(new_tokens as _)
@@ -129,11 +129,14 @@ impl Pacer {
 fn optimal_capacity(smoothed_rtt: Duration, window: u64, mtu: u16) -> u64 {
     let rtt = smoothed_rtt.as_nanos().max(1);
 
-    let capacity = ((window as u128 * BURST_INTERVAL_NANOS) / rtt) as u64;
+    let capacity = ((u128::from(window) * BURST_INTERVAL_NANOS) / rtt) as u64;
 
     // Small bursts are less efficient (no GSO), could increase latency and don't effectively
     // use the channel's buffer capacity. Large bursts might block the connection on sending.
-    capacity.clamp(MIN_BURST_SIZE * mtu as u64, MAX_BURST_SIZE * mtu as u64)
+    capacity.clamp(
+        MIN_BURST_SIZE * u64::from(mtu),
+        MAX_BURST_SIZE * u64::from(mtu),
+    )
 }
 
 /// The burst interval
@@ -187,16 +190,16 @@ mod tests {
         let pacer = Pacer::new(rtt, window, mtu, now);
         assert_eq!(
             pacer.capacity,
-            (window as u128 * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
+            (u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
         );
         assert_eq!(pacer.tokens, pacer.capacity);
 
         let pacer = Pacer::new(Duration::from_millis(0), window, mtu, now);
-        assert_eq!(pacer.capacity, MAX_BURST_SIZE * mtu as u64);
+        assert_eq!(pacer.capacity, MAX_BURST_SIZE * u64::from(mtu));
         assert_eq!(pacer.tokens, pacer.capacity);
 
         let pacer = Pacer::new(rtt, 1, mtu, now);
-        assert_eq!(pacer.capacity, MIN_BURST_SIZE * mtu as u64);
+        assert_eq!(pacer.capacity, MIN_BURST_SIZE * u64::from(mtu));
         assert_eq!(pacer.tokens, pacer.capacity);
     }
 
@@ -210,32 +213,32 @@ mod tests {
         let mut pacer = Pacer::new(rtt, window, mtu, now);
         assert_eq!(
             pacer.capacity,
-            (window as u128 * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
+            (u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
         );
         assert_eq!(pacer.tokens, pacer.capacity);
         let initial_tokens = pacer.tokens;
 
-        pacer.delay(rtt, mtu as u64, mtu, window * 2, now);
+        pacer.delay(rtt, u64::from(mtu), mtu, window * 2, now);
         assert_eq!(
             pacer.capacity,
-            (2 * window as u128 * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
+            (2 * u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
         );
         assert_eq!(pacer.tokens, initial_tokens);
 
-        pacer.delay(rtt, mtu as u64, mtu, window / 2, now);
+        pacer.delay(rtt, u64::from(mtu), mtu, window / 2, now);
         assert_eq!(
             pacer.capacity,
-            (window as u128 / 2 * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
+            (u128::from(window) / 2 * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
         );
         assert_eq!(pacer.tokens, initial_tokens / 2);
 
-        pacer.delay(rtt, mtu as u64, mtu * 2, window, now);
+        pacer.delay(rtt, u64::from(mtu), mtu * 2, window, now);
         assert_eq!(
             pacer.capacity,
-            (window as u128 * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
+            (u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
         );
 
-        pacer.delay(rtt, mtu as u64, 20_000, window, now);
+        pacer.delay(rtt, u64::from(mtu), 20_000, window, now);
         assert_eq!(pacer.capacity, 20_000_u64 * MIN_BURST_SIZE);
     }
 
@@ -247,11 +250,11 @@ mod tests {
         let old_instant = Instant::now();
 
         let mut pacer = Pacer::new(rtt, window, mtu, old_instant);
-        let packet_capacity = pacer.capacity / mtu as u64;
+        let packet_capacity = pacer.capacity / u64::from(mtu);
 
         for _ in 0..packet_capacity {
             assert_eq!(
-                pacer.delay(rtt, mtu as u64, mtu, window, old_instant),
+                pacer.delay(rtt, u64::from(mtu), mtu, window, old_instant),
                 None,
                 "When capacity is available packets should be sent immediately"
             );
@@ -263,7 +266,7 @@ mod tests {
 
         assert_eq!(
             pacer
-                .delay(rtt, mtu as u64, mtu, window, old_instant)
+                .delay(rtt, u64::from(mtu), mtu, window, old_instant)
                 .expect("Send must be delayed")
                 .duration_since(old_instant),
             pace_duration
@@ -273,7 +276,7 @@ mod tests {
         assert_eq!(
             pacer.delay(
                 rtt,
-                mtu as u64,
+                u64::from(mtu),
                 mtu,
                 window,
                 old_instant + pace_duration / 2
@@ -284,7 +287,7 @@ mod tests {
 
         for _ in 0..packet_capacity / 2 {
             assert_eq!(
-                pacer.delay(rtt, mtu as u64, mtu, window, old_instant),
+                pacer.delay(rtt, u64::from(mtu), mtu, window, old_instant),
                 None,
                 "When capacity is available packets should be sent immediately"
             );
@@ -296,7 +299,7 @@ mod tests {
         assert_eq!(
             pacer.delay(
                 rtt,
-                mtu as u64,
+                u64::from(mtu),
                 mtu,
                 window,
                 old_instant + pace_duration * 3 / 2

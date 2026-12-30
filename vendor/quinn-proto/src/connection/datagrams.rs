@@ -79,6 +79,7 @@ impl Datagrams<'_> {
     /// limit is large this is guaranteed to be a little over a kilobyte at minimum.
     ///
     /// Not necessarily the maximum size of received datagrams.
+    #[must_use]
     pub fn max_size(&self) -> Option<usize> {
         // We use the conservative overhead bound for any packet number, reducing the budget by at
         // most 3 bytes, so that PN size fluctuations don't cause users sending maximum-size
@@ -104,6 +105,7 @@ impl Datagrams<'_> {
     ///
     /// When greater than zero, [`send`](Self::send)ing a datagram of at most this size is
     /// guaranteed not to cause older datagrams to be dropped.
+    #[must_use]
     pub fn send_buffer_space(&self) -> usize {
         self.conn
             .config

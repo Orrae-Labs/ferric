@@ -36,7 +36,7 @@ pub struct TlsSession {
 }
 
 impl TlsSession {
-    fn side(&self) -> Side {
+    const fn side(&self) -> Side {
         match self.inner {
             Connection::Client(_) => Side::Client,
             Connection::Server(_) => Side::Server,
@@ -54,15 +54,17 @@ impl crypto::Session for TlsSession {
             return None;
         }
         Some(Box::new(HandshakeData {
-            protocol: self.inner.alpn_protocol().map(|x| x.into()),
+            protocol: self.inner.alpn_protocol().map(std::convert::Into::into),
             server_name: match self.inner {
                 Connection::Client(_) => None,
-                Connection::Server(ref session) => session.server_name().map(|x| x.into()),
+                Connection::Server(ref session) => {
+                    session.server_name().map(std::convert::Into::into)
+                }
             },
             negotiated_key_exchange_group: self
                 .inner
                 .negotiated_key_exchange_group()
-                .map(|group| group.name()),
+                .map(rustls::crypto::SupportedKxGroup::name),
         }))
     }
 
@@ -85,7 +87,7 @@ impl crypto::Session for TlsSession {
     fn early_data_accepted(&self) -> Option<bool> {
         match self.inner {
             Connection::Client(ref session) => Some(session.is_early_data_accepted()),
-            _ => None,
+            Connection::Server(_) => None,
         }
     }
 
@@ -162,15 +164,13 @@ impl crypto::Session for TlsSession {
     }
 
     fn is_valid_retry(&self, orig_dst_cid: &ConnectionId, header: &[u8], payload: &[u8]) -> bool {
-        let tag_start = match payload.len().checked_sub(16) {
-            Some(x) => x,
-            None => return false,
+        let Some(tag_start) = payload.len().checked_sub(16) else {
+            return false;
         };
 
         let mut pseudo_packet =
             Vec::with_capacity(header.len() + payload.len() + orig_dst_cid.len() + 1);
-        pseudo_packet.push(orig_dst_cid.len() as u8);
-        pseudo_packet.extend_from_slice(orig_dst_cid);
+        orig_dst_cid.encode_long(&mut pseudo_packet);
         pseudo_packet.extend_from_slice(header);
         let tag_start = tag_start + pseudo_packet.len();
         pseudo_packet.extend_from_slice(payload);
@@ -201,35 +201,63 @@ const RETRY_INTEGRITY_NONCE_V1: [u8; 12] = [
     0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb,
 ];
 
+#[expect(
+    clippy::expect_used,
+    reason = "the length of a constant key is right or wrong for every call"
+)]
 fn retry_integrity_key() -> (aead::Nonce, aead::LessSafeKey) {
     let nonce = aead::Nonce::assume_unique_for_key(RETRY_INTEGRITY_NONCE_V1);
-    let key = aead::UnboundKey::new(&aead::AES_128_GCM, &RETRY_INTEGRITY_KEY_V1).unwrap();
+    let key = aead::UnboundKey::new(&aead::AES_128_GCM, &RETRY_INTEGRITY_KEY_V1)
+        .expect("a key of 16 bytes for AES-128");
     (nonce, aead::LessSafeKey::new(key))
 }
 
+/// The parts of a packet that header protection works on
+struct HeaderParts<'a> {
+    first: &'a mut u8,
+    packet_number: &'a mut [u8],
+    sample: &'a [u8],
+}
+
+impl<'a> HeaderParts<'a> {
+    /// Finds the parts, or returns `None` for a packet that is too short
+    fn new(pn_offset: usize, sample_size: usize, packet: &'a mut [u8]) -> Option<Self> {
+        // The sample starts where the packet number would end if it had its full length
+        let (header, sample) = packet.split_at_mut_checked(pn_offset.checked_add(4)?)?;
+        let (first, rest) = header.split_first_mut()?;
+        let pn_start = pn_offset.checked_sub(1)?;
+        Some(Self {
+            first,
+            packet_number: rest.get_mut(pn_start..)?,
+            sample: sample.get(..sample_size)?,
+        })
+    }
+}
+
 impl crypto::HeaderKey for Box<dyn HeaderProtectionKey> {
-    fn decrypt(&self, pn_offset: usize, packet: &mut [u8]) {
-        let (header, sample) = packet.split_at_mut(pn_offset + 4);
-        let (first, rest) = header.split_at_mut(1);
-        let pn_end = Ord::min(pn_offset + 3, rest.len());
-        self.decrypt_in_place(
-            &sample[..self.sample_size()],
-            &mut first[0],
-            &mut rest[pn_offset - 1..pn_end],
-        )
-        .unwrap();
+    fn decrypt(&self, pn_offset: usize, packet: &mut [u8]) -> Result<(), CryptoError> {
+        let HeaderParts {
+            first,
+            packet_number,
+            sample,
+        } = HeaderParts::new(pn_offset, self.sample_size(), packet).ok_or(CryptoError)?;
+        self.decrypt_in_place(sample, first, packet_number)
+            .map_err(|_| CryptoError)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "`PacketBuilder` pads packets to the length for this, and a packet must never go out without protection"
+    )]
     fn encrypt(&self, pn_offset: usize, packet: &mut [u8]) {
-        let (header, sample) = packet.split_at_mut(pn_offset + 4);
-        let (first, rest) = header.split_at_mut(1);
-        let pn_end = Ord::min(pn_offset + 3, rest.len());
-        self.encrypt_in_place(
-            &sample[..self.sample_size()],
-            &mut first[0],
-            &mut rest[pn_offset - 1..pn_end],
-        )
-        .unwrap();
+        let HeaderParts {
+            first,
+            packet_number,
+            sample,
+        } = HeaderParts::new(pn_offset, self.sample_size(), packet)
+            .expect("the packet has room for the sample");
+        self.encrypt_in_place(sample, first, packet_number)
+            .expect("the sample has the size that the key asked for");
     }
 
     fn sample_size(&self) -> usize {
@@ -274,6 +302,10 @@ impl QuicClientConfig {
     /// Initialize a QUIC-compatible TLS client configuration with a separate initial cipher suite
     ///
     /// This is useful if you want to avoid the initial cipher suite for traffic encryption.
+    ///
+    /// # Errors
+    ///
+    /// If `initial` is not `TLS13_AES_128_GCM_SHA256`.
     pub fn with_initial(
         inner: Arc<rustls::ClientConfig>,
         initial: Suite,
@@ -286,6 +318,10 @@ impl QuicClientConfig {
 }
 
 impl crypto::ClientConfig for QuicClientConfig {
+    #[expect(
+        clippy::expect_used,
+        reason = "rustls refuses only a configuration without TLS 1.3, which the type asks for"
+    )]
     fn start_session(
         self: Arc<Self>,
         version: u32,
@@ -305,7 +341,7 @@ impl crypto::ClientConfig for QuicClientConfig {
                         .to_owned(),
                     to_vec(params),
                 )
-                .unwrap(),
+                .expect("a configuration for QUIC"),
             ),
             suite: self.initial,
         }))
@@ -347,9 +383,10 @@ pub struct NoInitialCipherSuite {
 
 impl std::fmt::Display for NoInitialCipherSuite {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(match self.specific {
-            true => "invalid cipher suite specified",
-            false => "no initial cipher suite found",
+        f.write_str(if self.specific {
+            "invalid cipher suite specified"
+        } else {
+            "no initial cipher suite found"
         })
     }
 }
@@ -372,6 +409,10 @@ impl QuicServerConfig {
     /// Initialize a QUIC-compatible TLS client configuration with a separate initial cipher suite
     ///
     /// This is useful if you want to avoid the initial cipher suite for traffic encryption.
+    ///
+    /// # Errors
+    ///
+    /// If `initial` is not `TLS13_AES_128_GCM_SHA256`.
     pub fn with_initial(
         inner: Arc<rustls::ServerConfig>,
         initial: Suite,
@@ -404,6 +445,10 @@ impl TryFrom<Arc<rustls::ServerConfig>> for QuicServerConfig {
 }
 
 impl crypto::ServerConfig for QuicServerConfig {
+    #[expect(
+        clippy::expect_used,
+        reason = "rustls refuses only a configuration without TLS 1.3 or with a wrong `max_early_data_size`, which the type asks for"
+    )]
     fn start_session(self: Arc<Self>, params: &TransportParameters) -> Box<dyn crypto::Session> {
         Box::new(TlsSession {
             got_handshake_data: false,
@@ -414,7 +459,7 @@ impl crypto::ServerConfig for QuicServerConfig {
                     Version::V1,
                     to_vec(params),
                 )
-                .unwrap(),
+                .expect("a configuration for QUIC"),
             ),
             suite: self.initial,
         })
@@ -429,16 +474,19 @@ impl crypto::ServerConfig for QuicServerConfig {
         Ok(initial_keys(*dst_cid, Side::Server, &self.initial))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "AES-GCM fails only for input of many gigabytes, and a packet has at most 64 KiB"
+    )]
     fn retry_tag(&self, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; 16] {
         let mut pseudo_packet = Vec::with_capacity(packet.len() + orig_dst_cid.len() + 1);
-        pseudo_packet.push(orig_dst_cid.len() as u8);
-        pseudo_packet.extend_from_slice(orig_dst_cid);
+        orig_dst_cid.encode_long(&mut pseudo_packet);
         pseudo_packet.extend_from_slice(packet);
 
         let (nonce, key) = retry_integrity_key();
         let tag = key
             .seal_in_place_separate_tag(nonce, aead::Aad::from(pseudo_packet), &mut [])
-            .unwrap();
+            .expect("the packet is not too long");
         let mut result = [0; 16];
         result.copy_from_slice(tag.as_ref());
         result
@@ -481,10 +529,16 @@ pub(crate) fn initial_keys(dst_cid: ConnectionId, side: Side, suite: &Suite) -> 
 }
 
 impl crypto::PacketKey for Box<dyn PacketKey> {
+    #[expect(
+        clippy::expect_used,
+        reason = "AES-GCM fails only for input of many gigabytes, and a packet must never go out without protection"
+    )]
     fn encrypt(&self, packet: u64, buf: &mut [u8], header_len: usize) {
         let (header, payload_tag) = buf.split_at_mut(header_len);
         let (payload, tag_storage) = payload_tag.split_at_mut(payload_tag.len() - self.tag_len());
-        let tag = self.encrypt_in_place(packet, &*header, payload).unwrap();
+        let tag = self
+            .encrypt_in_place(packet, &*header, payload)
+            .expect("the packet is not too long");
         tag_storage.copy_from_slice(tag.as_ref());
     }
 
@@ -515,7 +569,7 @@ impl crypto::PacketKey for Box<dyn PacketKey> {
     }
 }
 
-fn check_version(version: u32) -> Result<(), UnsupportedVersion> {
+const fn check_version(version: u32) -> Result<(), UnsupportedVersion> {
     if version == QUIC_V1 {
         Ok(())
     } else {

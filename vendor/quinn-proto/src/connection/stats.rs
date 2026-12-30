@@ -19,7 +19,7 @@ pub struct UdpStats {
 }
 
 impl UdpStats {
-    pub(crate) fn on_sent(&mut self, datagrams: u64, bytes: usize) {
+    pub(crate) const fn on_sent(&mut self, datagrams: u64, bytes: usize) {
         self.datagrams += datagrams;
         self.bytes += bytes as u64;
         self.ios += 1;
@@ -29,7 +29,7 @@ impl UdpStats {
 /// Number of frames transmitted or received of each frame type
 #[derive(Default, Copy, Clone)]
 #[non_exhaustive]
-#[allow(missing_docs)]
+#[expect(missing_docs)]
 pub struct FrameStats {
     pub acks: u64,
     pub ack_frequency: u64,

@@ -36,7 +36,7 @@ impl Send {
     }
 
     /// Whether the stream has been reset
-    pub(super) fn is_reset(&self) -> bool {
+    pub(super) const fn is_reset(&self) -> bool {
         matches!(self.state, SendState::ResetSent)
     }
 
@@ -90,7 +90,7 @@ impl Send {
 
     /// Update stream state due to a reset sent by the local application
     pub(super) fn reset(&mut self) {
-        use SendState::*;
+        use SendState::{DataSent, Ready, ResetSent};
         if let DataSent { .. } | Ready = self.state {
             self.state = ResetSent;
             self.pending.discard();
@@ -98,11 +98,11 @@ impl Send {
         }
     }
 
-    /// Handle STOP_SENDING
+    /// Handle `STOP_SENDING`
     ///
     /// Returns true if the stream was stopped due to this frame, and false
     /// if it had been stopped before
-    pub(super) fn try_stop(&mut self, error_code: VarInt) -> bool {
+    pub(super) const fn try_stop(&mut self, error_code: VarInt) -> bool {
         if self.stop_reason.is_none() {
             self.stop_reason = Some(error_code);
             true
@@ -137,7 +137,7 @@ impl Send {
         was_blocked
     }
 
-    pub(super) fn offset(&self) -> u64 {
+    pub(super) const fn offset(&self) -> u64 {
         self.pending.offset()
     }
 
@@ -145,7 +145,7 @@ impl Send {
         self.pending.has_unsent_data() || self.fin_pending
     }
 
-    pub(super) fn is_writable(&self) -> bool {
+    pub(super) const fn is_writable(&self) -> bool {
         matches!(self.state, SendState::Ready)
     }
 }
@@ -154,7 +154,7 @@ impl Send {
 ///
 /// The type allows to dequeue [`Bytes`] chunks from an array of chunks, up to
 /// a configured limit.
-pub(crate) struct BytesArray<'a> {
+pub struct BytesArray<'a> {
     /// The wrapped slice of `Bytes`
     chunks: &'a mut [Bytes],
     /// The amount of chunks consumed from this source
@@ -162,7 +162,7 @@ pub(crate) struct BytesArray<'a> {
 }
 
 impl<'a> BytesArray<'a> {
-    pub(crate) fn from_chunks(chunks: &'a mut [Bytes]) -> Self {
+    pub(crate) const fn from_chunks(chunks: &'a mut [Bytes]) -> Self {
         Self {
             chunks,
             consumed: 0,
@@ -190,9 +190,8 @@ impl BytesSource for BytesArray<'_> {
             } else if limit > 0 {
                 let chunk = chunk.split_to(limit);
                 return (chunk, chunks_consumed);
-            } else {
-                break;
             }
+            break;
         }
 
         (Bytes::new(), chunks_consumed)
@@ -204,13 +203,13 @@ impl BytesSource for BytesArray<'_> {
 /// The type allows to dequeue a single [`Bytes`] chunk, which will be lazily
 /// created from a reference. This allows to defer the allocation until it is
 /// known how much data needs to be copied.
-pub(crate) struct ByteSlice<'a> {
+pub struct ByteSlice<'a> {
     /// The wrapped byte slice
     data: &'a [u8],
 }
 
 impl<'a> ByteSlice<'a> {
-    pub(crate) fn from_slice(data: &'a [u8]) -> Self {
+    pub(crate) const fn from_slice(data: &'a [u8]) -> Self {
         Self { data }
     }
 }
@@ -345,13 +344,12 @@ mod tests {
                 let (chunk, consumed) = array.pop_chunk(remaining);
                 chunks_consumed += consumed;
 
-                if !chunk.is_empty() {
-                    buf.extend_from_slice(&chunk);
-                    remaining -= chunk.len();
-                    chunks_popped += 1;
-                } else {
+                if chunk.is_empty() {
                     break;
                 }
+                buf.extend_from_slice(&chunk);
+                remaining -= chunk.len();
+                chunks_popped += 1;
             }
 
             assert_eq!(&buf[..], &full[..limit]);
@@ -383,13 +381,12 @@ mod tests {
                 let (chunk, consumed) = array.pop_chunk(remaining);
                 chunks_consumed += consumed;
 
-                if !chunk.is_empty() {
-                    buf.extend_from_slice(&chunk);
-                    remaining -= chunk.len();
-                    chunks_popped += 1;
-                } else {
+                if chunk.is_empty() {
                     break;
                 }
+                buf.extend_from_slice(&chunk);
+                remaining -= chunk.len();
+                chunks_popped += 1;
             }
 
             assert_eq!(&buf[..], &full[..limit]);

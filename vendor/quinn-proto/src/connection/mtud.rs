@@ -6,7 +6,7 @@ use tracing::trace;
 ///
 /// See [`MtuDiscoveryConfig`] for details
 #[derive(Clone)]
-pub(crate) struct MtuDiscovery {
+pub(super) struct MtuDiscovery {
     /// Detected MTU for the path
     current_mtu: u16,
     /// The state of the MTU discovery, if enabled
@@ -66,7 +66,7 @@ impl MtuDiscovery {
     }
 
     /// Returns the current MTU
-    pub(crate) fn current_mtu(&self) -> u16 {
+    pub(crate) const fn current_mtu(&self) -> u16 {
         self.current_mtu
     }
 
@@ -95,7 +95,7 @@ impl MtuDiscovery {
         }
     }
 
-    /// Notifies the [`MtuDiscovery`] that a packet has been ACKed
+    /// Notifies the [`MtuDiscovery`] that a packet has been `ACKed`
     ///
     /// Returns true if the packet was an MTU probe
     pub(crate) fn on_acked(&mut self, space: SpaceId, pn: u64, len: u16) -> bool {
@@ -122,7 +122,7 @@ impl MtuDiscovery {
     }
 
     /// Returns the packet number of the in-flight MTU probe, if any
-    pub(crate) fn in_flight_mtu_probe(&self) -> Option<u64> {
+    pub(crate) const fn in_flight_mtu_probe(&self) -> Option<u64> {
         match &self.state {
             Some(EnabledMtuDiscovery {
                 phase: Phase::Searching(search_state),
@@ -133,7 +133,7 @@ impl MtuDiscovery {
     }
 
     /// Notifies the [`MtuDiscovery`] that the in-flight MTU probe was lost
-    pub(crate) fn on_probe_lost(&mut self) {
+    pub(crate) const fn on_probe_lost(&mut self) {
         if let Some(state) = &mut self.state {
             state.on_probe_lost();
         }
@@ -176,7 +176,7 @@ struct EnabledMtuDiscovery {
 }
 
 impl EnabledMtuDiscovery {
-    fn new(config: MtuDiscoveryConfig) -> Self {
+    const fn new(config: MtuDiscoveryConfig) -> Self {
         Self {
             phase: Phase::Initial,
             peer_max_udp_payload_size: MAX_UDP_PAYLOAD,
@@ -186,7 +186,7 @@ impl EnabledMtuDiscovery {
 
     /// Returns the amount of bytes that should be sent as an MTU probe, if any
     fn poll_transmit(&mut self, now: Instant, current_mtu: u16, next_pn: u64) -> Option<u16> {
-        if let Phase::Initial = &self.phase {
+        if matches!(&self.phase, Phase::Initial) {
             // Start the first search
             self.phase = Phase::Searching(SearchState::new(
                 current_mtu,
@@ -255,7 +255,7 @@ impl EnabledMtuDiscovery {
     }
 
     /// Called when the in-flight MTU probe was lost
-    fn on_probe_lost(&mut self) {
+    const fn on_probe_lost(&mut self) {
         // We might no longer be searching, e.g. if a black hole was detected
         if let Phase::Searching(state) = &mut self.phase {
             state.in_flight_probe = None;
@@ -332,10 +332,12 @@ impl SearchState {
             self.upper_bound = self.last_probed_mtu - 1;
         }
 
-        let next_mtu = (self.lower_bound as i32 + self.upper_bound as i32) / 2;
+        let next_mtu = i32::midpoint(i32::from(self.lower_bound), i32::from(self.upper_bound));
 
         // Binary search stopping condition
-        if ((next_mtu - self.last_probed_mtu as i32).unsigned_abs() as u16) < self.minimum_change {
+        if ((next_mtu - i32::from(self.last_probed_mtu)).unsigned_abs() as u16)
+            < self.minimum_change
+        {
             // Special case: if the upper bound is far enough, we want to probe it as a last
             // step (otherwise we will never achieve the upper bound)
             if self.upper_bound.saturating_sub(self.last_probed_mtu) >= self.minimum_change {
@@ -500,7 +502,7 @@ impl BlackHoleDetector {
     }
 
     #[cfg(test)]
-    fn suspicious_loss_burst_count(&self) -> usize {
+    const fn suspicious_loss_burst_count(&self) -> usize {
         self.suspicious_loss_bursts.len()
     }
 
@@ -703,7 +705,7 @@ mod tests {
         // After the first probe is lost, it gets retransmitted twice
         let first_probe_size = probe_sizes.next().unwrap();
         for _ in 0..2 {
-            assert_eq!(probe_sizes.next().unwrap(), first_probe_size)
+            assert_eq!(probe_sizes.next().unwrap(), first_probe_size);
         }
 
         // After the third probe is lost, we decrement our probe size
@@ -739,7 +741,7 @@ mod tests {
         let probed_sizes = drive_to_completion(&mut mtud, Instant::now(), 1500);
 
         assert_eq!(mtud.current_mtu, 1400);
-        assert!(probed_sizes.is_empty());
+        assert_eq!(probed_sizes, [] as [u16; 0]);
         assert!(completed(&mtud));
     }
 
@@ -894,7 +896,7 @@ mod tests {
     fn non_suspicious_bursts() {
         let mut bhd = BlackHoleDetector::new(1200);
         bhd.on_non_probe_acked((BLACK_HOLE_THRESHOLD + 1) as u64 * 2, 1500);
-        for i in 0..(BLACK_HOLE_THRESHOLD + 1) {
+        for i in 0..=BLACK_HOLE_THRESHOLD {
             bhd.on_non_probe_lost(i as u64 * 2, 1400);
         }
         assert!(!bhd.black_hole_detected());
@@ -906,7 +908,7 @@ mod tests {
     fn dynamic_mtu_reduction() {
         let mut bhd = BlackHoleDetector::new(1200);
         bhd.on_non_probe_acked(0, 1500);
-        for i in 0..(BLACK_HOLE_THRESHOLD + 1) {
+        for i in 0..=BLACK_HOLE_THRESHOLD {
             bhd.on_non_probe_lost(i as u64 * 2, 1400);
         }
         assert!(bhd.black_hole_detected());
@@ -917,7 +919,7 @@ mod tests {
     fn mixed_non_suspicious_bursts() {
         let mut bhd = BlackHoleDetector::new(1200);
         bhd.on_non_probe_acked((BLACK_HOLE_THRESHOLD + 1) as u64 * 3, 1400);
-        for i in 0..(BLACK_HOLE_THRESHOLD + 1) {
+        for i in 0..=BLACK_HOLE_THRESHOLD {
             bhd.on_non_probe_lost(i as u64 * 3, 1500);
             bhd.on_non_probe_lost(i as u64 * 3 + 1, 1300);
         }
@@ -943,7 +945,7 @@ mod tests {
     fn interleaved_bursts() {
         let mut bhd = BlackHoleDetector::new(1200);
         bhd.on_non_probe_acked((BLACK_HOLE_THRESHOLD + 1) as u64 * 4, 1400);
-        for i in 0..(BLACK_HOLE_THRESHOLD + 1) {
+        for i in 0..=BLACK_HOLE_THRESHOLD {
             bhd.on_non_probe_lost(i as u64 * 4, 1500);
             bhd.on_non_probe_lost(i as u64 * 4 + 2, 1300);
         }
@@ -955,14 +957,14 @@ mod tests {
     fn suspicious_after_acked() {
         let mut bhd = BlackHoleDetector::new(1200);
         bhd.on_non_probe_acked((BLACK_HOLE_THRESHOLD + 1) as u64 * 2, 1400);
-        for i in 0..(BLACK_HOLE_THRESHOLD + 1) {
+        for i in 0..=BLACK_HOLE_THRESHOLD {
             bhd.on_non_probe_lost(i as u64 * 2, 1300);
         }
         assert!(
             !bhd.black_hole_detected(),
             "1300 byte losses preceding a 1400 byte delivery are not suspicious"
         );
-        for i in 0..(BLACK_HOLE_THRESHOLD + 1) {
+        for i in 0..=BLACK_HOLE_THRESHOLD {
             bhd.on_non_probe_lost((BLACK_HOLE_THRESHOLD as u64 + 1 + i as u64) * 2, 1300);
         }
         assert!(
@@ -984,7 +986,7 @@ mod tests {
         // ...and a newer full-size packet is delivered now, before loss detection runs
         bhd.on_non_probe_acked((BLACK_HOLE_THRESHOLD + 1) as u64 * 2, 1400);
         // Loss detection then reveals bursts that were transmitted before that delivery
-        for i in 0..(BLACK_HOLE_THRESHOLD + 1) {
+        for i in 0..=BLACK_HOLE_THRESHOLD {
             bhd.on_non_probe_lost(i as u64 * 2 + 1, 1400);
         }
         assert!(
@@ -992,7 +994,7 @@ mod tests {
             "full-size losses preceding a full-size delivery are not suspicious"
         );
         // Full-size losses transmitted after the last delivery are still suspicious
-        for i in 0..(BLACK_HOLE_THRESHOLD + 1) {
+        for i in 0..=BLACK_HOLE_THRESHOLD {
             bhd.on_non_probe_lost((BLACK_HOLE_THRESHOLD as u64 + 1 + i as u64) * 2 + 1, 1400);
         }
         assert!(

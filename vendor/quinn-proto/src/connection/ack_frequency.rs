@@ -21,7 +21,7 @@ pub(super) struct AckFrequencyState {
 }
 
 impl AckFrequencyState {
-    pub(super) fn new(default_max_ack_delay: Duration) -> Self {
+    pub(super) const fn new(default_max_ack_delay: Duration) -> Self {
         Self {
             in_flight_ack_frequency_frame: None,
             next_outgoing_sequence_number: VarInt(0),
@@ -33,15 +33,18 @@ impl AckFrequencyState {
     }
 
     /// Returns the `max_ack_delay` that should be requested of the peer when sending an
-    /// ACK_FREQUENCY frame
+    /// `ACK_FREQUENCY` frame
     pub(super) fn candidate_max_ack_delay(
         &self,
         rtt: Duration,
         config: &AckFrequencyConfig,
         peer_params: &TransportParameters,
     ) -> Duration {
-        let min_ack_delay =
-            Duration::from_micros(peer_params.min_ack_delay.map_or(0, |x| x.into()));
+        let min_ack_delay = Duration::from_micros(
+            peer_params
+                .min_ack_delay
+                .map_or(0, std::convert::Into::into),
+        );
 
         // Use the peer's max_ack_delay if no custom max_ack_delay was provided in the config
         let candidate = config.max_ack_delay.unwrap_or(self.peer_max_ack_delay);
@@ -68,7 +71,7 @@ impl AckFrequencyState {
         }
     }
 
-    /// Returns the next sequence number for an ACK_FREQUENCY frame
+    /// Returns the next sequence number for an `ACK_FREQUENCY` frame
     pub(super) fn next_sequence_number(&mut self) -> VarInt {
         assert!(self.next_outgoing_sequence_number <= VarInt::MAX);
 
@@ -77,7 +80,7 @@ impl AckFrequencyState {
         seq
     }
 
-    /// Returns true if we should send an ACK_FREQUENCY frame
+    /// Returns true if we should send an `ACK_FREQUENCY` frame
     pub(super) fn should_send_ack_frequency(
         &self,
         rtt: Duration,
@@ -96,13 +99,13 @@ impl AckFrequencyState {
         error.abs() > MAX_RTT_ERROR
     }
 
-    /// Notifies the [`AckFrequencyState`] that a packet containing an ACK_FREQUENCY frame was sent
-    pub(super) fn ack_frequency_sent(&mut self, pn: u64, requested_max_ack_delay: Duration) {
+    /// Notifies the [`AckFrequencyState`] that a packet containing an `ACK_FREQUENCY` frame was sent
+    pub(super) const fn ack_frequency_sent(&mut self, pn: u64, requested_max_ack_delay: Duration) {
         self.in_flight_ack_frequency_frame = Some((pn, requested_max_ack_delay));
     }
 
-    /// Notifies the [`AckFrequencyState`] that a packet has been ACKed
-    pub(super) fn on_acked(&mut self, pn: u64) {
+    /// Notifies the [`AckFrequencyState`] that a packet has been `ACKed`
+    pub(super) const fn on_acked(&mut self, pn: u64) {
         match self.in_flight_ack_frequency_frame {
             Some((number, requested_max_ack_delay)) if number == pn => {
                 self.in_flight_ack_frequency_frame = None;
@@ -112,9 +115,9 @@ impl AckFrequencyState {
         }
     }
 
-    /// Notifies the [`AckFrequencyState`] that an ACK_FREQUENCY frame was received
+    /// Notifies the [`AckFrequencyState`] that an `ACK_FREQUENCY` frame was received
     ///
-    /// Updates the endpoint's params according to the payload of the ACK_FREQUENCY frame, or
+    /// Updates the endpoint's params according to the payload of the `ACK_FREQUENCY` frame, or
     /// returns an error in case the requested `max_ack_delay` is invalid.
     ///
     /// Returns `true` if the frame was processed and `false` if it was ignored because of being

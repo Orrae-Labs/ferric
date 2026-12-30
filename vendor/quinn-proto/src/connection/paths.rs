@@ -80,8 +80,8 @@ impl PathData {
                 .mtu_discovery_config
                 .as_ref()
                 .filter(|_| allow_mtud)
-                .map_or(
-                    MtuDiscovery::disabled(config.get_initial_mtu(), config.min_mtu),
+                .map_or_else(
+                    || MtuDiscovery::disabled(config.get_initial_mtu(), config.min_mtu),
                     |mtud_config| {
                         MtuDiscovery::new(
                             config.get_initial_mtu(),
@@ -145,12 +145,12 @@ impl PathData {
 
     /// Indicates whether we're a server that hasn't validated the peer's address and hasn't
     /// received enough data from the peer to permit sending `bytes_to_send` additional bytes
-    pub(super) fn anti_amplification_blocked(&self, bytes_to_send: u64) -> bool {
+    pub(super) const fn anti_amplification_blocked(&self, bytes_to_send: u64) -> bool {
         !self.validated && self.total_recvd * 3 < self.total_sent + bytes_to_send
     }
 
     /// Returns the path's current MTU
-    pub(super) fn current_mtu(&self) -> u16 {
+    pub(super) const fn current_mtu(&self) -> u16 {
         self.mtud.current_mtu()
     }
 
@@ -175,7 +175,7 @@ impl PathData {
         true
     }
 
-    pub(super) fn generation(&self) -> u64 {
+    pub(super) const fn generation(&self) -> u64 {
         self.generation
     }
 }
@@ -204,6 +204,7 @@ impl RttEstimator {
     }
 
     /// The current best RTT estimation.
+    #[must_use]
     pub fn get(&self) -> Duration {
         self.smoothed.unwrap_or(self.latest)
     }
@@ -212,12 +213,14 @@ impl RttEstimator {
     ///
     /// Takes the maximum of smoothed and latest RTT, as recommended
     /// in 6.1.2 of the recovery spec (draft 29).
+    #[must_use]
     pub fn conservative(&self) -> Duration {
         self.get().max(self.latest)
     }
 
     /// Minimum RTT registered so far for this estimator.
-    pub fn min(&self) -> Duration {
+    #[must_use]
+    pub const fn min(&self) -> Duration {
         self.min
     }
 
@@ -233,7 +236,7 @@ impl RttEstimator {
         // Based on RFC6298.
         if let Some(smoothed) = self.smoothed {
             let adjusted_rtt = if self.min + ack_delay <= self.latest {
-                self.latest - ack_delay
+                self.latest.saturating_sub(ack_delay)
             } else {
                 self.latest
             };
@@ -249,7 +252,7 @@ impl RttEstimator {
 }
 
 #[derive(Default)]
-pub(crate) struct PathResponses {
+pub(super) struct PathResponses {
     pending: Vec<PathResponse>,
 }
 
@@ -301,17 +304,17 @@ impl PathResponses {
         Some(response.token)
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
 }
 
 #[derive(Copy, Clone)]
 struct PathResponse {
-    /// The packet number the corresponding PATH_CHALLENGE was received in
+    /// The packet number the corresponding `PATH_CHALLENGE` was received in
     packet: u64,
     token: u64,
-    /// The address the corresponding PATH_CHALLENGE was received from
+    /// The address the corresponding `PATH_CHALLENGE` was received from
     remote: SocketAddr,
 }
 
@@ -332,7 +335,7 @@ pub(super) struct InFlight {
 }
 
 impl InFlight {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             bytes: 0,
             ack_eliciting: 0,

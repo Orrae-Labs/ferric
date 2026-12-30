@@ -191,7 +191,7 @@ macro_rules! common_set_tests {
 common_set_tests!(range_set, RangeSet);
 common_set_tests!(array_range_set, ArrayRangeSet);
 
-/// A very simple reference implementation of a RangeSet
+/// A very simple reference implementation of a `RangeSet`
 struct RefRangeSet {
     data: Vec<bool>,
 }
@@ -207,7 +207,7 @@ impl RefRangeSet {
         let mut last = false;
         let mut count = 0;
 
-        for v in self.data.iter() {
+        for v in &self.data {
             if !last && *v {
                 count += 1;
             }

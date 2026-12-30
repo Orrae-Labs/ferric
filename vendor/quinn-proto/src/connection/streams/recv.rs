@@ -57,21 +57,22 @@ impl Recv {
             ));
         }
 
-        if let Some(final_offset) = self.final_offset() {
-            if end > final_offset || (frame.fin && end != final_offset) {
-                debug!(end, final_offset, "final size error");
-                return Err(TransportError::FINAL_SIZE_ERROR(""));
-            }
+        if let Some(final_offset) = self.final_offset()
+            && (end > final_offset || (frame.fin && end != final_offset))
+        {
+            debug!(end, final_offset, "final size error");
+            return Err(TransportError::FINAL_SIZE_ERROR(""));
         }
 
         let new_bytes = self.credit_consumed_by(end, received, max_data)?;
 
         // Stopped streams don't need to wait for the actual data, they just need to know
         // how much there was.
-        if frame.fin && !self.stopped {
-            if let RecvState::Recv { ref mut size } = self.state {
-                *size = Some(end);
-            }
+        if frame.fin
+            && !self.stopped
+            && let RecvState::Recv { ref mut size } = self.state
+        {
+            *size = Some(end);
         }
 
         self.end = self.end.max(end);
@@ -109,7 +110,10 @@ impl Recv {
     /// transmission of the value is recommended. If the boolean value is
     /// `false` the new window should only be transmitted if a previous transmission
     /// had failed.
-    pub(super) fn max_stream_data(&mut self, stream_receive_window: u64) -> (u64, ShouldTransmit) {
+    pub(super) const fn max_stream_data(
+        &mut self,
+        stream_receive_window: u64,
+    ) -> (u64, ShouldTransmit) {
         let max_stream_data = self.assembler.bytes_read() + stream_receive_window;
 
         // Only announce a window update if it's significant enough
@@ -129,7 +133,7 @@ impl Recv {
     /// This will suppress enqueuing further `MAX_STREAM_DATA` frames unless
     /// either the previous transmission was not acknowledged or the window
     /// further increased.
-    pub(super) fn record_sent_max_stream_data(&mut self, sent_value: u64) {
+    pub(super) const fn record_sent_max_stream_data(&mut self, sent_value: u64) {
         if sent_value > self.sent_max_stream_data {
             self.sent_max_stream_data = sent_value;
         }
@@ -142,23 +146,23 @@ impl Recv {
     /// Implies that the sender might benefit from stream-level flow control updates, and we might
     /// need to issue connection-level flow control updates due to flow control budget use by this
     /// stream in the future, even if it's been stopped.
-    pub(super) fn final_offset_unknown(&self) -> bool {
+    pub(super) const fn final_offset_unknown(&self) -> bool {
         matches!(self.state, RecvState::Recv { size: None })
     }
 
     /// Whether stream-level flow control updates should be sent for this stream
-    pub(super) fn can_send_flow_control(&self) -> bool {
+    pub(super) const fn can_send_flow_control(&self) -> bool {
         // Stream-level flow control is redundant if the sender has already sent the whole stream,
         // and moot if we no longer want data on this stream.
         self.final_offset_unknown() && !self.stopped
     }
 
     /// Whether data is still being accepted from the peer
-    pub(super) fn is_receiving(&self) -> bool {
+    pub(super) const fn is_receiving(&self) -> bool {
         matches!(self.state, RecvState::Recv { .. })
     }
 
-    fn final_offset(&self) -> Option<u64> {
+    const fn final_offset(&self) -> Option<u64> {
         match self.state {
             RecvState::Recv { size } => size,
             RecvState::ResetRecvd { size, .. } => Some(size),
@@ -200,7 +204,7 @@ impl Recv {
         Ok(true)
     }
 
-    pub(super) fn reset_code(&self) -> Option<VarInt> {
+    pub(super) const fn reset_code(&self) -> Option<VarInt> {
         match self.state {
             RecvState::ResetRecvd { error_code, .. } => Some(error_code),
             _ => None,
@@ -265,11 +269,12 @@ impl<'a> Chunks<'a> {
             Entry::Vacant(_) => return Err(ReadableError::ClosedStream),
         };
 
-        let mut recv =
-            match get_or_insert_recv(streams.stream_receive_window)(entry.get_mut()).stopped {
-                true => return Err(ReadableError::ClosedStream),
-                false => entry.remove().unwrap().into_inner(), // this can't fail due to the previous get_or_insert_with
-            };
+        let mut recv = if get_or_insert_recv(streams.stream_receive_window)(entry.get_mut()).stopped
+        {
+            return Err(ReadableError::ClosedStream);
+        } else {
+            entry.remove().unwrap().into_inner()
+        };
 
         recv.assembler.ensure_ordering(ordered)?;
         Ok(Self {
@@ -284,7 +289,7 @@ impl<'a> Chunks<'a> {
 
     /// Next
     ///
-    /// Should call finalize() when done calling this.
+    /// Should call `finalize()` when done calling this.
     pub fn next(&mut self, max_length: usize) -> Result<Option<Chunk>, ReadError> {
         let rs = match self.state {
             ChunksState::Readable(ref mut rs) => rs,
@@ -350,7 +355,7 @@ impl<'a> Chunks<'a> {
 
     fn finalize_inner(&mut self) -> ShouldTransmit {
         let state = mem::replace(&mut self.state, ChunksState::Finalized);
-        if let ChunksState::Finalized = state {
+        if matches!(state, ChunksState::Finalized) {
             // Noop on repeated calls
             return ShouldTransmit(false);
         }

@@ -19,7 +19,7 @@ use recv::Recv;
 pub use recv::{Chunks, ReadError, ReadableError};
 
 mod send;
-pub(crate) use send::{ByteSlice, BytesArray};
+pub(super) use send::{ByteSlice, BytesArray};
 use send::{BytesSource, Send, SendState};
 pub use send::{FinishError, WriteError, Written};
 
@@ -32,7 +32,7 @@ pub struct Streams<'a> {
     pub(super) conn_state: &'a super::State,
 }
 
-impl<'a> Streams<'a> {
+impl Streams<'_> {
     /// Open a single stream if possible
     ///
     /// Returns `None` if the streams in the given direction are currently exhausted.
@@ -72,7 +72,8 @@ impl<'a> Streams<'a> {
     }
 
     /// The number of streams that may have unacknowledged data.
-    pub fn send_streams(&self) -> usize {
+    #[must_use]
+    pub const fn send_streams(&self) -> usize {
         self.state.send_streams
     }
 
@@ -81,7 +82,8 @@ impl<'a> Streams<'a> {
     /// Includes remotely initiated streams, which have not been accepted via [`accept`](Self::accept).
     /// These streams count against the respective concurrency limit reported by
     /// [`Connection::max_concurrent_streams`](super::Connection::max_concurrent_streams).
-    pub fn remote_open_streams(&self, dir: Dir) -> u64 {
+    #[must_use]
+    pub const fn remote_open_streams(&self, dir: Dir) -> u64 {
         // total opened - total closed = total opened - ( total permitted - total permitted unclosed )
         self.state.next_remote[dir as usize]
             - (self.state.max_remote[dir as usize]
@@ -188,7 +190,7 @@ pub struct SendStream<'a> {
     pub(super) conn_state: &'a super::State,
 }
 
-impl<'a> SendStream<'a> {
+impl SendStream<'_> {
     /// Send data on the given stream
     ///
     /// Returns the number of bytes successfully written.
@@ -352,7 +354,7 @@ impl<'a> SendStream<'a> {
             .get(&self.id)
             .ok_or(ClosedStream { _private: () })?;
 
-        Ok(stream.as_ref().map(|s| s.priority).unwrap_or_default())
+        Ok(stream.as_ref().map_or_default(|s| s.priority))
     }
 }
 
@@ -363,12 +365,12 @@ struct PendingStreamsQueue {
     /// interrupted while the stream still has some pending data. See `reinsert_pending()`.
     next: Option<PendingStream>,
     /// A monotonically decreasing counter, used to implement round-robin scheduling for streams of the same priority.
-    /// Underflowing is not a practical concern, as it is initialized to u64::MAX and only decremented by 1 in `push_pending`
+    /// Underflowing is not a practical concern, as it is initialized to `u64::MAX` and only decremented by 1 in `push_pending`
     recency: u64,
 }
 
 impl PendingStreamsQueue {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             streams: BinaryHeap::new(),
             next: None,
@@ -420,7 +422,7 @@ impl PendingStreamsQueue {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.streams.len() + self.next.is_some() as usize
+        self.streams.len() + usize::from(self.next.is_some())
     }
 }
 
@@ -492,7 +494,8 @@ pub struct ShouldTransmit(bool);
 
 impl ShouldTransmit {
     /// Returns whether a frame should be transmitted
-    pub fn should_transmit(self) -> bool {
+    #[must_use]
+    pub const fn should_transmit(self) -> bool {
         self.0
     }
 }

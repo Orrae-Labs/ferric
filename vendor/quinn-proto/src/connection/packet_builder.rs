@@ -27,118 +27,59 @@ pub(super) struct PacketBuilder {
     pub(super) _span: tracing::span::EnteredSpan,
 }
 
+/// What [`PacketBuilder::new`] needs to know about a packet
+pub(super) struct PacketStart {
+    pub(super) now: Instant,
+    pub(super) space_id: SpaceId,
+    pub(super) dst_cid: ConnectionId,
+    /// Length up to which the packet may fill the buffer
+    pub(super) buffer_capacity: usize,
+    /// Where the datagram of the packet starts in the buffer
+    pub(super) datagram_start: usize,
+    pub(super) ack_eliciting: bool,
+}
+
 impl PacketBuilder {
     /// Write a new packet header to `buffer` and determine the packet's properties
     ///
     /// Marks the connection drained and returns `None` if the confidentiality limit would be
     /// violated, or an Initial token leaves insufficient space for frames.
     pub(super) fn new(
-        now: Instant,
-        space_id: SpaceId,
-        dst_cid: ConnectionId,
+        start: PacketStart,
         buffer: &mut Vec<u8>,
-        buffer_capacity: usize,
-        datagram_start: usize,
-        ack_eliciting: bool,
         conn: &mut Connection,
     ) -> Option<Self> {
-        let version = conn.version;
-        // Initiate key update if we're approaching the confidentiality limit
-        let sent_with_keys = conn.spaces[space_id].sent_with_keys;
-        if space_id == SpaceId::Data {
-            if sent_with_keys >= conn.key_phase_size {
-                debug!("routine key update due to phase exhaustion");
-                conn.force_key_update();
-            }
-        } else {
-            let confidentiality_limit = conn.spaces[space_id]
-                .crypto
-                .as_ref()
-                .map_or_else(
-                    || &conn.zero_rtt_crypto.as_ref().unwrap().packet,
-                    |keys| &keys.packet.local,
-                )
-                .confidentiality_limit();
-            if sent_with_keys.saturating_add(1) == confidentiality_limit {
-                // We still have time to attempt a graceful close
-                conn.close_inner(
-                    now,
-                    Close::Connection(frame::ConnectionClose {
-                        error_code: TransportErrorCode::AEAD_LIMIT_REACHED,
-                        frame_type: None,
-                        reason: Bytes::from_static(b"confidentiality limit reached"),
-                    }),
-                )
-            } else if sent_with_keys > confidentiality_limit {
-                // Confidentiality limited violated and there's nothing we can do
-                conn.kill(
-                    TransportError::AEAD_LIMIT_REACHED("confidentiality limit reached").into(),
-                );
-                return None;
-            }
+        let PacketStart {
+            now,
+            space_id,
+            dst_cid,
+            buffer_capacity,
+            datagram_start,
+            ack_eliciting,
+        } = start;
+        if !Self::check_key_limits(now, space_id, conn) {
+            return None;
         }
 
         let space = &mut conn.spaces[space_id];
         let exact_number = match space_id {
             SpaceId::Data => conn.packet_number_filter.allocate(&mut conn.rng, space),
-            _ => space.get_tx_number(),
+            SpaceId::Initial | SpaceId::Handshake => space.get_tx_number(),
         };
 
         let span = trace_span!("send", space = ?space_id, pn = exact_number).entered();
 
         let number = PacketNumber::new(exact_number, space.largest_acked_packet.unwrap_or(0));
-        let header = match space_id {
-            SpaceId::Data if space.crypto.is_some() => Header::Short {
-                dst_cid,
-                number,
-                spin: if conn.spin_enabled {
-                    conn.spin
-                } else {
-                    conn.rng.random()
-                },
-                key_phase: conn.key_phase,
-            },
-            SpaceId::Data => Header::Long {
-                ty: LongType::ZeroRtt,
-                src_cid: conn.handshake_cid,
-                dst_cid,
-                number,
-                version,
-            },
-            SpaceId::Handshake => Header::Long {
-                ty: LongType::Handshake,
-                src_cid: conn.handshake_cid,
-                dst_cid,
-                number,
-                version,
-            },
-            SpaceId::Initial => Header::Initial(InitialHeader {
-                src_cid: conn.handshake_cid,
-                dst_cid,
-                token: match &conn.side {
-                    ConnectionSide::Client { token, .. } => token.clone(),
-                    ConnectionSide::Server { .. } => Bytes::new(),
-                },
-                number,
-                version,
-            }),
-        };
+        let header = Self::header(space_id, dst_cid, number, conn);
         let partial_encode = header.encode(buffer);
         if conn.peer_params.grease_quic_bit && conn.rng.random() {
-            buffer[partial_encode.start] ^= FIXED_BIT;
+            if let Some(first) = buffer.get_mut(partial_encode.start) {
+                *first ^= FIXED_BIT;
+            }
         }
 
-        let (sample_size, tag_len) = if let Some(ref crypto) = space.crypto {
-            (
-                crypto.header.local.sample_size(),
-                crypto.packet.local.tag_len(),
-            )
-        } else if space_id == SpaceId::Data {
-            let zero_rtt = conn.zero_rtt_crypto.as_ref().unwrap();
-            (zero_rtt.header.sample_size(), zero_rtt.packet.tag_len())
-        } else {
-            unreachable!();
-        };
+        let (header_crypto, packet_crypto) = conn.local_keys(space_id);
+        let (sample_size, tag_len) = (header_crypto.sample_size(), packet_crypto.tag_len());
 
         // Each packet must be large enough for header protection sampling, i.e. the combined
         // lengths of the encoded packet number and protected payload must be at least 4 bytes
@@ -190,6 +131,79 @@ impl PacketBuilder {
         })
     }
 
+    /// Update the keys or end the connection if many packets were sent with the same keys
+    ///
+    /// Returns whether another packet may be sent.
+    fn check_key_limits(now: Instant, space_id: SpaceId, conn: &mut Connection) -> bool {
+        // Initiate key update if we're approaching the confidentiality limit
+        let sent_with_keys = conn.spaces[space_id].sent_with_keys;
+        if space_id == SpaceId::Data {
+            if sent_with_keys >= conn.key_phase_size {
+                debug!("routine key update due to phase exhaustion");
+                conn.force_key_update();
+            }
+            return true;
+        }
+
+        let confidentiality_limit = conn.local_keys(space_id).1.confidentiality_limit();
+        if sent_with_keys.saturating_add(1) == confidentiality_limit {
+            // We still have time to attempt a graceful close
+            conn.close_inner(
+                now,
+                Close::Connection(frame::ConnectionClose {
+                    error_code: TransportErrorCode::AEAD_LIMIT_REACHED,
+                    frame_type: None,
+                    reason: Bytes::from_static(b"confidentiality limit reached"),
+                }),
+            );
+        } else if sent_with_keys > confidentiality_limit {
+            // Confidentiality limited violated and there's nothing we can do
+            conn.kill(TransportError::AEAD_LIMIT_REACHED("confidentiality limit reached").into());
+            return false;
+        }
+        true
+    }
+
+    fn header(
+        space_id: SpaceId,
+        dst_cid: ConnectionId,
+        number: PacketNumber,
+        conn: &mut Connection,
+    ) -> Header {
+        let (src_cid, version) = (conn.handshake_cid, conn.version);
+        let long = |ty| Header::Long {
+            ty,
+            src_cid,
+            dst_cid,
+            number,
+            version,
+        };
+        match space_id {
+            SpaceId::Data if conn.spaces.data.crypto.is_some() => Header::Short {
+                dst_cid,
+                number,
+                spin: if conn.spin_enabled {
+                    conn.spin
+                } else {
+                    conn.rng.random()
+                },
+                key_phase: conn.key_phase,
+            },
+            SpaceId::Data => long(LongType::ZeroRtt),
+            SpaceId::Handshake => long(LongType::Handshake),
+            SpaceId::Initial => Header::Initial(InitialHeader {
+                src_cid,
+                dst_cid,
+                token: match &conn.side {
+                    ConnectionSide::Client { token, .. } => token.clone(),
+                    ConnectionSide::Server { .. } => Bytes::new(),
+                },
+                number,
+                version,
+            }),
+        }
+    }
+
     /// Append the minimum amount of padding to the packet such that, after encryption, the
     /// enclosing datagram will occupy at least `min_size` bytes
     pub(super) fn pad_to(&mut self, min_size: u16) {
@@ -213,14 +227,14 @@ impl PacketBuilder {
         let exact_number = self.exact_number;
         let space_id = self.space;
         let (size, padded) = self.finish(conn, buffer);
-        let sent = match sent {
-            Some(sent) => sent,
-            None => return,
+        let Some(sent) = sent else {
+            return;
         };
 
-        let size = match padded || ack_eliciting {
-            true => size as u16,
-            false => 0,
+        let size = if padded || ack_eliciting {
+            u16::try_from(size).unwrap_or(u16::MAX)
+        } else {
+            0
         };
 
         let packet = SentPacket {
@@ -251,22 +265,14 @@ impl PacketBuilder {
     }
 
     /// Encrypt packet, returning the length of the packet and whether padding was added
-    pub(super) fn finish(self, conn: &mut Connection, buffer: &mut Vec<u8>) -> (usize, bool) {
+    pub(super) fn finish(self, conn: &Connection, buffer: &mut Vec<u8>) -> (usize, bool) {
         let pad = buffer.len() < self.min_size;
         if pad {
             trace!("PADDING * {}", self.min_size - buffer.len());
             buffer.resize(self.min_size, 0);
         }
 
-        let space = &conn.spaces[self.space];
-        let (header_crypto, packet_crypto) = if let Some(ref crypto) = space.crypto {
-            (&*crypto.header.local, &*crypto.packet.local)
-        } else if self.space == SpaceId::Data {
-            let zero_rtt = conn.zero_rtt_crypto.as_ref().unwrap();
-            (&*zero_rtt.header, &*zero_rtt.packet)
-        } else {
-            unreachable!("tried to send {:?} packet without keys", self.space);
-        };
+        let (header_crypto, packet_crypto) = conn.local_keys(self.space);
 
         debug_assert_eq!(
             packet_crypto.tag_len(),
@@ -276,7 +282,7 @@ impl PacketBuilder {
 
         buffer.resize(buffer.len() + packet_crypto.tag_len(), 0);
         let encode_start = self.partial_encode.start;
-        let packet_buf = &mut buffer[encode_start..];
+        let packet_buf = buffer.get_mut(encode_start..).unwrap_or_default();
         self.partial_encode.finish(
             packet_buf,
             header_crypto,

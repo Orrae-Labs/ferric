@@ -61,11 +61,12 @@ pub struct Bbr {
 
 impl Bbr {
     /// Construct a state using the given `config` and current time `now`
+    #[must_use]
     pub fn new(config: Arc<BbrConfig>, current_mtu: u16) -> Self {
         let initial_window = config.initial_window;
         Self {
             config,
-            current_mtu: current_mtu as u64,
+            current_mtu: u64::from(current_mtu),
             max_bandwidth: BandwidthEstimation::default(),
             acked_bytes: 0,
             mode: Mode::Startup,
@@ -81,7 +82,7 @@ impl Bbr {
             last_cycle_start: None,
             current_cycle_offset: 0,
             init_cwnd: initial_window,
-            min_cwnd: calculate_min_window(current_mtu as u64),
+            min_cwnd: calculate_min_window(u64::from(current_mtu)),
             prev_in_flight_count: 0,
             exit_probe_rtt_at: None,
             probe_rtt_last_started_at: None,
@@ -101,7 +102,7 @@ impl Bbr {
         }
     }
 
-    fn enter_startup_mode(&mut self) {
+    const fn enter_startup_mode(&mut self) {
         self.mode = Mode::Startup;
         self.pacing_gain = self.high_gain;
         self.cwnd_gain = self.high_cwnd_gain;
@@ -159,8 +160,7 @@ impl Bbr {
         // In most cases, the cycle is advanced after an RTT passes.
         let mut should_advance_gain_cycling = self
             .last_cycle_start
-            .map(|last_cycle_start| now.duration_since(last_cycle_start) > self.min_rtt)
-            .unwrap_or(false);
+            .is_some_and(|last_cycle_start| now.duration_since(last_cycle_start) > self.min_rtt);
         // If the pacing gain is above 1.0, the connection is trying to probe the
         // bandwidth by increasing the number of bytes in flight to at least
         // pacing_gain * BDP.  Make sure that it actually reaches the target, as
@@ -213,8 +213,7 @@ impl Bbr {
         !app_limited
             && self
                 .probe_rtt_last_started_at
-                .map(|last| now.saturating_duration_since(last) > Duration::from_secs(10))
-                .unwrap_or(true)
+                .is_none_or(|last| now.saturating_duration_since(last) > Duration::from_secs(10))
     }
 
     fn maybe_enter_or_exit_probe_rtt(
@@ -247,10 +246,10 @@ impl Bbr {
                     }
                 }
                 Some(exit_time) if is_round_start && now >= exit_time => {
-                    if !self.is_at_full_bandwidth {
-                        self.enter_startup_mode();
-                    } else {
+                    if self.is_at_full_bandwidth {
                         self.enter_probe_bandwidth_mode(now);
+                    } else {
+                        self.enter_startup_mode();
                     }
                 }
                 Some(_) => {}
@@ -264,7 +263,7 @@ impl Bbr {
         let bw = self.max_bandwidth.get_estimate();
         let bdp = self.min_rtt.as_micros() as u64 * bw;
         let bdpf = bdp as f64;
-        let cwnd = ((gain as f64 * bdpf) / 1_000_000f64) as u64;
+        let cwnd = ((f64::from(gain) * bdpf) / 1_000_000f64) as u64;
         // BDP estimate will be zero if no bandwidth samples are available yet.
         if cwnd == 0 {
             return self.init_cwnd;
@@ -285,7 +284,7 @@ impl Bbr {
         if bw == 0 {
             return;
         }
-        let target_rate = (bw as f64 * self.pacing_gain as f64) as u64;
+        let target_rate = (bw as f64 * f64::from(self.pacing_gain)) as u64;
         if self.is_at_full_bandwidth {
             self.pacing_rate = target_rate;
             return;
@@ -372,7 +371,7 @@ impl Bbr {
         if app_limited {
             return;
         }
-        let target = (self.bw_at_last_round as f64 * K_STARTUP_GROWTH_TARGET as f64) as u64;
+        let target = (self.bw_at_last_round as f64 * f64::from(K_STARTUP_GROWTH_TARGET)) as u64;
         let bw = self.max_bandwidth.get_estimate();
         if bw >= target {
             self.bw_at_last_round = bw;
@@ -382,7 +381,7 @@ impl Bbr {
         }
 
         self.round_wo_bw_gain += 1;
-        if self.round_wo_bw_gain >= K_ROUND_TRIPS_WITHOUT_GROWTH_BEFORE_EXITING_STARTUP as u64
+        if self.round_wo_bw_gain >= u64::from(K_ROUND_TRIPS_WITHOUT_GROWTH_BEFORE_EXITING_STARTUP)
             || (self.recovery_state.in_recovery())
         {
             self.is_at_full_bandwidth = true;
@@ -475,7 +474,7 @@ impl Controller for Bbr {
     }
 
     fn on_mtu_update(&mut self, new_mtu: u16) {
-        self.current_mtu = new_mtu as u64;
+        self.current_mtu = u64::from(new_mtu);
         self.min_cwnd = calculate_min_window(self.current_mtu);
         self.init_cwnd = self.config.initial_window.max(self.min_cwnd);
         self.cwnd = self.cwnd.max(self.min_cwnd);
@@ -513,7 +512,7 @@ impl BbrConfig {
     /// Default limit on the amount of outstanding data in bytes.
     ///
     /// Recommended value: `min(10 * max_datagram_size, max(2 * max_datagram_size, 14720))`
-    pub fn initial_window(&mut self, value: u64) -> &mut Self {
+    pub const fn initial_window(&mut self, value: u64) -> &mut Self {
         self.initial_window = value;
         self
     }
@@ -601,7 +600,7 @@ enum RecoveryState {
 }
 
 impl RecoveryState {
-    pub(super) fn in_recovery(&self) -> bool {
+    pub(super) const fn in_recovery(&self) -> bool {
         !matches!(self, Self::NotInRecovery)
     }
 }
@@ -612,16 +611,16 @@ struct LossState {
 }
 
 impl LossState {
-    pub(super) fn reset(&mut self) {
+    pub(super) const fn reset(&mut self) {
         self.lost_bytes = 0;
     }
 
-    pub(super) fn has_losses(&self) -> bool {
+    pub(super) const fn has_losses(&self) -> bool {
         self.lost_bytes != 0
     }
 }
 
-fn calculate_min_window(current_mtu: u64) -> u64 {
+const fn calculate_min_window(current_mtu: u64) -> u64 {
     4 * current_mtu
 }
 

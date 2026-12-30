@@ -13,8 +13,6 @@
 //! managing a single connection and all the related state (such as streams).
 
 // Fixes welcome:
-#![allow(clippy::cognitive_complexity)]
-#![allow(clippy::too_many_arguments)]
 
 use std::{
     fmt,
@@ -22,9 +20,10 @@ use std::{
     ops,
 };
 
+mod cast;
 mod cid_queue;
 pub mod coding;
-mod constant_time;
+mod per;
 mod range_set;
 #[cfg(test)]
 mod tests;
@@ -105,12 +104,14 @@ pub enum Side {
 impl Side {
     #[inline]
     /// Shorthand for `self == Side::Client`
+    #[must_use]
     pub fn is_client(self) -> bool {
         self == Self::Client
     }
 
     #[inline]
     /// Shorthand for `self == Side::Server`
+    #[must_use]
     pub fn is_server(self) -> bool {
         self == Self::Server
     }
@@ -137,13 +138,13 @@ pub enum Dir {
 
 impl Dir {
     fn iter() -> impl Iterator<Item = Self> {
-        [Self::Bi, Self::Uni].iter().cloned()
+        [Self::Bi, Self::Uni].iter().copied()
     }
 }
 
 impl fmt::Display for Dir {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use Dir::*;
+        use Dir::{Bi, Uni};
         f.pad(match *self {
             Bi => "bidirectional",
             Uni => "unidirectional",
@@ -176,12 +177,14 @@ impl fmt::Display for StreamId {
 }
 
 impl StreamId {
-    /// Create a new StreamId
-    pub fn new(initiator: Side, dir: Dir, index: u64) -> Self {
+    /// Create a new `StreamId`
+    #[must_use]
+    pub const fn new(initiator: Side, dir: Dir, index: u64) -> Self {
         Self((index << 2) | ((dir as u64) << 1) | initiator as u64)
     }
     /// Which side of a connection initiated the stream
-    pub fn initiator(self) -> Side {
+    #[must_use]
+    pub const fn initiator(self) -> Side {
         if self.0 & 0x1 == 0 {
             Side::Client
         } else {
@@ -189,18 +192,20 @@ impl StreamId {
         }
     }
     /// Which directions data flows in
-    pub fn dir(self) -> Dir {
+    #[must_use]
+    pub const fn dir(self) -> Dir {
         if self.0 & 0x2 == 0 { Dir::Bi } else { Dir::Uni }
     }
     /// Distinguishes streams of the same initiator and directionality
-    pub fn index(self) -> u64 {
+    #[must_use]
+    pub const fn index(self) -> u64 {
         self.0 >> 2
     }
 }
 
 impl From<StreamId> for VarInt {
     fn from(x: StreamId) -> Self {
-        unsafe { Self::from_u64_unchecked(x.0) }
+        Self(x.0)
     }
 }
 
@@ -221,7 +226,7 @@ impl coding::Codec for StreamId {
         VarInt::decode(buf).map(|x| Self(x.into_inner()))
     }
     fn encode<B: bytes::BufMut>(&self, buf: &mut B) {
-        VarInt::from_u64(self.0).unwrap().encode(buf);
+        VarInt::from(*self).encode(buf);
     }
 }
 

@@ -35,13 +35,15 @@ impl EndpointEvent {
     ///
     /// Useful for notifying an `Endpoint` that a `Connection` has been destroyed outside of the
     /// usual state machine flow, e.g. when being dropped by the user.
-    pub fn drained() -> Self {
+    #[must_use]
+    pub const fn drained() -> Self {
         Self(EndpointEventInner::Drained)
     }
 
     /// Determine whether this is the last event a `Connection` will emit
     ///
     /// Useful for determining when connection-related event loop state can be freed.
+    #[must_use]
     pub fn is_drained(&self) -> bool {
         self.0 == EndpointEventInner::Drained
     }
@@ -73,41 +75,44 @@ pub struct ConnectionId {
 
 impl ConnectionId {
     /// Construct cid from byte array
+    #[must_use]
     pub fn new(bytes: &[u8]) -> Self {
         debug_assert!(bytes.len() <= MAX_CID_SIZE);
-        let mut res = Self {
-            len: bytes.len() as u8,
+        let mut cid = Self {
+            len: 0,
             bytes: [0; MAX_CID_SIZE],
         };
-        res.bytes[..bytes.len()].copy_from_slice(bytes);
-        res
+        for (slot, byte) in cid.bytes.iter_mut().zip(bytes) {
+            *slot = *byte;
+            cid.len += 1;
+        }
+        cid
     }
 
     /// Constructs cid by reading `len` bytes from a `Buf`
     ///
-    /// Callers need to assure that `buf.remaining() >= len`
+    /// Callers need to assure that `buf.remaining() >= len`, and that `len` is at most 20
     pub fn from_buf(buf: &mut (impl Buf + ?Sized), len: usize) -> Self {
         debug_assert!(len <= MAX_CID_SIZE);
-        let mut res = Self {
-            len: len as u8,
-            bytes: [0; MAX_CID_SIZE],
-        };
-        buf.copy_to_slice(&mut res[..len]);
-        res
+        let mut bytes = [0; MAX_CID_SIZE];
+        let bytes = bytes.get_mut(..len).unwrap_or_default();
+        buf.copy_to_slice(bytes);
+        Self::new(bytes)
     }
 
     /// Decode from long header format
     pub(crate) fn decode_long(buf: &mut impl Buf) -> Option<Self> {
-        let len = buf.get::<u8>().ok()? as usize;
-        match len > MAX_CID_SIZE || buf.remaining() < len {
-            false => Some(Self::from_buf(buf, len)),
-            true => None,
+        let len = usize::from(buf.get::<u8>().ok()?);
+        if len > MAX_CID_SIZE || buf.remaining() < len {
+            None
+        } else {
+            Some(Self::from_buf(buf, len))
         }
     }
 
     /// Encode in long header format
     pub(crate) fn encode_long(&self, buf: &mut impl BufMut) {
-        buf.put_u8(self.len() as u8);
+        buf.put_u8(self.len);
         buf.put_slice(self);
     }
 }
@@ -115,19 +120,15 @@ impl ConnectionId {
 impl ::std::ops::Deref for ConnectionId {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.bytes[0..self.len as usize]
-    }
-}
-
-impl ::std::ops::DerefMut for ConnectionId {
-    fn deref_mut(&mut self) -> &mut [u8] {
-        &mut self.bytes[0..self.len as usize]
+        self.bytes
+            .get(..usize::from(self.len))
+            .unwrap_or(&self.bytes)
     }
 }
 
 impl fmt::Debug for ConnectionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.bytes[0..self.len as usize].fmt(f)
+        (**self).fmt(f)
     }
 }
 
@@ -154,8 +155,9 @@ pub enum EcnCodepoint {
 
 impl EcnCodepoint {
     /// Create new object from the given bits
-    pub fn from_bits(x: u8) -> Option<Self> {
-        use EcnCodepoint::*;
+    #[must_use]
+    pub const fn from_bits(x: u8) -> Option<Self> {
+        use EcnCodepoint::{Ce, Ect0, Ect1};
         Some(match x & 0b11 {
             0b10 => Ect0,
             0b01 => Ect1,
@@ -167,7 +169,8 @@ impl EcnCodepoint {
     }
 
     /// Returns whether the codepoint is a CE, signalling that congestion was experienced
-    pub fn is_ce(self) -> bool {
+    #[must_use]
+    pub const fn is_ce(self) -> bool {
         matches!(self, Self::Ce)
     }
 }

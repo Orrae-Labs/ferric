@@ -18,6 +18,10 @@ pub type Result<T> = ::std::result::Result<T, UnexpectedEnd>;
 /// Infallible encoding and decoding of QUIC primitives
 pub trait Codec: Sized {
     /// Decode a `Self` from the provided buffer, if the buffer is large enough
+    ///
+    /// # Errors
+    ///
+    /// If the buffer ends too early.
     fn decode<B: Buf>(buf: &mut B) -> Result<Self>;
     /// Append the encoding of `self` to the provided buffer
     fn encode<B: BufMut>(&self, buf: &mut B);
@@ -116,6 +120,9 @@ impl<T: Buf> BufExt for T {
 
 pub(crate) trait BufMutExt {
     fn write<T: Codec>(&mut self, x: T);
+    /// Writes `x` as a [`VarInt`], or its largest value if `x` is larger
+    ///
+    /// Only the limits of flow control can become that large, and a lower limit is always right.
     fn write_var(&mut self, x: u64);
 }
 
@@ -125,6 +132,6 @@ impl<T: BufMut> BufMutExt for T {
     }
 
     fn write_var(&mut self, x: u64) {
-        VarInt::from_u64(x).unwrap().encode(self);
+        VarInt::from_u64(x).unwrap_or(VarInt::MAX).encode(self);
     }
 }

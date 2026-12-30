@@ -117,7 +117,7 @@ macro_rules! make_struct {
         // supplied by a peer.
         impl TransportParameters {
             /// Standard defaults, used if the peer does not supply a given parameter.
-            pub(crate) fn default() -> Self {
+            pub(crate) const fn default() -> Self {
                 Self {
                     $($name: VarInt::from_u32($default),)*
 
@@ -206,8 +206,8 @@ impl TransportParameters {
 
     /// Maximum number of CIDs to issue to this peer
     ///
-    /// Consider both a) the active_connection_id_limit from the other end; and
-    /// b) LOC_CID_COUNT used locally
+    /// Consider both a) the `active_connection_id_limit` from the other end; and
+    /// b) `LOC_CID_COUNT` used locally
     pub(crate) fn issue_cids_limit(&self) -> u64 {
         self.active_connection_id_limit.0.min(LOC_CID_COUNT)
     }
@@ -342,7 +342,7 @@ impl TransportParameters {
                 TransportParameterId::PreferredAddress => {
                     if let Some(ref x) = self.preferred_address {
                         w.write_var(id as u64);
-                        w.write_var(x.wire_size() as u64);
+                        w.write_var(u64::from(x.wire_size()));
                         x.write(w);
                     }
                 }
@@ -439,7 +439,7 @@ impl TransportParameters {
 
             match id {
                 TransportParameterId::OriginalDestinationConnectionId => {
-                    decode_cid(len, &mut params.original_dst_cid, r)?
+                    decode_cid(len, &mut params.original_dst_cid, r)?;
                 }
                 TransportParameterId::StatelessResetToken => {
                     if len != 16 || params.stateless_reset_token.is_some() {
@@ -462,10 +462,10 @@ impl TransportParameters {
                     params.preferred_address = Some(PreferredAddress::read(&mut r.take(len))?);
                 }
                 TransportParameterId::InitialSourceConnectionId => {
-                    decode_cid(len, &mut params.initial_src_cid, r)?
+                    decode_cid(len, &mut params.initial_src_cid, r)?;
                 }
                 TransportParameterId::RetrySourceConnectionId => {
-                    decode_cid(len, &mut params.retry_src_cid, r)?
+                    decode_cid(len, &mut params.retry_src_cid, r)?;
                 }
                 TransportParameterId::MaxDatagramFrameSize => {
                     if len > 8 || params.max_datagram_frame_size.is_some() {
@@ -766,13 +766,13 @@ mod test {
             StepRng(1),
             StepRng(27),
             StepRng(31),
-            StepRng(u32::MAX as u64),
-            StepRng(u32::MAX as u64 - 1),
-            StepRng(u32::MAX as u64 + 1),
-            StepRng(u32::MAX as u64 - 27),
-            StepRng(u32::MAX as u64 + 27),
-            StepRng(u32::MAX as u64 - 31),
-            StepRng(u32::MAX as u64 + 31),
+            StepRng(u64::from(u32::MAX)),
+            StepRng(u64::from(u32::MAX) - 1),
+            StepRng(u64::from(u32::MAX) + 1),
+            StepRng(u64::from(u32::MAX) - 27),
+            StepRng(u64::from(u32::MAX) + 27),
+            StepRng(u64::from(u32::MAX) - 31),
+            StepRng(u64::from(u32::MAX) + 31),
             StepRng(u64::MAX),
             StepRng(u64::MAX - 1),
             StepRng(u64::MAX - 27),
@@ -787,7 +787,7 @@ mod test {
         ];
         for rng in &mut rngs {
             let id = ReservedTransportParameter::generate_reserved_id(rng);
-            assert!(id.0 % 31 == 27)
+            assert_eq!(id.0 % 31, 27);
         }
     }
 
@@ -829,22 +829,22 @@ mod test {
         let mut buf = Vec::new();
         let reserved_parameter = ReservedTransportParameter::random(&mut rand::rng());
         assert!(reserved_parameter.payload_len < ReservedTransportParameter::MAX_PAYLOAD_LEN);
-        assert!(reserved_parameter.id.0 % 31 == 27);
+        assert_eq!(reserved_parameter.id.0 % 31, 27);
 
         reserved_parameter.write(&mut buf);
-        assert!(!buf.is_empty());
+        assert_ne!(buf, [] as [u8; 0]);
         let read_params = TransportParameters::read(Side::Server, &mut buf.as_slice()).unwrap();
         assert_eq!(read_params, TransportParameters::default());
     }
 
     #[test]
     fn read_semantic_validation() {
-        #[allow(clippy::type_complexity)]
+        #[expect(clippy::type_complexity)]
         let illegal_params_builders: Vec<Box<dyn FnMut(&mut TransportParameters)>> = vec![
             Box::new(|t| {
                 // This min_ack_delay is bigger than max_ack_delay!
                 let min_ack_delay = t.max_ack_delay.0 * 1_000 + 1;
-                t.min_ack_delay = Some(VarInt::from_u64(min_ack_delay).unwrap())
+                t.min_ack_delay = Some(VarInt::from_u64(min_ack_delay).unwrap());
             }),
             Box::new(|t| {
                 // Preferred address can only be sent by senders (and we are reading the transport
@@ -854,7 +854,7 @@ mod test {
                     address_v6: None,
                     connection_id: ConnectionId::new(&[]),
                     stateless_reset_token: [0xab; RESET_TOKEN_SIZE].into(),
-                })
+                });
             }),
         ];
 

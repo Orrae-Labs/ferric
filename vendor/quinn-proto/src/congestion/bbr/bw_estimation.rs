@@ -4,7 +4,7 @@ use super::min_max::MinMax;
 use crate::{Duration, Instant};
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct BandwidthEstimation {
+pub(super) struct BandwidthEstimation {
     total_acked: u64,
     prev_total_acked: u64,
     acked_time: Option<Instant>,
@@ -18,7 +18,7 @@ pub(crate) struct BandwidthEstimation {
 }
 
 impl BandwidthEstimation {
-    pub(crate) fn on_sent(&mut self, now: Instant, bytes: u64) {
+    pub(crate) const fn on_sent(&mut self, now: Instant, bytes: u64) {
         self.prev_total_sent = self.total_sent;
         self.total_sent += bytes;
         self.prev_sent_time = self.sent_time;
@@ -67,15 +67,15 @@ impl BandwidthEstimation {
         }
     }
 
-    pub(crate) fn bytes_acked_this_window(&self) -> u64 {
+    pub(crate) const fn bytes_acked_this_window(&self) -> u64 {
         self.total_acked - self.acked_at_last_window
     }
 
-    pub(crate) fn end_acks(&mut self, _current_round: u64, _app_limited: bool) {
+    pub(crate) const fn end_acks(&mut self, _current_round: u64, _app_limited: bool) {
         self.acked_at_last_window = self.total_acked;
     }
 
-    pub(crate) fn get_estimate(&self) -> u64 {
+    pub(crate) const fn get_estimate(&self) -> u64 {
         self.max_filter.get()
     }
 

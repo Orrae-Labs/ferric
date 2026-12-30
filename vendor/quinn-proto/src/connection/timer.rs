@@ -1,7 +1,7 @@
 use crate::Instant;
 
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq)]
-pub(crate) enum Timer {
+pub(super) enum Timer {
     /// When to send an ack-eliciting probe packet or declare unacked packets lost
     LossDetection = 0,
     /// When to close the connection after no activity
@@ -16,7 +16,7 @@ pub(crate) enum Timer {
     KeepAlive = 5,
     /// When pacing will allow us to send a packet
     Pacing = 6,
-    /// When to invalidate old CID and proactively push new one via NEW_CONNECTION_ID frame
+    /// When to invalidate old CID and proactively push new one via `NEW_CONNECTION_ID` frame
     PushNewCid = 7,
     /// When to send an immediate ACK if there are unacked ack-eliciting packets of the peer
     MaxAckDelay = 8,
@@ -38,21 +38,27 @@ impl Timer {
 
 /// A table of data associated with each distinct kind of `Timer`
 #[derive(Debug, Copy, Clone, Default)]
-pub(crate) struct TimerTable {
-    data: [Option<Instant>; 10],
+pub(super) struct TimerTable {
+    data: [Option<Instant>; Timer::VALUES.len()],
 }
 
 impl TimerTable {
     pub(super) fn set(&mut self, timer: Timer, time: Instant) {
-        self.data[timer as usize] = Some(time);
+        self.replace(timer, Some(time));
     }
 
     pub(super) fn get(&self, timer: Timer) -> Option<Instant> {
-        self.data[timer as usize]
+        self.data.get(timer as usize).copied().flatten()
     }
 
     pub(super) fn stop(&mut self, timer: Timer) {
-        self.data[timer as usize] = None;
+        self.replace(timer, None);
+    }
+
+    fn replace(&mut self, timer: Timer, time: Option<Instant>) {
+        if let Some(slot) = self.data.get_mut(timer as usize) {
+            *slot = time;
+        }
     }
 
     pub(super) fn next_timeout(&self) -> Option<Instant> {
@@ -60,6 +66,6 @@ impl TimerTable {
     }
 
     pub(super) fn is_expired(&self, timer: Timer, after: Instant) -> bool {
-        self.data[timer as usize].is_some_and(|x| x <= after)
+        self.get(timer).is_some_and(|x| x <= after)
     }
 }

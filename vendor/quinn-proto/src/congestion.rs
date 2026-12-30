@@ -14,14 +14,14 @@ pub use cubic::{Cubic, CubicConfig};
 /// Common interface for different congestion controllers
 pub trait Controller: Send + Sync {
     /// One or more packets were just sent
-    #[allow(unused_variables)]
+    #[expect(unused_variables)]
     fn on_sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64) {}
 
     /// Packet deliveries were confirmed
     ///
     /// `app_limited` indicates whether the connection was blocked on outgoing
     /// application data prior to receiving these acknowledgements.
-    #[allow(unused_variables)]
+    #[expect(unused_variables)]
     fn on_ack(
         &mut self,
         now: Instant,
@@ -33,7 +33,7 @@ pub trait Controller: Send + Sync {
     }
 
     /// Packets are acked in batches, all with the same `now` argument. This indicates one of those batches has completed.
-    #[allow(unused_variables)]
+    #[expect(unused_variables)]
     fn on_end_acks(
         &mut self,
         now: Instant,

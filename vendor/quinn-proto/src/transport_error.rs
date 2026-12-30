@@ -38,7 +38,7 @@ impl From<Code> for Error {
         Self {
             code: x,
             frame: None,
-            reason: "".to_string(),
+            reason: String::new(),
         }
     }
 }
@@ -49,6 +49,7 @@ pub struct Code(u64);
 
 impl Code {
     /// Create QUIC error code from TLS alert code
+    #[must_use]
     pub fn crypto(code: u8) -> Self {
         Self(0x100 | u64::from(code))
     }
@@ -59,7 +60,7 @@ impl coding::Codec for Code {
         Ok(Self(buf.get_var()?))
     }
     fn encode<B: BufMut>(&self, buf: &mut B) {
-        buf.write_var(self.0)
+        buf.write_var(self.0);
     }
 }
 
@@ -71,7 +72,7 @@ impl From<Code> for u64 {
 
 macro_rules! errors {
     {$($name:ident($val:expr) $desc:expr;)*} => {
-        #[allow(non_snake_case, unused)]
+        #[expect(non_snake_case, unused)]
         impl Error {
             $(
             pub(crate) fn $name<T>(reason: T) -> Self where T: Into<String> {
@@ -84,6 +85,7 @@ macro_rules! errors {
             )*
         }
 
+        #[expect(clippy::doc_markdown, reason = "the descriptions are also shown as plain text")]
         impl Code {
             $(#[doc = $desc] pub const $name: Self = Code($val);)*
         }
@@ -92,7 +94,7 @@ macro_rules! errors {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 match self.0 {
                     $($val => f.write_str(stringify!($name)),)*
-                    x if (0x100..0x200).contains(&x) => write!(f, "Code::crypto({:02x})", self.0 as u8),
+                    x if (0x100..0x200).contains(&x) => write!(f, "Code::crypto({:02x})", x & 0xff),
                     _ => write!(f, "Code({:x})", self.0),
                 }
             }

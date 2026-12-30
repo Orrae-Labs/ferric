@@ -14,7 +14,7 @@ pub struct RangeSet(BTreeMap<u64, u64>);
 
 impl RangeSet {
     pub fn new() -> Self {
-        Default::default()
+        Self::default()
     }
 
     pub fn contains(&self, x: u64) -> bool {
@@ -32,11 +32,11 @@ impl RangeSet {
                     // Extend existing
                     self.0.remove(&start);
                     let mut new_end = x + 1;
-                    if let Some((next_start, next_end)) = self.succ(x) {
-                        if next_start == new_end {
-                            self.0.remove(&next_start);
-                            new_end = next_end;
-                        }
+                    if let Some((next_start, next_end)) = self.succ(x)
+                        && next_start == new_end
+                    {
+                        self.0.remove(&next_start);
+                        new_end = next_end;
                     }
                     self.0.insert(start, new_end);
                     return true;
@@ -45,11 +45,11 @@ impl RangeSet {
             }
         }
         let mut new_end = x + 1;
-        if let Some((next_start, next_end)) = self.succ(x) {
-            if next_start == new_end {
-                self.0.remove(&next_start);
-                new_end = next_end;
-            }
+        if let Some((next_start, next_end)) = self.succ(x)
+            && next_start == new_end
+        {
+            self.0.remove(&next_start);
+            new_end = next_end;
         }
         self.0.insert(x, new_end);
         true
@@ -145,10 +145,10 @@ impl RangeSet {
             range.start = range.start.min(prev_start);
             let replaced_end = range.end.min(prev_end);
             range.end = range.end.max(prev_end);
-            if replaced_start != replaced_end {
-                Some(replaced_start..replaced_end)
-            } else {
+            if replaced_start == replaced_end {
                 None
+            } else {
+                Some(replaced_start..replaced_end)
             }
         } else {
             None

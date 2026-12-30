@@ -24,7 +24,7 @@ pub mod rustls;
 
 /// A cryptographic session (commonly TLS)
 pub trait Session: Send + Sync + 'static {
-    /// Create the initial set of keys given the client's initial destination ConnectionId
+    /// Create the initial set of keys given the client's initial destination `ConnectionId`
     fn initial_keys(&self, dst_cid: &ConnectionId, side: Side) -> Keys;
 
     /// Get data negotiated during the handshake, if available
@@ -81,7 +81,7 @@ pub trait Session: Send + Sync + 'static {
     /// from the [Session]'s secrets, using `label` and `context` for domain
     /// separation.
     ///
-    /// This function will fail, returning [ExportKeyingMaterialError],
+    /// This function will fail, returning [`ExportKeyingMaterialError`],
     /// if the requested output length is too large.
     fn export_keying_material(
         &self,
@@ -120,7 +120,7 @@ pub trait ClientConfig: Send + Sync {
 
 /// Server-side configuration for the crypto protocol
 pub trait ServerConfig: Send + Sync {
-    /// Create the initial set of keys given the client's initial destination ConnectionId
+    /// Create the initial set of keys given the client's initial destination `ConnectionId`
     fn initial_keys(
         &self,
         version: u32,
@@ -141,8 +141,16 @@ pub trait ServerConfig: Send + Sync {
 /// Keys used to protect packet payloads
 pub trait PacketKey: Send + Sync {
     /// Encrypt the packet payload with the given packet number
+    ///
+    /// # Panics
+    ///
+    /// If `buf` is too short for the header and the tag.
     fn encrypt(&self, packet: u64, buf: &mut [u8], header_len: usize);
     /// Decrypt the packet payload with the given packet number
+    ///
+    /// # Errors
+    ///
+    /// If the packet is not authentic.
     fn decrypt(
         &self,
         packet: u64,
@@ -161,8 +169,18 @@ pub trait PacketKey: Send + Sync {
 /// Keys used to protect packet headers
 pub trait HeaderKey: Send + Sync {
     /// Decrypt the given packet's header
-    fn decrypt(&self, pn_offset: usize, packet: &mut [u8]);
+    ///
+    /// # Errors
+    ///
+    /// If the packet has no byte before `pn_offset`, or is too short for the sample, which starts
+    /// 4 bytes after `pn_offset`.
+    fn decrypt(&self, pn_offset: usize, packet: &mut [u8]) -> Result<(), CryptoError>;
     /// Encrypt the given packet's header
+    ///
+    /// # Panics
+    ///
+    /// If the packet has no byte before `pn_offset`, or is too short for the sample, which starts
+    /// 4 bytes after `pn_offset`.
     fn encrypt(&self, pn_offset: usize, packet: &mut [u8]);
     /// The sample size used for this key's algorithm
     fn sample_size(&self) -> usize;
@@ -178,7 +196,7 @@ pub trait HmacKey: Send + Sync {
     fn verify(&self, data: &[u8], signature: &[u8]) -> Result<(), CryptoError>;
 }
 
-/// Error returned by [Session::export_keying_material].
+/// Error returned by [`Session::export_keying_material`].
 ///
 /// This error occurs if the requested output length is too large.
 #[derive(Debug, PartialEq, Eq)]
@@ -187,7 +205,11 @@ pub struct ExportKeyingMaterialError;
 /// A pseudo random key for HKDF
 pub trait HandshakeTokenKey: Send + Sync {
     /// Derive AEAD using hkdf
-    fn aead_from_hkdf(&self, random_bytes: &[u8]) -> Box<dyn AeadKey>;
+    ///
+    /// # Errors
+    ///
+    /// If the cryptographic library fails.
+    fn aead_from_hkdf(&self, random_bytes: &[u8]) -> Result<Box<dyn AeadKey>, CryptoError>;
 }
 
 /// A key for sealing data with AEAD-based algorithms

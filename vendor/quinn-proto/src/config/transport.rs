@@ -53,13 +53,13 @@ impl TransportConfig {
     ///
     /// Worst-case memory use is directly proportional to `max_concurrent_bidi_streams *
     /// stream_receive_window`, with an upper bound proportional to `receive_window`.
-    pub fn max_concurrent_bidi_streams(&mut self, value: VarInt) -> &mut Self {
+    pub const fn max_concurrent_bidi_streams(&mut self, value: VarInt) -> &mut Self {
         self.max_concurrent_bidi_streams = value;
         self
     }
 
     /// Variant of `max_concurrent_bidi_streams` affecting unidirectional streams
-    pub fn max_concurrent_uni_streams(&mut self, value: VarInt) -> &mut Self {
+    pub const fn max_concurrent_uni_streams(&mut self, value: VarInt) -> &mut Self {
         self.max_concurrent_uni_streams = value;
         self
     }
@@ -99,7 +99,7 @@ impl TransportConfig {
     /// stream doesn't monopolize receive buffers, which may otherwise occur if the application
     /// chooses not to read from a large stream for a time while still requiring data on other
     /// streams.
-    pub fn stream_receive_window(&mut self, value: VarInt) -> &mut Self {
+    pub const fn stream_receive_window(&mut self, value: VarInt) -> &mut Self {
         self.stream_receive_window = value;
         self
     }
@@ -110,7 +110,7 @@ impl TransportConfig {
     /// This should be set to at least the expected connection latency multiplied by the maximum
     /// desired throughput. Larger values can be useful to allow maximum throughput within a
     /// stream while another is blocked.
-    pub fn receive_window(&mut self, value: VarInt) -> &mut Self {
+    pub const fn receive_window(&mut self, value: VarInt) -> &mut Self {
         self.receive_window = value;
         self
     }
@@ -127,7 +127,7 @@ impl TransportConfig {
     ///
     /// The limit counts bytes accepted from application buffers. Slices of larger allocations can
     /// retain more memory than this limit accounts for.
-    pub fn send_window(&mut self, value: u64) -> &mut Self {
+    pub const fn send_window(&mut self, value: u64) -> &mut Self {
         self.send_window = value;
         self
     }
@@ -142,27 +142,27 @@ impl TransportConfig {
     ///
     /// Disabling fairness can reduce fragmentation and protocol overhead for workloads that use
     /// many small streams.
-    pub fn send_fairness(&mut self, value: bool) -> &mut Self {
+    pub const fn send_fairness(&mut self, value: bool) -> &mut Self {
         self.send_fairness = value;
         self
     }
 
     /// Maximum reordering in packet number space before FACK style loss detection considers a
     /// packet lost. Should not be less than 3, per RFC5681.
-    pub fn packet_threshold(&mut self, value: u32) -> &mut Self {
+    pub const fn packet_threshold(&mut self, value: u32) -> &mut Self {
         self.packet_threshold = value;
         self
     }
 
     /// Maximum reordering in time space before time based loss detection considers a packet lost,
     /// as a factor of RTT
-    pub fn time_threshold(&mut self, value: f32) -> &mut Self {
+    pub const fn time_threshold(&mut self, value: f32) -> &mut Self {
         self.time_threshold = value;
         self
     }
 
     /// The RTT used before an RTT sample is taken
-    pub fn initial_rtt(&mut self, value: Duration) -> &mut Self {
+    pub const fn initial_rtt(&mut self, value: Duration) -> &mut Self {
         self.initial_rtt = value;
         self
     }
@@ -206,7 +206,7 @@ impl TransportConfig {
     /// Specifies the MTU discovery config (see [`MtuDiscoveryConfig`] for details).
     ///
     /// Enabled by default.
-    pub fn mtu_discovery_config(&mut self, value: Option<MtuDiscoveryConfig>) -> &mut Self {
+    pub const fn mtu_discovery_config(&mut self, value: Option<MtuDiscoveryConfig>) -> &mut Self {
         self.mtu_discovery_config = value;
         self
     }
@@ -220,7 +220,7 @@ impl TransportConfig {
     /// well as the total size of stream write bursts can be inferred by observers under certain
     /// conditions. This analysis requires either an uncongested connection or application datagrams
     /// too large to be coalesced.
-    pub fn pad_to_mtu(&mut self, value: bool) -> &mut Self {
+    pub const fn pad_to_mtu(&mut self, value: bool) -> &mut Self {
         self.pad_to_mtu = value;
         self
     }
@@ -233,13 +233,13 @@ impl TransportConfig {
     /// Defaults to `None`, which disables controlling the peer's acknowledgement frequency. Even
     /// if set to `None`, the local side still supports the acknowledgement frequency QUIC
     /// extension and may use it in other ways.
-    pub fn ack_frequency_config(&mut self, value: Option<AckFrequencyConfig>) -> &mut Self {
+    pub const fn ack_frequency_config(&mut self, value: Option<AckFrequencyConfig>) -> &mut Self {
         self.ack_frequency_config = value;
         self
     }
 
     /// Number of consecutive PTOs after which network is considered to be experiencing persistent congestion.
-    pub fn persistent_congestion_threshold(&mut self, value: u32) -> &mut Self {
+    pub const fn persistent_congestion_threshold(&mut self, value: u32) -> &mut Self {
         self.persistent_congestion_threshold = value;
         self
     }
@@ -249,15 +249,15 @@ impl TransportConfig {
     /// Keep-alive packets prevent an inactive but otherwise healthy connection from timing out.
     ///
     /// `None` to disable, which is the default. Only one side of any given connection needs keep-alive
-    /// enabled for the connection to be preserved. Must be set lower than the idle_timeout of both
+    /// enabled for the connection to be preserved. Must be set lower than the `idle_timeout` of both
     /// peers to be effective.
-    pub fn keep_alive_interval(&mut self, value: Option<Duration>) -> &mut Self {
+    pub const fn keep_alive_interval(&mut self, value: Option<Duration>) -> &mut Self {
         self.keep_alive_interval = value;
         self
     }
 
     /// Maximum quantity of out-of-order crypto layer data to buffer
-    pub fn crypto_buffer_size(&mut self, value: usize) -> &mut Self {
+    pub const fn crypto_buffer_size(&mut self, value: usize) -> &mut Self {
         self.crypto_buffer_size = value;
         self
     }
@@ -266,7 +266,7 @@ impl TransportConfig {
     ///
     /// This allows passive observers to easily judge the round trip time of a connection, which can
     /// be useful for network administration but sacrifices a small amount of privacy.
-    pub fn allow_spin(&mut self, value: bool) -> &mut Self {
+    pub const fn allow_spin(&mut self, value: bool) -> &mut Self {
         self.allow_spin = value;
         self
     }
@@ -279,7 +279,7 @@ impl TransportConfig {
     /// exceeds this value, old datagrams are dropped until it is no longer exceeded.
     ///
     /// The amount of payload data buffered may be smaller than `value` due to overhead.
-    pub fn datagram_receive_buffer_size(&mut self, value: Option<usize>) -> &mut Self {
+    pub const fn datagram_receive_buffer_size(&mut self, value: Option<usize>) -> &mut Self {
         self.datagram_receive_buffer_size = value;
         self
     }
@@ -292,17 +292,17 @@ impl TransportConfig {
     /// sent, older datagrams are dropped until sufficient space is available.
     ///
     /// The amount of payload data buffered may be smaller than `value` due to overhead.
-    pub fn datagram_send_buffer_size(&mut self, value: usize) -> &mut Self {
+    pub const fn datagram_send_buffer_size(&mut self, value: usize) -> &mut Self {
         self.datagram_send_buffer_size = value;
         self
     }
 
     /// Whether to force every packet number to be used
     ///
-    /// By default, packet numbers are occasionally skipped to ensure peers aren't ACKing packets
+    /// By default, packet numbers are occasionally skipped to ensure peers aren't `ACKing` packets
     /// before they see them.
     #[cfg(test)]
-    pub(crate) fn deterministic_packet_numbers(&mut self, enabled: bool) -> &mut Self {
+    pub(crate) const fn deterministic_packet_numbers(&mut self, enabled: bool) -> &mut Self {
         self.deterministic_packet_numbers = enabled;
         self
     }
@@ -336,7 +336,7 @@ impl TransportConfig {
     /// by all network interface drivers or packet inspection tools. `quinn-udp` will attempt to
     /// disable GSO automatically when unavailable, but this can lead to spurious packet loss at
     /// startup, temporarily degrading performance.
-    pub fn enable_segmentation_offload(&mut self, enabled: bool) -> &mut Self {
+    pub const fn enable_segmentation_offload(&mut self, enabled: bool) -> &mut Self {
         self.enable_segmentation_offload = enabled;
         self
     }
@@ -476,7 +476,7 @@ impl AckFrequencyConfig {
     /// acknowledging every ack-eliciting packet.
     ///
     /// Defaults to 1, which sends ACK frames for every other ack-eliciting packet.
-    pub fn ack_eliciting_threshold(&mut self, value: VarInt) -> &mut Self {
+    pub const fn ack_eliciting_threshold(&mut self, value: VarInt) -> &mut Self {
         self.ack_eliciting_threshold = value;
         self
     }
@@ -491,7 +491,7 @@ impl AckFrequencyConfig {
     ///
     /// Defaults to `None`, in which case the peer's original `max_ack_delay` will be used, as
     /// obtained from its transport parameters.
-    pub fn max_ack_delay(&mut self, value: Option<Duration>) -> &mut Self {
+    pub const fn max_ack_delay(&mut self, value: Option<Duration>) -> &mut Self {
         self.max_ack_delay = value;
         self
     }
@@ -509,7 +509,7 @@ impl AckFrequencyConfig {
     /// It is recommended to set this value to [`TransportConfig::packet_threshold`] minus one.
     /// Since the default value for [`TransportConfig::packet_threshold`] is 3, this value defaults
     /// to 2.
-    pub fn reordering_threshold(&mut self, value: VarInt) -> &mut Self {
+    pub const fn reordering_threshold(&mut self, value: VarInt) -> &mut Self {
         self.reordering_threshold = value;
         self
     }
@@ -595,7 +595,7 @@ impl MtuDiscoveryConfig {
     ///
     /// Defaults to 600 seconds, as recommended by [RFC
     /// 8899](https://www.rfc-editor.org/rfc/rfc8899).
-    pub fn interval(&mut self, value: Duration) -> &mut Self {
+    pub const fn interval(&mut self, value: Duration) -> &mut Self {
         self.interval = value;
         self
     }
@@ -617,14 +617,14 @@ impl MtuDiscoveryConfig {
     ///
     /// Black hole detection can be spuriously triggered in case of congestion, so it makes sense to
     /// try MTU discovery again after a short period of time.
-    pub fn black_hole_cooldown(&mut self, value: Duration) -> &mut Self {
+    pub const fn black_hole_cooldown(&mut self, value: Duration) -> &mut Self {
         self.black_hole_cooldown = value;
         self
     }
 
     /// Specifies the minimum MTU change to stop the MTU discovery phase.
     /// Defaults to 20.
-    pub fn minimum_change(&mut self, value: u16) -> &mut Self {
+    pub const fn minimum_change(&mut self, value: u16) -> &mut Self {
         self.minimum_change = value;
         self
     }

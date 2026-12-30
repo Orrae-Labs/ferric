@@ -17,15 +17,12 @@ impl crypto::HmacKey for hmac::Key {
 }
 
 impl crypto::HandshakeTokenKey for hkdf::Prk {
-    fn aead_from_hkdf(&self, random_bytes: &[u8]) -> Box<dyn crypto::AeadKey> {
+    fn aead_from_hkdf(&self, random_bytes: &[u8]) -> Result<Box<dyn crypto::AeadKey>, CryptoError> {
         let mut key_buffer = [0u8; 32];
-        let info = [random_bytes];
-        let okm = self.expand(&info, hkdf::HKDF_SHA256).unwrap();
-
-        okm.fill(&mut key_buffer).unwrap();
-
-        let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key_buffer).unwrap();
-        Box::new(aead::LessSafeKey::new(key))
+        self.expand(&[random_bytes], hkdf::HKDF_SHA256)?
+            .fill(&mut key_buffer)?;
+        let key = aead::UnboundKey::new(&aead::AES_256_GCM, &key_buffer)?;
+        Ok(Box::new(aead::LessSafeKey::new(key)))
     }
 }
 

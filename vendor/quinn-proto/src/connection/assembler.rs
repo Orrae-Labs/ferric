@@ -224,7 +224,7 @@ impl Assembler {
     }
 
     /// Number of bytes consumed by the application
-    pub(super) fn bytes_read(&self) -> u64 {
+    pub(super) const fn bytes_read(&self) -> u64 {
         self.bytes_read
     }
 
@@ -246,7 +246,7 @@ pub struct Chunk {
 }
 
 impl Chunk {
-    fn new(offset: u64, bytes: Bytes) -> Self {
+    const fn new(offset: u64, bytes: Bytes) -> Self {
         Self { offset, bytes }
     }
 }
@@ -264,7 +264,7 @@ struct Buffer {
 
 impl Buffer {
     /// Constructs a new fragmented Buffer
-    fn new(offset: u64, bytes: Bytes, allocation_size: usize) -> Self {
+    const fn new(offset: u64, bytes: Bytes, allocation_size: usize) -> Self {
         Self {
             offset,
             bytes,
@@ -274,7 +274,7 @@ impl Buffer {
     }
 
     /// Constructs a new defragmented Buffer
-    fn new_defragmented(offset: u64, bytes: Bytes) -> Self {
+    const fn new_defragmented(offset: u64, bytes: Bytes) -> Self {
         let allocation_size = bytes.len();
         Self {
             offset,
@@ -341,7 +341,7 @@ enum State {
 }
 
 impl State {
-    fn is_ordered(&self) -> bool {
+    const fn is_ordered(&self) -> bool {
         matches!(self, Self::Ordered)
     }
 }
@@ -352,7 +352,7 @@ pub struct IllegalOrderedRead;
 
 /// Error indicating that too many chunks are buffered due to maliciously small/gapped frames
 #[derive(Debug)]
-pub(crate) struct TooManyChunks;
+pub(super) struct TooManyChunks;
 
 /// Bound on the number of distinct spans kept for a stream
 ///

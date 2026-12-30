@@ -1,4 +1,4 @@
-//! Storing tokens sent from servers in NEW_TOKEN frames and using them in subsequent connections
+//! Storing tokens sent from servers in `NEW_TOKEN` frames and using them in subsequent connections
 
 use std::{
     collections::{HashMap, VecDeque, hash_map},
@@ -19,6 +19,7 @@ pub struct TokenMemoryCache(Mutex<State>);
 
 impl TokenMemoryCache {
     /// Construct empty
+    #[must_use]
     pub fn new(max_server_names: u32, max_tokens_per_server: usize) -> Self {
         Self(Mutex::new(State::new(
             max_server_names,
@@ -30,7 +31,7 @@ impl TokenMemoryCache {
 impl TokenStore for TokenMemoryCache {
     fn insert(&self, server_name: &str, token: Bytes) {
         trace!(%server_name, "storing token");
-        self.0.lock().store(server_name, token)
+        self.0.lock().store(server_name, token);
     }
 
     fn take(&self, server_name: &str) -> Option<Bytes> {
@@ -87,17 +88,17 @@ impl State {
                 // key already exists, push the new token to its token queue
                 let tokens = &mut self.lru.get_mut(*hmap_entry.get()).tokens;
                 if tokens.len() >= self.max_tokens_per_server {
-                    debug_assert!(tokens.len() == self.max_tokens_per_server);
-                    tokens.pop_front().unwrap();
+                    debug_assert_eq!(tokens.len(), self.max_tokens_per_server);
+                    tokens.pop_front();
                 }
                 tokens.push_back(token);
             }
             hash_map::Entry::Vacant(hmap_entry) => {
                 // key does not yet exist, create a new one, evicting the oldest if necessary
                 let removed_key = if self.lru.len() >= self.max_server_names {
-                    // unwrap safety: max_server_names is > 0, so there's at least one entry, so
-                    //                lru() is some
-                    Some(self.lru.remove(self.lru.lru().unwrap()).server_name)
+                    self.lru
+                        .lru()
+                        .map(|oldest| self.lru.remove(oldest).server_name)
                 } else {
                     None
                 };
@@ -110,7 +111,7 @@ impl State {
                     debug_assert!(removed.is_some());
                 }
             }
-        };
+        }
     }
 
     fn take(&mut self, server_name: &str) -> Option<Bytes> {
@@ -118,8 +119,7 @@ impl State {
 
         // pop from entry's token queue
         let entry = self.lru.get_mut(slab_key);
-        // unwrap safety: we never leave tokens empty
-        let token = entry.tokens.pop_front().unwrap();
+        let token = entry.tokens.pop_front();
 
         if entry.tokens.is_empty() {
             // token stack emptied, remove entry
@@ -127,7 +127,7 @@ impl State {
             self.lookup.remove(server_name);
         }
 
-        Some(token)
+        token
     }
 }
 
@@ -160,7 +160,7 @@ mod tests {
     use rand_pcg::Pcg32;
 
     fn new_rng() -> impl Rng {
-        Pcg32::new(0xdeadbeefdeadbeef, 0xdeadbeefdeadbeef)
+        Pcg32::new(0xdead_beef_dead_beef, 0xdead_beef_dead_beef)
     }
 
     #[test]

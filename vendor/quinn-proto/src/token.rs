@@ -1,16 +1,16 @@
 use std::{
     fmt,
-    mem::size_of,
     net::{IpAddr, SocketAddr},
 };
 
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use bytes::{Buf, BufMut, Bytes};
 use rand::{Rng, RngExt};
 
 use crate::{
     Duration, RESET_TOKEN_SIZE, ServerConfig, SystemTime, UNIX_EPOCH,
     coding::{BufExt, BufMutExt},
-    crypto::{HandshakeTokenKey, HmacKey},
+    crypto::{CryptoError, HandshakeTokenKey, HmacKey},
     packet::InitialHeader,
     shared::ConnectionId,
 };
@@ -27,7 +27,7 @@ use crate::{
 /// > Servers are encouraged to allow tokens to be used only once, if possible; tokens MAY include
 /// > additional information about clients to further narrow applicability or reuse.
 ///
-/// `TokenLog` pertains only to tokens provided in NEW_TOKEN frames.
+/// `TokenLog` pertains only to tokens provided in `NEW_TOKEN` frames.
 pub trait TokenLog: Send + Sync {
     /// Record that the token was used and, ideally, return a token reuse error if the token may
     /// have been already used previously
@@ -38,7 +38,7 @@ pub trait TokenLog: Send + Sync {
     /// Parameters:
     /// - `nonce`: A server-generated random unique value for the token.
     /// - `issued`: The time the server issued the token.
-    /// - `lifetime`: The expiration time of address validation tokens sent via NEW_TOKEN frames,
+    /// - `lifetime`: The expiration time of address validation tokens sent via `NEW_TOKEN` frames,
     ///   as configured by [`ServerValidationTokenConfig::lifetime`][1].
     ///
     /// [1]: crate::ValidationTokenConfig::lifetime
@@ -80,7 +80,7 @@ impl TokenLog for NoneTokenLog {
 pub trait TokenStore: Send + Sync {
     /// Potentially store a token for later one-time use
     ///
-    /// Called when a NEW_TOKEN frame is received from the server.
+    /// Called when a `NEW_TOKEN` frame is received from the server.
     fn insert(&self, server_name: &str, token: Bytes);
 
     /// Try to find and take a token that was stored with the given server name
@@ -104,7 +104,7 @@ impl TokenStore for NoneTokenStore {
 
 /// State in an `Incoming` determined by a token or lack thereof
 #[derive(Debug)]
-pub(crate) struct IncomingToken {
+pub struct IncomingToken {
     pub(crate) retry_src_cid: Option<ConnectionId>,
     pub(crate) orig_dst_cid: ConnectionId,
     pub(crate) validated: bool,
@@ -152,7 +152,7 @@ impl IncomingToken {
                 if address != remote_address {
                     return Err(InvalidRetryTokenError);
                 }
-                if issued + server_config.retry_token_lifetime < server_config.time_source.now() {
+                if is_expired(issued, server_config.retry_token_lifetime, server_config) {
                     return Err(InvalidRetryTokenError);
                 }
 
@@ -166,9 +166,11 @@ impl IncomingToken {
                 if ip != remote_address.ip() {
                     return Ok(unvalidated);
                 }
-                if issued + server_config.validation_token.lifetime
-                    < server_config.time_source.now()
-                {
+                if is_expired(
+                    issued,
+                    server_config.validation_token.lifetime,
+                    server_config,
+                ) {
                     return Ok(unvalidated);
                 }
                 if server_config
@@ -190,13 +192,20 @@ impl IncomingToken {
     }
 }
 
+/// Whether a token of the time `issued` is too old; one whose end the clock cannot express never is
+fn is_expired(issued: SystemTime, lifetime: Duration, config: &ServerConfig) -> bool {
+    issued
+        .checked_add(lifetime)
+        .is_some_and(|end| end < config.time_source.now())
+}
+
 /// Error for a token being unambiguously from a Retry packet, and not valid
 ///
 /// The connection cannot be established.
-pub(crate) struct InvalidRetryTokenError;
+pub struct InvalidRetryTokenError;
 
 /// Retry or validation token
-pub(crate) struct Token {
+pub struct Token {
     /// Content that is encrypted from the client
     pub(crate) payload: TokenPayload,
     /// Randomly generated value, which must be unique, and is visible to the client
@@ -213,7 +222,7 @@ impl Token {
     }
 
     /// Encode and encrypt
-    pub(crate) fn encode(&self, key: &dyn HandshakeTokenKey) -> Vec<u8> {
+    pub(crate) fn encode(&self, key: &dyn HandshakeTokenKey) -> Result<Vec<u8>, CryptoError> {
         let mut buf = Vec::new();
 
         // Encode payload
@@ -236,24 +245,22 @@ impl Token {
         }
 
         // Encrypt
-        let aead_key = key.aead_from_hkdf(&self.nonce.to_le_bytes());
-        aead_key.seal(&mut buf, &[]).unwrap();
+        let aead_key = key.aead_from_hkdf(&self.nonce.to_le_bytes())?;
+        aead_key.seal(&mut buf, &[])?;
         buf.extend(&self.nonce.to_le_bytes());
 
-        buf
+        Ok(buf)
     }
 
     /// Decode and decrypt
     fn decode(key: &dyn HandshakeTokenKey, raw_token_bytes: &[u8]) -> Option<Self> {
         // Decrypt
 
-        // MSRV: split_at_checked requires 1.80.0
-        let nonce_slice_start = raw_token_bytes.len().checked_sub(size_of::<u128>())?;
-        let (sealed_token, nonce_bytes) = raw_token_bytes.split_at(nonce_slice_start);
+        let (sealed_token, nonce_bytes) = raw_token_bytes.split_last_chunk::<16>()?;
 
-        let nonce = u128::from_le_bytes(nonce_bytes.try_into().unwrap());
+        let nonce = u128::from_le_bytes(*nonce_bytes);
 
-        let aead_key = key.aead_from_hkdf(nonce_bytes);
+        let aead_key = key.aead_from_hkdf(nonce_bytes).ok()?;
         let mut sealed_token = sealed_token.to_vec();
         let data = aead_key.open(&mut sealed_token, &[]).ok()?;
 
@@ -276,12 +283,12 @@ impl Token {
             return None;
         }
 
-        Some(Self { nonce, payload })
+        Some(Self { payload, nonce })
     }
 }
 
 /// Content of a [`Token`] that is encrypted from the client
-pub(crate) enum TokenPayload {
+pub enum TokenPayload {
     /// Token originating from a Retry packet
     Retry {
         /// The client's address
@@ -291,7 +298,7 @@ pub(crate) enum TokenPayload {
         /// The time at which this token was issued
         issued: SystemTime,
     },
-    /// Token originating from a NEW_TOKEN frame
+    /// Token originating from a `NEW_TOKEN` frame
     Validation {
         /// The client's IP address (its port is likely to change between sessions)
         ip: IpAddr,
@@ -310,7 +317,7 @@ enum TokenType {
 
 impl TokenType {
     fn from_byte(n: u8) -> Option<Self> {
-        use TokenType::*;
+        use TokenType::{Retry, Validation};
         [Retry, Validation].into_iter().find(|ty| *ty as u8 == n)
     }
 }
@@ -356,30 +363,36 @@ fn encode_unix_secs(buf: &mut Vec<u8>, time: SystemTime) {
 }
 
 fn decode_unix_secs<B: Buf>(buf: &mut B) -> Option<SystemTime> {
-    Some(UNIX_EPOCH + Duration::from_secs(buf.get::<u64>().ok()?))
+    UNIX_EPOCH.checked_add(Duration::from_secs(buf.get::<u64>().ok()?))
 }
 
 /// Stateless reset token
 ///
 /// Used for an endpoint to securely communicate that it has lost state for a connection.
-#[allow(clippy::derived_hash_with_manual_eq)] // Custom PartialEq impl matches derived semantics
+#[expect(
+    clippy::derived_hash_with_manual_eq,
+    reason = "`eq` has the meaning of the derived one, but takes the same time for all tokens"
+)]
 #[derive(Debug, Copy, Clone, Hash)]
-pub(crate) struct ResetToken([u8; RESET_TOKEN_SIZE]);
+pub struct ResetToken([u8; RESET_TOKEN_SIZE]);
 
 impl ResetToken {
     pub(crate) fn new(key: &dyn HmacKey, id: ConnectionId) -> Self {
         let mut signature = vec![0; key.signature_len()];
         key.sign(&id, &mut signature);
         // TODO: Server ID??
+        debug_assert!(signature.len() >= RESET_TOKEN_SIZE);
         let mut result = [0; RESET_TOKEN_SIZE];
-        result.copy_from_slice(&signature[..RESET_TOKEN_SIZE]);
+        for (slot, byte) in result.iter_mut().zip(signature) {
+            *slot = byte;
+        }
         result.into()
     }
 }
 
 impl PartialEq for ResetToken {
     fn eq(&self, other: &Self) -> bool {
-        crate::constant_time::eq(&self.0, &other.0)
+        verify_slices_are_equal(&self.0, &other.0).is_ok()
     }
 }
 
@@ -418,7 +431,7 @@ mod test {
         let mut master_key = [0; 64];
         rng.fill_bytes(&mut master_key);
         let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(&master_key);
-        let encoded = token.encode(&prk);
+        let encoded = token.encode(&prk).unwrap();
         let decoded = Token::decode(&prk, &encoded).expect("token didn't decrypt / decode");
         assert_eq!(token.nonce, decoded.nonce);
         decoded.payload

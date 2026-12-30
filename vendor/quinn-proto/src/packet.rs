@@ -5,6 +5,7 @@ use thiserror::Error;
 
 use crate::{
     ConnectionId,
+    cast::to_usize,
     coding::{self, BufExt, BufMutExt},
     crypto,
 };
@@ -28,9 +29,16 @@ pub struct PartialDecode {
     buf: io::Cursor<BytesMut>,
 }
 
-#[allow(clippy::len_without_is_empty)]
+#[expect(
+    clippy::len_without_is_empty,
+    reason = "a packet with a header is never empty"
+)]
 impl PartialDecode {
     /// Begin decoding a QUIC packet from `bytes`, returning any trailing data not part of that packet
+    ///
+    /// # Errors
+    ///
+    /// If the header is not valid, or its version is not in `supported_versions`.
     pub fn new(
         bytes: BytesMut,
         cid_parser: &(impl ConnectionIdParser + ?Sized),
@@ -41,10 +49,9 @@ impl PartialDecode {
         let plain_header =
             ProtectedHeader::decode(&mut buf, cid_parser, supported_versions, grease_quic_bit)?;
         let dgram_len = buf.get_ref().len();
-        let packet_len = plain_header
-            .payload_len()
-            .map(|len| (buf.position() + len) as usize)
-            .unwrap_or(dgram_len);
+        let packet_len = plain_header.payload_len().map_or(dgram_len, |len| {
+            to_usize(buf.position().saturating_add(len))
+        });
         match dgram_len.cmp(&packet_len) {
             Ordering::Equal => Ok((Self { plain_header, buf }, None)),
             Ordering::Less => Err(PacketDecodeError::InvalidHeader(
@@ -62,11 +69,11 @@ impl PartialDecode {
         self.buf.get_ref()
     }
 
-    pub(crate) fn initial_header(&self) -> Option<&ProtectedInitialHeader> {
+    pub(crate) const fn initial_header(&self) -> Option<&ProtectedInitialHeader> {
         self.plain_header.as_initial()
     }
 
-    pub(crate) fn has_long_header(&self) -> bool {
+    pub(crate) const fn has_long_header(&self) -> bool {
         !matches!(self.plain_header, ProtectedHeader::Short { .. })
     }
 
@@ -74,8 +81,8 @@ impl PartialDecode {
         self.space() == Some(SpaceId::Initial)
     }
 
-    pub(crate) fn space(&self) -> Option<SpaceId> {
-        use ProtectedHeader::*;
+    pub(crate) const fn space(&self) -> Option<SpaceId> {
+        use ProtectedHeader::{Initial, Long, Retry, Short, VersionNegotiate};
         match self.plain_header {
             Initial { .. } => Some(SpaceId::Initial),
             Long {
@@ -85,25 +92,30 @@ impl PartialDecode {
             Long {
                 ty: LongType::ZeroRtt,
                 ..
-            } => Some(SpaceId::Data),
-            Short { .. } => Some(SpaceId::Data),
-            _ => None,
+            }
+            | Short { .. } => Some(SpaceId::Data),
+            Retry { .. } | VersionNegotiate { .. } => None,
         }
     }
 
-    pub(crate) fn is_0rtt(&self) -> bool {
-        match self.plain_header {
-            ProtectedHeader::Long { ty, .. } => ty == LongType::ZeroRtt,
-            _ => false,
-        }
+    pub(crate) const fn is_0rtt(&self) -> bool {
+        matches!(
+            self.plain_header,
+            ProtectedHeader::Long {
+                ty: LongType::ZeroRtt,
+                ..
+            }
+        )
     }
 
     /// The destination connection ID of the packet
-    pub fn dst_cid(&self) -> &ConnectionId {
+    #[must_use]
+    pub const fn dst_cid(&self) -> &ConnectionId {
         self.plain_header.dst_cid()
     }
 
     /// Length of QUIC packet being decoded
+    #[must_use]
     pub fn len(&self) -> usize {
         self.buf.get_ref().len()
     }
@@ -112,40 +124,38 @@ impl PartialDecode {
         self,
         header_crypto: Option<&dyn crypto::HeaderKey>,
     ) -> Result<Packet, PacketDecodeError> {
-        use ProtectedHeader::*;
+        use ProtectedHeader::{Initial, Long, Retry, Short, VersionNegotiate};
         let Self {
             plain_header,
             mut buf,
         } = self;
 
-        if let Initial(ProtectedInitialHeader {
-            dst_cid,
-            src_cid,
-            token_pos,
-            version,
-            ..
-        }) = plain_header
-        {
-            let number = Self::decrypt_header(&mut buf, header_crypto.unwrap())?;
-            let header_len = buf.position() as usize;
-            let mut bytes = buf.into_inner();
-
-            let header_data = bytes.split_to(header_len).freeze();
-            let token = header_data.slice(token_pos.start..token_pos.end);
-            return Ok(Packet {
-                header: Header::Initial(InitialHeader {
-                    dst_cid,
-                    src_cid,
-                    token,
-                    number,
-                    version,
-                }),
-                header_data,
-                payload: bytes,
-            });
-        }
-
         let header = match plain_header {
+            Initial(ProtectedInitialHeader {
+                dst_cid,
+                src_cid,
+                token_pos,
+                version,
+                ..
+            }) => {
+                let number = Self::decrypt_header(&mut buf, header_crypto)?;
+                let header_len = to_usize(buf.position());
+                let mut bytes = buf.into_inner();
+
+                let header_data = bytes.split_to(header_len).freeze();
+                let token = header_data.slice(token_pos);
+                return Ok(Packet {
+                    header: Header::Initial(InitialHeader {
+                        dst_cid,
+                        src_cid,
+                        token,
+                        number,
+                        version,
+                    }),
+                    header_data,
+                    payload: bytes,
+                });
+            }
             Long {
                 ty,
                 dst_cid,
@@ -156,7 +166,7 @@ impl PartialDecode {
                 ty,
                 dst_cid,
                 src_cid,
-                number: Self::decrypt_header(&mut buf, header_crypto.unwrap())?,
+                number: Self::decrypt_header(&mut buf, header_crypto)?,
                 version,
             },
             Retry {
@@ -169,8 +179,11 @@ impl PartialDecode {
                 version,
             },
             Short { spin, dst_cid, .. } => {
-                let number = Self::decrypt_header(&mut buf, header_crypto.unwrap())?;
-                let key_phase = buf.get_ref()[0] & KEY_PHASE_BIT != 0;
+                let number = Self::decrypt_header(&mut buf, header_crypto)?;
+                let key_phase = buf
+                    .get_ref()
+                    .first()
+                    .is_some_and(|x| x & KEY_PHASE_BIT != 0);
                 Header::Short {
                     spin,
                     key_phase,
@@ -187,10 +200,9 @@ impl PartialDecode {
                 dst_cid,
                 src_cid,
             },
-            Initial { .. } => unreachable!(),
         };
 
-        let header_len = buf.position() as usize;
+        let header_len = to_usize(buf.position());
         let mut bytes = buf.into_inner();
         Ok(Packet {
             header,
@@ -201,20 +213,30 @@ impl PartialDecode {
 
     fn decrypt_header(
         buf: &mut io::Cursor<BytesMut>,
-        header_crypto: &dyn crypto::HeaderKey,
+        header_crypto: Option<&dyn crypto::HeaderKey>,
     ) -> Result<PacketNumber, PacketDecodeError> {
-        let packet_length = buf.get_ref().len();
-        let pn_offset = buf.position() as usize;
-        if packet_length < pn_offset + 4 + header_crypto.sample_size() {
+        let Some(header_crypto) = header_crypto else {
             return Err(PacketDecodeError::InvalidHeader(
-                "packet too short to extract header protection sample",
+                "no keys for the header of the packet",
             ));
+        };
+        let packet_length = buf.get_ref().len();
+        let pn_offset = to_usize(buf.position());
+        let too_short = PacketDecodeError::InvalidHeader(
+            "packet too short to extract header protection sample",
+        );
+        if packet_length < pn_offset + 4 + header_crypto.sample_size() {
+            return Err(too_short);
         }
 
-        header_crypto.decrypt(pn_offset, buf.get_mut());
+        if header_crypto.decrypt(pn_offset, buf.get_mut()).is_err() {
+            return Err(too_short);
+        }
 
-        let len = PacketNumber::decode_len(buf.get_ref()[0]);
-        PacketNumber::decode(len, buf)
+        match buf.get_ref().first() {
+            Some(first) => PacketNumber::decode(*first, buf),
+            None => Err(too_short),
+        }
     }
 }
 
@@ -228,9 +250,12 @@ impl Packet {
     pub(crate) fn reserved_bits_valid(&self) -> bool {
         let mask = match self.header {
             Header::Short { .. } => SHORT_RESERVED_BITS,
-            _ => LONG_RESERVED_BITS,
+            Header::Initial(_)
+            | Header::Long { .. }
+            | Header::Retry { .. }
+            | Header::VersionNegotiate { .. } => LONG_RESERVED_BITS,
         };
-        self.header_data[0] & mask == 0
+        self.header_data.first().is_some_and(|x| x & mask == 0)
     }
 }
 
@@ -281,7 +306,7 @@ pub(crate) enum Header {
 
 impl Header {
     pub(crate) fn encode(&self, w: &mut Vec<u8>) -> PartialEncode {
-        use Header::*;
+        use Header::{Initial, Long, Retry, Short, VersionNegotiate};
         let start = w.len();
         match *self {
             Initial(InitialHeader {
@@ -378,27 +403,25 @@ impl Header {
     }
 
     /// Whether the packet is encrypted on the wire
-    pub(crate) fn is_protected(&self) -> bool {
+    pub(crate) const fn is_protected(&self) -> bool {
         !matches!(*self, Self::Retry { .. } | Self::VersionNegotiate { .. })
     }
 
-    pub(crate) fn number(&self) -> Option<PacketNumber> {
-        use Header::*;
-        Some(match *self {
-            Initial(InitialHeader { number, .. }) => number,
-            Long { number, .. } => number,
-            Short { number, .. } => number,
-            _ => {
-                return None;
+    pub(crate) const fn number(&self) -> Option<PacketNumber> {
+        use Header::{Initial, Long, Retry, Short, VersionNegotiate};
+        match *self {
+            Initial(InitialHeader { number, .. }) | Long { number, .. } | Short { number, .. } => {
+                Some(number)
             }
-        })
+            Retry { .. } | VersionNegotiate { .. } => None,
+        }
     }
 
-    pub(crate) fn space(&self) -> SpaceId {
-        use Header::*;
+    pub(crate) const fn space(&self) -> SpaceId {
+        use Header::{Initial, Long, Retry, Short, VersionNegotiate};
         match *self {
-            Short { .. } => SpaceId::Data,
-            Long {
+            Short { .. }
+            | Long {
                 ty: LongType::ZeroRtt,
                 ..
             } => SpaceId::Data,
@@ -406,26 +429,29 @@ impl Header {
                 ty: LongType::Handshake,
                 ..
             } => SpaceId::Handshake,
-            _ => SpaceId::Initial,
+            Initial(_) | Retry { .. } | VersionNegotiate { .. } => SpaceId::Initial,
         }
     }
 
-    pub(crate) fn key_phase(&self) -> bool {
-        match *self {
-            Self::Short { key_phase, .. } => key_phase,
-            _ => false,
-        }
+    pub(crate) const fn key_phase(&self) -> bool {
+        matches!(
+            *self,
+            Self::Short {
+                key_phase: true,
+                ..
+            }
+        )
     }
 
-    pub(crate) fn is_short(&self) -> bool {
+    pub(crate) const fn is_short(&self) -> bool {
         matches!(*self, Self::Short { .. })
     }
 
-    pub(crate) fn is_1rtt(&self) -> bool {
+    pub(crate) const fn is_1rtt(&self) -> bool {
         self.is_short()
     }
 
-    pub(crate) fn is_0rtt(&self) -> bool {
+    pub(crate) const fn is_0rtt(&self) -> bool {
         matches!(
             *self,
             Self::Long {
@@ -435,27 +461,20 @@ impl Header {
         )
     }
 
-    pub(crate) fn dst_cid(&self) -> ConnectionId {
-        use Header::*;
+    pub(crate) const fn dst_cid(&self) -> ConnectionId {
+        use Header::{Initial, Long, Retry, Short, VersionNegotiate};
         match *self {
-            Initial(InitialHeader { dst_cid, .. }) => dst_cid,
-            Long { dst_cid, .. } => dst_cid,
-            Retry { dst_cid, .. } => dst_cid,
-            Short { dst_cid, .. } => dst_cid,
-            VersionNegotiate { dst_cid, .. } => dst_cid,
+            Initial(InitialHeader { dst_cid, .. })
+            | Long { dst_cid, .. }
+            | Retry { dst_cid, .. }
+            | Short { dst_cid, .. }
+            | VersionNegotiate { dst_cid, .. } => dst_cid,
         }
     }
 
     /// Whether the payload of this packet contains QUIC frames
-    pub(crate) fn has_frames(&self) -> bool {
-        use Header::*;
-        match *self {
-            Initial(_) => true,
-            Long { .. } => true,
-            Retry { .. } => false,
-            Short { .. } => true,
-            VersionNegotiate { .. } => false,
-        }
+    pub(crate) const fn has_frames(&self) -> bool {
+        !matches!(*self, Self::Retry { .. } | Self::VersionNegotiate { .. })
     }
 }
 
@@ -474,17 +493,18 @@ impl PartialEncode {
         crypto: Option<(u64, &dyn crypto::PacketKey)>,
     ) {
         let Self { header_len, pn, .. } = self;
-        let (pn_len, write_len) = match pn {
-            Some((pn_len, write_len)) => (pn_len, write_len),
-            None => return,
+        let Some((pn_len, write_len)) = pn else {
+            return;
         };
 
         let pn_pos = header_len - pn_len;
         if write_len {
             let len = buf.len() - header_len + pn_len;
             assert!(len < 2usize.pow(14)); // Fits in reserved space
-            let mut slice = &mut buf[pn_pos - 2..pn_pos];
-            slice.put_u16(len as u16 | (0b01 << 14));
+            let len = u16::try_from(len).unwrap_or(u16::MAX) | (0b01 << 14);
+            if let Some(slot) = buf.get_mut(pn_pos - 2..pn_pos) {
+                slot.copy_from_slice(&len.to_be_bytes());
+            }
         }
 
         if let Some((number, crypto)) = crypto {
@@ -546,34 +566,42 @@ pub enum ProtectedHeader {
 }
 
 impl ProtectedHeader {
-    fn as_initial(&self) -> Option<&ProtectedInitialHeader> {
+    const fn as_initial(&self) -> Option<&ProtectedInitialHeader> {
         match self {
             Self::Initial(x) => Some(x),
-            _ => None,
+            Self::Long { .. }
+            | Self::Retry { .. }
+            | Self::Short { .. }
+            | Self::VersionNegotiate { .. } => None,
         }
     }
 
     /// The destination Connection ID of the packet
-    pub fn dst_cid(&self) -> &ConnectionId {
-        use ProtectedHeader::*;
+    #[must_use]
+    pub const fn dst_cid(&self) -> &ConnectionId {
+        use ProtectedHeader::{Initial, Long, Retry, Short, VersionNegotiate};
         match self {
-            Initial(header) => &header.dst_cid,
-            Long { dst_cid, .. } => dst_cid,
-            Retry { dst_cid, .. } => dst_cid,
-            Short { dst_cid, .. } => dst_cid,
-            VersionNegotiate { dst_cid, .. } => dst_cid,
+            Initial(ProtectedInitialHeader { dst_cid, .. })
+            | Long { dst_cid, .. }
+            | Retry { dst_cid, .. }
+            | Short { dst_cid, .. }
+            | VersionNegotiate { dst_cid, .. } => dst_cid,
         }
     }
 
-    fn payload_len(&self) -> Option<u64> {
-        use ProtectedHeader::*;
+    const fn payload_len(&self) -> Option<u64> {
+        use ProtectedHeader::{Initial, Long, Retry, Short, VersionNegotiate};
         match self {
             Initial(ProtectedInitialHeader { len, .. }) | Long { len, .. } => Some(*len),
-            _ => None,
+            Retry { .. } | Short { .. } | VersionNegotiate { .. } => None,
         }
     }
 
     /// Decode a plain header from given buffer, with given [`ConnectionIdParser`].
+    ///
+    /// # Errors
+    ///
+    /// If the header is not valid, or its version is not in `supported_versions`.
     pub fn decode(
         buf: &mut io::Cursor<BytesMut>,
         cid_parser: &(impl ConnectionIdParser + ?Sized),
@@ -617,10 +645,10 @@ impl ProtectedHeader {
                 });
             }
 
-            match LongHeaderType::from_byte(first)? {
+            match LongHeaderType::from_byte(first) {
                 LongHeaderType::Initial => {
-                    let token_len = buf.get_var()? as usize;
-                    let token_start = buf.position() as usize;
+                    let token_len = to_usize(buf.get_var()?);
+                    let token_start = to_usize(buf.position());
                     if token_len > buf.remaining() {
                         return Err(PacketDecodeError::InvalidHeader("token out of bounds"));
                     }
@@ -687,22 +715,24 @@ pub(crate) enum PacketNumber {
 
 impl PacketNumber {
     pub(crate) fn new(n: u64, largest_acked: u64) -> Self {
-        let range = (n - largest_acked) * 2;
+        // The peer can tell numbers apart that are within half of the range of the encoding. More
+        // than 2^31 packets without an acknowledgement do not occur; if they did, the peer could
+        // not decrypt the packet.
+        let range = (n - largest_acked).saturating_mul(2);
+        let [.., b3, b2, b1, b0] = n.to_be_bytes();
         if range < 1 << 8 {
-            Self::U8(n as u8)
+            Self::U8(b0)
         } else if range < 1 << 16 {
-            Self::U16(n as u16)
+            Self::U16(u16::from_be_bytes([b1, b0]))
         } else if range < 1 << 24 {
-            Self::U24(n as u32)
-        } else if range < 1 << 32 {
-            Self::U32(n as u32)
+            Self::U24(u32::from_be_bytes([0, b2, b1, b0]))
         } else {
-            panic!("packet number too large to encode")
+            Self::U32(u32::from_be_bytes([b3, b2, b1, b0]))
         }
     }
 
-    pub(crate) fn len(self) -> usize {
-        use PacketNumber::*;
+    pub(crate) const fn len(self) -> usize {
+        use PacketNumber::{U8, U16, U24, U32};
         match self {
             U8(_) => 1,
             U16(_) => 2,
@@ -712,7 +742,7 @@ impl PacketNumber {
     }
 
     pub(crate) fn encode<W: BufMut>(self, w: &mut W) {
-        use PacketNumber::*;
+        use PacketNumber::{U8, U16, U24, U32};
         match self {
             U8(x) => w.write(x),
             U16(x) => w.write(x),
@@ -721,24 +751,22 @@ impl PacketNumber {
         }
     }
 
-    pub(crate) fn decode<R: Buf>(len: usize, r: &mut R) -> Result<Self, PacketDecodeError> {
-        use PacketNumber::*;
-        let pn = match len {
-            1 => U8(r.get()?),
-            2 => U16(r.get()?),
-            3 => U24(r.get_uint(3) as u32),
-            4 => U32(r.get()?),
-            _ => unreachable!(),
-        };
-        Ok(pn)
+    /// Decodes the packet number after a header whose first byte is `tag`
+    pub(crate) fn decode<R: Buf>(tag: u8, r: &mut R) -> Result<Self, PacketDecodeError> {
+        use PacketNumber::{U8, U16, U24, U32};
+        Ok(match tag & 0b11 {
+            0b00 => U8(r.get()?),
+            0b01 => U16(r.get()?),
+            0b10 => {
+                let high = u32::from(r.get::<u8>()?);
+                U24((high << 16) | u32::from(r.get::<u16>()?))
+            }
+            _ => U32(r.get()?),
+        })
     }
 
-    pub(crate) fn decode_len(tag: u8) -> usize {
-        1 + (tag & 0x03) as usize
-    }
-
-    fn tag(self) -> u8 {
-        use PacketNumber::*;
+    const fn tag(self) -> u8 {
+        use PacketNumber::{U8, U16, U24, U32};
         match self {
             U8(_) => 0b00,
             U16(_) => 0b01,
@@ -749,12 +777,11 @@ impl PacketNumber {
 
     pub(crate) fn expand(self, expected: u64) -> u64 {
         // From Appendix A
-        use PacketNumber::*;
+        use PacketNumber::{U8, U16, U24, U32};
         let truncated = match self {
             U8(x) => u64::from(x),
             U16(x) => u64::from(x),
-            U24(x) => u64::from(x),
-            U32(x) => u64::from(x),
+            U24(x) | U32(x) => u64::from(x),
         };
         let nbits = self.len() * 8;
         let win = 1 << nbits;
@@ -786,7 +813,8 @@ pub struct FixedLengthConnectionIdParser {
 
 impl FixedLengthConnectionIdParser {
     /// Create a new instance of `FixedLengthConnectionIdParser`
-    pub fn new(expected_len: usize) -> Self {
+    #[must_use]
+    pub const fn new(expected_len: usize) -> Self {
         Self { expected_len }
     }
 }
@@ -802,34 +830,43 @@ impl ConnectionIdParser for FixedLengthConnectionIdParser {
 /// Parse connection id in short header packet
 pub trait ConnectionIdParser {
     /// Parse a connection id from given buffer
+    ///
+    /// # Errors
+    ///
+    /// If the buffer is too short.
     fn parse(&self, buf: &mut dyn Buf) -> Result<ConnectionId, PacketDecodeError>;
 }
 
 /// Long packet type including non-uniform cases
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum LongHeaderType {
+pub enum LongHeaderType {
     Initial,
     Retry,
     Standard(LongType),
 }
 
 impl LongHeaderType {
-    fn from_byte(b: u8) -> Result<Self, PacketDecodeError> {
-        use {LongHeaderType::*, LongType::*};
+    fn from_byte(b: u8) -> Self {
+        use {
+            LongHeaderType::{Initial, Retry, Standard},
+            LongType::{Handshake, ZeroRtt},
+        };
         debug_assert!(b & LONG_HEADER_FORM != 0, "not a long packet");
-        Ok(match (b & 0x30) >> 4 {
+        match (b & 0x30) >> 4 {
             0x0 => Initial,
             0x1 => Standard(ZeroRtt),
             0x2 => Standard(Handshake),
-            0x3 => Retry,
-            _ => unreachable!(),
-        })
+            _ => Retry,
+        }
     }
 }
 
 impl From<LongHeaderType> for u8 {
     fn from(ty: LongHeaderType) -> Self {
-        use {LongHeaderType::*, LongType::*};
+        use {
+            LongHeaderType::{Initial, Retry, Standard},
+            LongType::{Handshake, ZeroRtt},
+        };
         match ty {
             Initial => LONG_HEADER_FORM | FIXED_BIT,
             Standard(ZeroRtt) => LONG_HEADER_FORM | FIXED_BIT | (0x1 << 4),
@@ -891,7 +928,7 @@ pub enum SpaceId {
 
 impl SpaceId {
     pub fn iter() -> impl Iterator<Item = Self> {
-        [Self::Initial, Self::Handshake, Self::Data].iter().cloned()
+        [Self::Initial, Self::Handshake, Self::Data].iter().copied()
     }
 }
 
@@ -905,7 +942,7 @@ mod tests {
         let mut buf = Vec::new();
         typed.encode(&mut buf);
         assert_eq!(&buf[..], encoded);
-        let decoded = PacketNumber::decode(typed.len(), &mut io::Cursor::new(&buf)).unwrap();
+        let decoded = PacketNumber::decode(typed.tag(), &mut io::Cursor::new(&buf)).unwrap();
         assert_eq!(typed, decoded);
     }
 

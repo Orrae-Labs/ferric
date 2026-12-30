@@ -16,7 +16,7 @@ const C: f64 = 0.4;
 /// CUBIC State Variables.
 ///
 /// We need to keep those variables across the connection.
-/// k, w_max are described in the RFC.
+/// k, `w_max` are described in the RFC.
 #[derive(Debug, Default, Clone)]
 pub(super) struct State {
     k: f64,
@@ -43,16 +43,17 @@ impl State {
     fn w_cubic(&self, t: Duration, max_datagram_size: u64) -> f64 {
         let w_max = self.w_max / max_datagram_size as f64;
 
-        (C * (t.as_secs_f64() - self.k).powi(3) + w_max) * max_datagram_size as f64
+        C.mul_add((t.as_secs_f64() - self.k).powi(3), w_max) * max_datagram_size as f64
     }
 
     // W_est(t) = w_max * beta_cubic + 3 * (1 - beta_cubic) / (1 + beta_cubic) *
     // (t / RTT) (Eq. 4)
     fn w_est(&self, t: Duration, rtt: Duration, max_datagram_size: u64) -> f64 {
         let w_max = self.w_max / max_datagram_size as f64;
-        (w_max * BETA_CUBIC
-            + 3.0 * (1.0 - BETA_CUBIC) / (1.0 + BETA_CUBIC) * t.as_secs_f64() / rtt.as_secs_f64())
-            * max_datagram_size as f64
+        w_max.mul_add(
+            BETA_CUBIC,
+            3.0 * (1.0 - BETA_CUBIC) / (1.0 + BETA_CUBIC) * t.as_secs_f64() / rtt.as_secs_f64(),
+        ) * max_datagram_size as f64
     }
 }
 
@@ -74,6 +75,7 @@ pub struct Cubic {
 
 impl Cubic {
     /// Construct a state using the given `config` and current time `now`
+    #[must_use]
     pub fn new(config: Arc<CubicConfig>, _now: Instant, current_mtu: u16) -> Self {
         Self {
             window: config.initial_window,
@@ -81,11 +83,11 @@ impl Cubic {
             recovery_start_time: None,
             config,
             cubic_state: Default::default(),
-            current_mtu: current_mtu as u64,
+            current_mtu: u64::from(current_mtu),
         }
     }
 
-    fn minimum_window(&self) -> u64 {
+    const fn minimum_window(&self) -> u64 {
         2 * self.current_mtu
     }
 }
@@ -102,8 +104,7 @@ impl Controller for Cubic {
         if app_limited
             || self
                 .recovery_start_time
-                .map(|recovery_start_time| sent <= recovery_start_time)
-                .unwrap_or(false)
+                .is_some_and(|recovery_start_time| sent <= recovery_start_time)
         {
             return;
         }
@@ -115,17 +116,16 @@ impl Controller for Cubic {
             // Congestion avoidance.
             let ca_start_time;
 
-            match self.recovery_start_time {
-                Some(t) => ca_start_time = t,
-                None => {
-                    // When we come here without congestion_event() triggered,
-                    // initialize congestion_recovery_start_time, w_max and k.
-                    ca_start_time = now;
-                    self.recovery_start_time = Some(now);
+            if let Some(t) = self.recovery_start_time {
+                ca_start_time = t
+            } else {
+                // When we come here without congestion_event() triggered,
+                // initialize congestion_recovery_start_time, w_max and k.
+                ca_start_time = now;
+                self.recovery_start_time = Some(now);
 
-                    self.cubic_state.w_max = self.window as f64;
-                    self.cubic_state.k = 0.0;
-                }
+                self.cubic_state.w_max = self.window as f64;
+                self.cubic_state.k = 0.0;
             }
 
             let t = now - ca_start_time;
@@ -173,8 +173,7 @@ impl Controller for Cubic {
     ) {
         if self
             .recovery_start_time
-            .map(|recovery_start_time| sent <= recovery_start_time)
-            .unwrap_or(false)
+            .is_some_and(|recovery_start_time| sent <= recovery_start_time)
         {
             return;
         }
@@ -215,7 +214,7 @@ impl Controller for Cubic {
     }
 
     fn on_mtu_update(&mut self, new_mtu: u16) {
-        self.current_mtu = new_mtu as u64;
+        self.current_mtu = u64::from(new_mtu);
         self.window = self.window.max(self.minimum_window());
     }
 
@@ -246,7 +245,7 @@ impl CubicConfig {
     /// Default limit on the amount of outstanding data in bytes.
     ///
     /// Recommended value: `min(10 * max_datagram_size, max(2 * max_datagram_size, 14720))`
-    pub fn initial_window(&mut self, value: u64) -> &mut Self {
+    pub const fn initial_window(&mut self, value: u64) -> &mut Self {
         self.initial_window = value;
         self
     }
@@ -305,7 +304,7 @@ mod tests {
 
         // After ten days without a congestion event, w_cubic exceeds u64::MAX.
         // Before this fix, computing the window increment overflowed.
-        let later = now + Duration::from_secs(10 * 24 * 60 * 60);
+        let later = now + Duration::from_hours(240);
         cubic.on_ack(later, later, BASE_DATAGRAM_SIZE, false, &rtt);
 
         assert_eq!(cubic.window, window + BASE_DATAGRAM_SIZE);

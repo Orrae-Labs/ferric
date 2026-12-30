@@ -7,9 +7,9 @@ use tinyvec::TinyVec;
 /// `ArrayRangeSet` uses an array representation, where each array entry represents
 /// a range.
 ///
-/// The array-based RangeSet provides 2 benefits:
+/// The array-based `RangeSet` provides 2 benefits:
 /// - There exists an inline representation, which avoids the need of heap
-///   allocating ACK ranges for SentFrames for small ranges.
+///   allocating ACK ranges for `SentFrames` for small ranges.
 /// - Iterating over ranges should usually be faster since there is only
 ///   a single cache-friendly contiguous range.
 ///
@@ -17,7 +17,7 @@ use tinyvec::TinyVec;
 /// of ranges is usually very low (since ACK numbers are in consecutive fashion
 /// unless reordering or packet loss occur).
 #[derive(Debug, Default)]
-pub struct ArrayRangeSet(TinyVec<[Range<u64>; ARRAY_RANGE_SET_INLINE_CAPACITY]>);
+pub(crate) struct ArrayRangeSet(TinyVec<[Range<u64>; ARRAY_RANGE_SET_INLINE_CAPACITY]>);
 
 /// The capacity of elements directly stored in [`ArrayRangeSet`]
 ///
@@ -41,7 +41,7 @@ impl Clone for ArrayRangeSet {
 
 impl ArrayRangeSet {
     pub fn new() -> Self {
-        Default::default()
+        Self::default()
     }
 
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = Range<u64>> + '_ {
@@ -57,7 +57,7 @@ impl ArrayRangeSet {
     }
 
     pub fn contains(&self, x: u64) -> bool {
-        for range in self.0.iter() {
+        for range in &self.0 {
             if range.start > x {
                 // We only get here if there was no prior range that contained x
                 return false;
@@ -90,9 +90,7 @@ impl ArrayRangeSet {
         }
 
         let mut idx = 0;
-        while idx != self.0.len() {
-            let range = &mut self.0[idx];
-
+        while let Some(range) = self.0.get_mut(idx) {
             if range.start > x.end {
                 // The range is fully before this range and therefore not extensible.
                 // Add a new range to the left
@@ -118,19 +116,17 @@ impl ArrayRangeSet {
             } else if x.start <= range.end {
                 // Extend the current range to the end of the new range.
                 // Since it's not contained it must be bigger
-                range.end = x.end;
+                let start = range.start;
+                let mut end = x.end;
 
                 // Merge all follow-up ranges which overlap
-                while idx != self.0.len() - 1 {
-                    let curr = self.0[idx].clone();
-                    let next = self.0[idx + 1].clone();
-                    if curr.end >= next.start {
-                        self.0[idx].end = next.end.max(curr.end);
-                        self.0.remove(idx + 1);
-                    } else {
-                        break;
-                    }
+                while let Some(next) = self.0.get(idx + 1)
+                    && end >= next.start
+                {
+                    end = end.max(next.end);
+                    self.0.remove(idx + 1);
                 }
+                self.replace(idx, start..end);
 
                 return true;
             }
@@ -152,9 +148,7 @@ impl ArrayRangeSet {
         }
 
         let mut idx = 0;
-        while idx != self.0.len() && x.start != x.end {
-            let range = self.0[idx].clone();
-
+        while let Some(range) = self.0.get(idx).cloned() {
             if x.end <= range.start {
                 // The range is fully before this range
                 return result;
@@ -172,13 +166,13 @@ impl ArrayRangeSet {
             if left.is_empty() && right.is_empty() {
                 self.0.remove(idx);
             } else if left.is_empty() {
-                self.0[idx] = right;
+                self.replace(idx, right);
                 idx += 1;
             } else if right.is_empty() {
-                self.0[idx] = left;
+                self.replace(idx, left);
                 idx += 1;
             } else {
-                self.0[idx] = right;
+                self.replace(idx, right);
                 self.0.insert(idx, left);
                 idx += 2;
             }
@@ -187,15 +181,21 @@ impl ArrayRangeSet {
         result
     }
 
+    fn replace(&mut self, idx: usize, range: Range<u64>) {
+        if let Some(slot) = self.0.get_mut(idx) {
+            *slot = range;
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     pub fn pop_min(&mut self) -> Option<Range<u64>> {
-        if !self.0.is_empty() {
-            Some(self.0.remove(0))
-        } else {
+        if self.0.is_empty() {
             None
+        } else {
+            Some(self.0.remove(0))
         }
     }
 

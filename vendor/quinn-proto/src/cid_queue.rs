@@ -1,33 +1,29 @@
 use std::ops::Range;
 
-use crate::{ConnectionId, ResetToken, frame::NewConnectionId};
+use crate::{ConnectionId, ResetToken, cast::to_usize, frame::NewConnectionId};
 
-/// DataType stored in CidQueue buffer
-type CidData = (ConnectionId, Option<ResetToken>);
+/// A connection ID that came with a `NEW_CONNECTION_ID` frame
+type IssuedId = (ConnectionId, ResetToken);
 
 /// Sliding window of active Connection IDs
 ///
 /// May contain gaps due to packet loss or reordering
 #[derive(Debug)]
 pub(crate) struct CidQueue {
-    /// Ring buffer indexed by `self.cursor`
-    buffer: [Option<CidData>; Self::LEN],
-    /// Index at which circular buffer addressing is based
-    cursor: usize,
-    /// Sequence number of `self.buffer[cursor]`
-    ///
-    /// The sequence number of the active CID; must be the smallest among CIDs in `buffer`.
+    /// The active connection ID; the one with the smallest sequence number
+    active: ConnectionId,
+    /// Sequence number of `active`
     offset: u64,
+    /// The connection IDs with the sequence numbers after `offset`, where known
+    following: [Option<IssuedId>; Self::LEN - 1],
 }
 
 impl CidQueue {
-    pub(crate) fn new(cid: ConnectionId) -> Self {
-        let mut buffer = [None; Self::LEN];
-        buffer[0] = Some((cid, None));
+    pub(crate) const fn new(cid: ConnectionId) -> Self {
         Self {
-            buffer,
-            cursor: 0,
+            active: cid,
             offset: 0,
+            following: [None; Self::LEN - 1],
         }
     }
 
@@ -40,9 +36,8 @@ impl CidQueue {
         cid: NewConnectionId,
     ) -> Result<Option<(Range<u64>, ResetToken)>, InsertError> {
         // Position of new CID wrt. the current active CID
-        let index = match cid.sequence.checked_sub(self.offset) {
-            None => return Err(InsertError::Retired),
-            Some(x) => x,
+        let Some(index) = cid.sequence.checked_sub(self.offset) else {
+            return Err(InsertError::Retired);
         };
 
         let retired_count = cid.retire_prior_to.saturating_sub(self.offset);
@@ -50,30 +45,38 @@ impl CidQueue {
             return Err(InsertError::ExceedsLimit);
         }
 
-        // Discard retired CIDs, if any
-        for i in 0..(retired_count.min(Self::LEN as u64) as usize) {
-            self.buffer[(self.cursor + i) % Self::LEN] = None;
-        }
-
-        // Record the new CID
-        let index = ((self.cursor as u64 + index) % Self::LEN as u64) as usize;
-        self.buffer[index] = Some((cid.id, Some(cid.reset_token)));
-
-        if retired_count == 0 {
+        let Some(retired_following) = retired_count.checked_sub(1) else {
+            // Nothing was retired, so just record the new CID
+            match index.checked_sub(1) {
+                None => self.active = cid.id,
+                Some(i) => {
+                    if let Some(slot) = self.following.get_mut(to_usize(i)) {
+                        *slot = Some((cid.id, cid.reset_token));
+                    }
+                }
+            }
             return Ok(None);
-        }
+        };
 
         // The active CID was retired. Find the first known CID with sequence number of at least
         // retire_prior_to, and inform the caller that all prior CIDs have been retired, and of
         // the new CID's reset token.
-        self.cursor = ((self.cursor as u64 + retired_count) % Self::LEN as u64) as usize;
-        let (i, (_, token)) = self
-            .iter()
-            .next()
-            .expect("it is impossible to retire a CID without supplying a new one");
-        self.cursor = (self.cursor + i) % Self::LEN;
+        let mut remaining = [None; Self::LEN];
+        let known = self.following.iter().skip(to_usize(retired_following));
+        for (slot, cid) in remaining.iter_mut().zip(known) {
+            *slot = *cid;
+        }
+        // A frame that retires its own CID does not get here, see `frame::Iter`
+        if let Some(slot) = index
+            .checked_sub(retired_count)
+            .and_then(|i| remaining.get_mut(to_usize(i)))
+        {
+            *slot = Some((cid.id, cid.reset_token));
+        }
         let orig_offset = self.offset;
-        self.offset = cid.retire_prior_to + i as u64;
+        let Some(token) = self.activate_first(&remaining, cid.retire_prior_to) else {
+            return Err(InsertError::Retired);
+        };
         // We don't immediately retire CIDs in the range (orig_offset +
         // Self::LEN)..self.offset. These are CIDs that we haven't yet received from a
         // NEW_CONNECTION_ID frame, since having previously received them would violate the
@@ -82,43 +85,54 @@ impl CidQueue {
         // made to buffer an arbitrarily large number of RETIRE_CONNECTION_ID frames.
         Ok(Some((
             orig_offset..self.offset.min(orig_offset + Self::LEN as u64),
-            token.expect("non-initial CID missing reset token"),
+            token,
         )))
     }
 
     /// Switch to next active CID if possible, return
-    /// 1) the corresponding ResetToken and 2) a non-empty range preceding it to retire
+    /// 1) the corresponding `ResetToken` and 2) a non-empty range preceding it to retire
     pub(crate) fn next(&mut self) -> Option<(ResetToken, Range<u64>)> {
-        let (i, cid_data) = self.iter().nth(1)?;
-        self.buffer[self.cursor] = None;
-
         let orig_offset = self.offset;
-        self.offset += i as u64;
-        self.cursor = (self.cursor + i) % Self::LEN;
-        Some((cid_data.1.unwrap(), orig_offset..self.offset))
+        let following = self.following;
+        let token = self.activate_first(&following, orig_offset + 1)?;
+        Some((token, orig_offset..self.offset))
     }
 
-    /// Iterate CIDs in CidQueue that are not `None`, including the active CID
-    fn iter(&self) -> impl Iterator<Item = (usize, CidData)> + '_ {
-        (0..Self::LEN).filter_map(move |step| {
-            let index = (self.cursor + step) % Self::LEN;
-            self.buffer[index].map(|cid_data| (step, cid_data))
-        })
+    /// Makes the first known one of `cids` the active CID, and those after it the following ones
+    ///
+    /// The sequence numbers of `cids` start at `first_sequence`. Returns the reset token of the
+    /// active CID, or `None` if none is known.
+    fn activate_first(
+        &mut self,
+        cids: &[Option<IssuedId>],
+        first_sequence: u64,
+    ) -> Option<ResetToken> {
+        let (gap, (id, token)) = cids
+            .iter()
+            .enumerate()
+            .find_map(|(i, cid)| Some((i, (*cid)?)))?;
+        self.active = id;
+        self.offset = first_sequence + gap as u64;
+        self.following = [None; Self::LEN - 1];
+        for (slot, cid) in self.following.iter_mut().zip(cids.iter().skip(gap + 1)) {
+            *slot = *cid;
+        }
+        Some(token)
     }
 
     /// Replace the initial CID
     pub(crate) fn update_initial_cid(&mut self, cid: ConnectionId) {
         debug_assert_eq!(self.offset, 0);
-        self.buffer[self.cursor] = Some((cid, None));
+        self.active = cid;
     }
 
     /// Return active remote CID itself
-    pub(crate) fn active(&self) -> ConnectionId {
-        self.buffer[self.cursor].unwrap().0
+    pub(crate) const fn active(&self) -> ConnectionId {
+        self.active
     }
 
     /// Return the sequence number of active remote CID
-    pub(crate) fn active_seq(&self) -> u64 {
+    pub(crate) const fn active_seq(&self) -> u64 {
         self.offset
     }
 

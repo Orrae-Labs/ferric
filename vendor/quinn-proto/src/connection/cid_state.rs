@@ -10,13 +10,13 @@ use crate::{Duration, Instant, TransportError, shared::IssuedCid};
 pub(super) struct CidState {
     /// Timestamp when issued cids should be retired
     retire_timestamp: VecDeque<CidTimestamp>,
-    /// Number of local connection IDs that have been issued in NEW_CONNECTION_ID frames.
+    /// Number of local connection IDs that have been issued in `NEW_CONNECTION_ID` frames.
     issued: u64,
     /// Sequence numbers of local connection IDs not yet retired by the peer
     active_seq: FxHashSet<u64>,
     /// Sequence number the peer has already retired all CIDs below at our request via `retire_prior_to`
     prev_retire_seq: u64,
-    /// Sequence number to set in retire_prior_to field in NEW_CONNECTION_ID frame
+    /// Sequence number to set in `retire_prior_to` field in `NEW_CONNECTION_ID` frame
     retire_seq: u64,
     /// cid length used to decode short packet
     cid_len: usize,
@@ -53,7 +53,7 @@ impl CidState {
     }
 
     /// Find the next timestamp when previously issued CID should be retired
-    pub(crate) fn next_timeout(&mut self) -> Option<Instant> {
+    pub(crate) fn next_timeout(&self) -> Option<Instant> {
         self.retire_timestamp.front().map(|nc| {
             trace!("CID {} will expire at {:?}", nc.sequence, nc.timestamp);
             nc.timestamp
@@ -62,15 +62,11 @@ impl CidState {
 
     /// Track the lifetime of issued cids in `retire_timestamp`
     fn track_lifetime(&mut self, new_cid_seq: u64, now: Instant) {
-        let lifetime = match self.cid_lifetime {
-            Some(lifetime) => lifetime,
-            None => return,
-        };
-
-        let expire_timestamp = now.checked_add(lifetime);
-        let expire_at = match expire_timestamp {
-            Some(expire_at) => expire_at,
-            None => return,
+        let Some(expire_at) = self
+            .cid_lifetime
+            .and_then(|lifetime| now.checked_add(lifetime))
+        else {
+            return;
         };
 
         let last_record = self.retire_timestamp.back_mut();
@@ -134,20 +130,17 @@ impl CidState {
     /// Update cid state when `NewIdentifiers` event is received
     pub(crate) fn new_cids(&mut self, ids: &[IssuedCid], now: Instant) {
         // `ids` could be `None` once active_connection_id_limit is set to 1 by peer
-        let last_cid = match ids.last() {
-            Some(cid) => cid,
-            None => return,
+        let Some(last_cid) = ids.last() else {
+            return;
         };
         self.issued += ids.len() as u64;
         // Record the timestamp of CID with the largest seq number
         let sequence = last_cid.sequence;
-        ids.iter().for_each(|frame| {
-            self.active_seq.insert(frame.sequence);
-        });
+        self.active_seq.extend(ids.iter().map(|cid| cid.sequence));
         self.track_lifetime(sequence, now);
     }
 
-    /// Update CidState for receipt of a `RETIRE_CONNECTION_ID` frame
+    /// Update `CidState` for receipt of a `RETIRE_CONNECTION_ID` frame
     ///
     /// Returns whether a new CID can be issued, or an error if the frame was illegal.
     pub(crate) fn on_cid_retirement(
@@ -179,12 +172,12 @@ impl CidState {
     }
 
     /// Length of local Connection IDs
-    pub(crate) fn cid_len(&self) -> usize {
+    pub(crate) const fn cid_len(&self) -> usize {
         self.cid_len
     }
 
     /// The value for `retire_prior_to` field in `NEW_CONNECTION_ID` frame
-    pub(crate) fn retire_prior_to(&self) -> u64 {
+    pub(crate) const fn retire_prior_to(&self) -> u64 {
         self.retire_seq
     }
 
@@ -192,7 +185,7 @@ impl CidState {
     pub(crate) fn active_seq(&self) -> (u64, u64) {
         let mut min = u64::MAX;
         let mut max = u64::MIN;
-        for n in self.active_seq.iter() {
+        for n in &self.active_seq {
             if n < &min {
                 min = *n;
             }

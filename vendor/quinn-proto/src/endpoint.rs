@@ -24,7 +24,7 @@ use crate::{
     coding::BufMutExt,
     config::{ClientConfig, EndpointConfig, ServerConfig},
     connection::{Connection, ConnectionError, SideArgs},
-    crypto::{self, Keys, UnsupportedVersion},
+    crypto::{self, Keys},
     frame,
     packet::{
         FixedLengthConnectionIdParser, Header, InitialHeader, InitialPacket, PacketDecodeError,
@@ -34,7 +34,7 @@ use crate::{
         ConnectionEvent, ConnectionEventInner, ConnectionId, DatagramConnectionEvent, EcnCodepoint,
         EndpointEvent, EndpointEventInner, IssuedCid,
     },
-    token::{IncomingToken, InvalidRetryTokenError, Token, TokenPayload},
+    token::{IncomingToken, Token, TokenPayload},
     transport_parameters::{PreferredAddress, TransportParameters},
 };
 
@@ -108,7 +108,7 @@ impl Endpoint {
         ch: ConnectionHandle,
         event: EndpointEvent,
     ) -> Option<ConnectionEvent> {
-        use EndpointEventInner::*;
+        use EndpointEventInner::{Drained, NeedIdentifiers, ResetToken, RetireConnectionId};
         match event.0 {
             NeedIdentifiers(now, n) => {
                 return Some(self.send_new_identifiers(now, ch, n));
@@ -464,17 +464,16 @@ impl Endpoint {
             return None;
         }
 
-        let crypto = match server_config.crypto.initial_keys(header.version, dst_cid) {
-            Ok(keys) => keys,
-            Err(UnsupportedVersion) => {
-                // This probably indicates that the user set supported_versions incorrectly in
-                // `EndpointConfig`.
-                debug!(
-                    "ignoring initial packet version {:#x} unsupported by cryptographic layer",
-                    header.version
-                );
-                return None;
-            }
+        let crypto = if let Ok(keys) = server_config.crypto.initial_keys(header.version, dst_cid) {
+            keys
+        } else {
+            // This probably indicates that the user set supported_versions incorrectly in
+            // `EndpointConfig`.
+            debug!(
+                "ignoring initial packet version {:#x} unsupported by cryptographic layer",
+                header.version
+            );
+            return None;
         };
 
         if let Err(reason) = self.early_validate_first_packet(header) {
@@ -507,19 +506,20 @@ impl Endpoint {
 
         let server_config = self.server_config.as_ref().unwrap().clone();
 
-        let token = match IncomingToken::from_header(&header, &server_config, addresses.remote) {
-            Ok(token) => token,
-            Err(InvalidRetryTokenError) => {
-                debug!("rejecting invalid retry token");
-                return Some(DatagramEvent::Response(self.initial_close(
-                    header.version,
-                    addresses,
-                    &crypto,
-                    &header.src_cid,
-                    TransportError::INVALID_TOKEN(""),
-                    buf,
-                )));
-            }
+        let token = if let Ok(token) =
+            IncomingToken::from_header(&header, &server_config, addresses.remote)
+        {
+            token
+        } else {
+            debug!("rejecting invalid retry token");
+            return Some(DatagramEvent::Response(self.initial_close(
+                header.version,
+                addresses,
+                &crypto,
+                &header.src_cid,
+                TransportError::INVALID_TOKEN(""),
+                buf,
+            )));
         };
 
         let incoming_idx = self.incoming_buffers.insert(IncomingBuffer {
@@ -549,7 +549,7 @@ impl Endpoint {
 
     /// Attempt to accept this incoming connection (an error may still occur)
     // AcceptError cannot be made smaller without semver breakage
-    #[allow(clippy::result_large_err)]
+    #[expect(clippy::result_large_err)]
     pub fn accept(
         &mut self,
         mut incoming: Incoming,
@@ -619,7 +619,7 @@ impl Endpoint {
                 cause: TransportError::PROTOCOL_VIOLATION("authentication failed").into(),
                 response: None,
             });
-        };
+        }
 
         let ch = ConnectionHandle(self.connections.vacant_key());
         let loc_cid = self.new_cid(ch);
@@ -678,7 +678,7 @@ impl Endpoint {
                 trace!(id = ch.0, icid = %dst_cid, "new connection");
 
                 for event in incoming_buffer.datagrams {
-                    conn.handle_event(ConnectionEvent(ConnectionEventInner::Datagram(event)))
+                    conn.handle_event(ConnectionEvent(ConnectionEventInner::Datagram(event)));
                 }
 
                 Ok((ch, conn))
@@ -744,7 +744,10 @@ impl Endpoint {
 
     /// Respond with a retry packet, requiring the client to retry with address validation
     ///
-    /// Errors if `incoming.may_retry()` is false.
+    /// # Errors
+    ///
+    /// If `incoming.may_retry()` is false, or if the `token_key` of the configuration cannot
+    /// encrypt a token.
     pub fn retry(&mut self, incoming: Incoming, buf: &mut Vec<u8>) -> Result<Transmit, RetryError> {
         if !incoming.may_retry() {
             return Err(RetryError(Box::new(incoming)));
@@ -753,6 +756,14 @@ impl Endpoint {
         let server_config = self.incoming_buffers[incoming.incoming_idx]
             .server_config
             .clone();
+        let payload = TokenPayload::Retry {
+            address: incoming.addresses.remote,
+            orig_dst_cid: incoming.packet.header.dst_cid,
+            issued: server_config.time_source.now(),
+        };
+        let Ok(token) = Token::new(payload, &mut self.rng).encode(&*server_config.token_key) else {
+            return Err(RetryError(Box::new(incoming)));
+        };
         self.clean_up_incoming(&incoming);
         incoming.improper_drop_warner.dismiss();
 
@@ -763,13 +774,6 @@ impl Endpoint {
         // between two connections in the initial phase, both will fail fast and may be
         // retried by the application layer.
         let loc_cid = self.local_cid_generator.generate_cid();
-
-        let payload = TokenPayload::Retry {
-            address: incoming.addresses.remote,
-            orig_dst_cid: incoming.packet.header.dst_cid,
-            issued: server_config.time_source.now(),
-        };
-        let token = Token::new(payload, &mut self.rng).encode(&*server_config.token_key);
 
         let header = Header::Retry {
             src_cid: loc_cid,
@@ -910,11 +914,13 @@ impl Endpoint {
     }
 
     /// Access the configuration used by this endpoint
+    #[must_use]
     pub fn config(&self) -> &EndpointConfig {
         &self.config
     }
 
     /// Number of connections that are currently open
+    #[must_use]
     pub fn open_connections(&self) -> usize {
         self.connections.len()
     }
@@ -1091,15 +1097,15 @@ impl ConnectionIndex {
 
     /// Find the existing connection that `datagram` should be routed to, if any
     fn get(&self, addresses: &FourTuple, datagram: &PartialDecode) -> Option<RouteDatagramTo> {
-        if !datagram.dst_cid().is_empty() {
-            if let Some(&ch) = self.connection_ids.get(datagram.dst_cid()) {
-                return Some(RouteDatagramTo::Connection(ch));
-            }
+        if !datagram.dst_cid().is_empty()
+            && let Some(&ch) = self.connection_ids.get(datagram.dst_cid())
+        {
+            return Some(RouteDatagramTo::Connection(ch));
         }
-        if datagram.is_initial() || datagram.is_0rtt() {
-            if let Some(&ch) = self.connection_ids_initial.get(datagram.dst_cid()) {
-                return Some(ch);
-            }
+        if (datagram.is_initial() || datagram.is_0rtt())
+            && let Some(&ch) = self.connection_ids_initial.get(datagram.dst_cid())
+        {
+            return Some(ch);
         }
         if datagram.dst_cid().is_empty() {
             if let Some(&ch) = self.incoming_connection_remotes.get(addresses) {
@@ -1115,15 +1121,15 @@ impl ConnectionIndex {
         }
         self.connection_reset_tokens
             .get(addresses.remote, &data[data.len() - RESET_TOKEN_SIZE..])
-            .cloned()
+            .copied()
             .map(RouteDatagramTo::Connection)
     }
 }
 
 #[derive(Debug)]
-pub(crate) struct ConnectionMeta {
+pub struct ConnectionMeta {
     init_cid: ConnectionId,
-    /// Number of local connection IDs that have been issued in NEW_CONNECTION_ID frames.
+    /// Number of local connection IDs that have been issued in `NEW_CONNECTION_ID` frames.
     cids_issued: u64,
     loc_cids: FxHashMap<u64, ConnectionId>,
     /// Remote/local addresses the connection began with
@@ -1187,12 +1193,12 @@ impl Incoming {
     /// The local IP address which was used when the peer established the connection
     ///
     /// This has the same behavior as [`Connection::local_ip`].
-    pub fn local_ip(&self) -> Option<IpAddr> {
+    pub const fn local_ip(&self) -> Option<IpAddr> {
         self.addresses.local_ip
     }
 
     /// The peer's UDP address
-    pub fn remote_address(&self) -> SocketAddr {
+    pub const fn remote_address(&self) -> SocketAddr {
         self.addresses.remote
     }
 
@@ -1203,7 +1209,7 @@ impl Incoming {
     ///
     /// If `self.remote_address_validated()` is false, `self.may_retry()` is guaranteed to be true.
     /// The inverse is not guaranteed.
-    pub fn remote_address_validated(&self) -> bool {
+    pub const fn remote_address_validated(&self) -> bool {
         self.token.validated
     }
 
@@ -1211,12 +1217,12 @@ impl Incoming {
     ///
     /// If `self.remote_address_validated()` is false, `self.may_retry()` is guaranteed to be true.
     /// The inverse is not guaranteed.
-    pub fn may_retry(&self) -> bool {
+    pub const fn may_retry(&self) -> bool {
         self.token.retry_src_cid.is_none()
     }
 
     /// The original destination connection ID sent by the client
-    pub fn orig_dst_cid(&self) -> &ConnectionId {
+    pub const fn orig_dst_cid(&self) -> &ConnectionId {
         &self.token.orig_dst_cid
     }
 }
@@ -1238,7 +1244,7 @@ impl fmt::Debug for Incoming {
 struct IncomingImproperDropWarner;
 
 impl IncomingImproperDropWarner {
-    fn dismiss(self) {
+    const fn dismiss(self) {
         mem::forget(self);
     }
 }
@@ -1294,13 +1300,16 @@ pub struct AcceptError {
     pub response: Option<Transmit>,
 }
 
-/// Error for attempting to retry an [`Incoming`] which already bears a token from a previous retry
+/// Error for an [`Incoming`] that cannot be answered with a retry packet
+///
+/// It bears a token from a previous retry already, or no token could be encrypted for it.
 #[derive(Debug, Error)]
-#[error("retry() with validated Incoming")]
+#[error("retry() with validated Incoming, or without a working token key")]
 pub struct RetryError(Box<Incoming>);
 
 impl RetryError {
     /// Get the [`Incoming`]
+    #[must_use]
     pub fn into_incoming(self) -> Incoming {
         *self.0
     }

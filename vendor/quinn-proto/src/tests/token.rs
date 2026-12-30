@@ -51,7 +51,7 @@ fn oversized_cached_initial_token() {
                 if err.code == TransportErrorCode::PROTOCOL_VIOLATION
             );
             assert!(conn.poll_transmit(now, 1, &mut buf).is_none());
-            assert!(buf.is_empty());
+            assert_eq!(buf, [] as [u8; 0]);
         }
     }
 }
@@ -121,7 +121,7 @@ fn oversized_retry_token() {
                 if err.code == TransportErrorCode::PROTOCOL_VIOLATION
             );
             assert!(conn.poll_transmit(now, 1, &mut buf).is_none());
-            assert!(buf.is_empty());
+            assert_eq!(buf, [] as [u8; 0]);
         }
     }
 }
