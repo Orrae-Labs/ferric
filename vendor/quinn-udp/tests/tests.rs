@@ -211,6 +211,38 @@ fn gso() {
     );
 }
 
+// Requirement: neither a datagram that is longer than its buffer, nor an answer that nobody listens
+// at a destination, fails to receive. Windows reports both as errors of the receiving socket.
+#[test]
+fn nothing_that_a_peer_does_fails_to_receive() {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let state = UdpSocketState::new(&(&socket).into()).unwrap();
+    socket.set_nonblocking(false).unwrap();
+    let closed = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    socket.send_to(b"nobody", closed).unwrap();
+    let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    for datagram in [&[0; 16][..], b"last"] {
+        peer.send_to(datagram, socket.local_addr().unwrap())
+            .unwrap();
+    }
+
+    let mut buffer = [0; 8];
+    let mut meta = RecvMeta::default();
+    while meta.len == 0 {
+        state
+            .recv(
+                &(&socket).into(),
+                &mut [IoSliceMut::new(&mut buffer)],
+                slice::from_mut(&mut meta),
+            )
+            .unwrap();
+    }
+    assert_eq!(&buffer[..meta.len], b"last");
+}
+
 fn test_send_recv(send: &Socket, recv: &Socket, transmit: &Transmit<'_>) {
     let send_state = UdpSocketState::new(&send.into()).unwrap();
     let recv_state = UdpSocketState::new(&recv.into()).unwrap();

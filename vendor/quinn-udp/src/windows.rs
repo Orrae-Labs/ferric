@@ -85,11 +85,13 @@ impl UdpSocketState {
     /// All other errors will be logged and converted to `Ok`.
     pub fn send(&self, socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
         match send(socket, transmit) {
-            Err(error) if error.kind() != io::ErrorKind::WouldBlock => {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(error),
+            // This is expected for MTU probes.
+            Err(error) if error.raw_os_error() != Some(WinSock::WSAEMSGSIZE) => {
                 log_sendmsg_error(&self.last_send_error, &error, transmit);
                 Ok(())
             }
-            result => result,
+            Ok(()) | Err(_) => Ok(()),
         }
     }
 
@@ -156,7 +158,16 @@ impl UdpSocketState {
             )
         };
         if result == WinSock::SOCKET_ERROR {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                // The datagram is longer than the buffer, or the system passes on an ICMP message
+                // about one that was sent before. Neither says anything about the socket.
+                Some(WinSock::WSAEMSGSIZE | WinSock::WSAECONNRESET | WinSock::WSAENETRESET) => {
+                    *meta = RecvMeta::default();
+                    Ok(1)
+                }
+                _ => Err(error),
+            };
         }
 
         // SAFETY: the system wrote an address of `namelen` bytes to the storage.
@@ -199,13 +210,15 @@ impl UdpSocketState {
             }
         }
 
-        *meta = RecvMeta {
-            len: to_usize(len),
-            stride: to_usize(stride),
-            addr: addr.as_socket().ok_or(io::ErrorKind::InvalidData)?,
-            ecn: EcnCodepoint::from_bits(ecn_bits),
-            dst_ip,
-        };
+        *meta = addr
+            .as_socket()
+            .map_or_else(RecvMeta::default, |addr| RecvMeta {
+                len: to_usize(len),
+                stride: to_usize(if stride == 0 { len } else { stride }),
+                addr,
+                ecn: EcnCodepoint::from_bits(ecn_bits),
+                dst_ip,
+            });
         Ok(1)
     }
 
