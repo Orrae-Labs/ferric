@@ -19,7 +19,6 @@ http-body = "1.0.1"
 pin-project-lite = "0.2"
 send_wrapper = "0.6.0"
 tokio = { version = "1.52.1", features = ["io-util", "macros", "sync"] }
-rustc-hash = "2.1"
 
 [target.'cfg(unix)'.dependencies]
 parking_lot = "0.12.5"

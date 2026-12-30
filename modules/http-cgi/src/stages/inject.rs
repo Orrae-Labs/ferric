@@ -1,11 +1,5 @@
-use std::sync::Arc;
-
-use ferric_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
-};
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_http::HttpContext;
-use rustc_hash::FxHashMap;
 
 use crate::config::CgiConfiguration;
 
@@ -40,40 +34,10 @@ impl Stage<HttpContext> for CgiInjectStage {
             return Ok(StageOutcome::Continue);
         };
 
-        if ctx.configuration.get_entry("index", false).is_some() {
-            return Ok(StageOutcome::Continue);
-        }
-
-        let cgi_index_names: Vec<&str> = [(".php", "index.php"), (".cgi", "index.cgi")]
-            .into_iter()
-            .filter(|(extension, _)| config.additional_extensions.contains(*extension))
-            .map(|(_, index_name)| index_name)
-            .collect();
-        if cgi_index_names.is_empty() {
-            return Ok(StageOutcome::Continue);
-        }
-
-        let mut directives = FxHashMap::default();
-        directives.insert(
-            "index".to_string(),
-            vec![ServerConfigurationDirectiveEntry {
-                args: cgi_index_names
-                    .into_iter()
-                    .chain(["index.html", "index.htm", "index.xhtml"])
-                    .map(|index_name| {
-                        ServerConfigurationValue::String(index_name.to_string(), None)
-                    })
-                    .collect(),
-                children: None,
-                span: None,
-            }],
+        ferric_http::cgi::add_script_index_files(
+            ctx,
+            config.additional_extensions.iter().map(String::as_str),
         );
-        let block = ServerConfigurationBlock {
-            directives: Arc::new(directives),
-            matchers: FxHashMap::default(),
-            span: None,
-        };
-        ctx.configuration.add_layer(Arc::new(block));
 
         Ok(StageOutcome::Continue)
     }

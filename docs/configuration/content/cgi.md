@@ -192,7 +192,7 @@ Registering an extension also prepends an index file:
 | `.cgi`               | `index.cgi`                 |
 | `.php`               | `index.php`                 |
 
-For example, with `extension ".php"`, the order becomes `index.php`, `index.html`, `index.htm`, `index.xhtml`. The injection applies only when you do not set an explicit `index` directive. With your own `index`, Ferric uses your list.
+For example, with `extension ".php"`, the order becomes `index.php`, `index.html`, `index.htm`, `index.xhtml`. The injection applies only when you do not set an explicit `index` directive. With your own `index`, Ferric uses your list. The index files of `fcgi` and `fcgi_php` in the same scope are added too.
 
 > [!important]
 > A CGI script must sit inside a `cgi-bin` directory or have an extension registered with `extension`. On Unix, a script with no matching `interpreter` must have the executable permission bit set (`chmod +x`). On Windows, shebang lines work for `.bat`, `.cmd`, and other script files. Ferric runs native `.exe` files directly.

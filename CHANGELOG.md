@@ -914,6 +914,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Every failure of a backend has a status that fits**: a backend that closes the connection without a response, or refuses it for another reason than being unreachable, is now a `502` instead of a `500`, a connection that takes too long a `504`, and an upload that breaks off a `400`. The metric `ferric.fcgi.failures` counts all of them.
 - **Each `limit` counts**: if two directives had the same backend URL, the `limit` that was used first applied to both, also if one of them had none.
 - **Several `fcgi` blocks each add their index file**: with one block for `.php` and one for `.cgi` and no `index` directive, only the index file of the first one was tried. Now `index.php` and `index.cgi` both come before the usual index files.
+- **`cgi` and `fcgi` together each add their index file**: with `cgi` for `.cgi` and `fcgi_php` for `.php` in one scope and no `index` directive, only the module that ran first added its index file.
 
 #### SCGI
 

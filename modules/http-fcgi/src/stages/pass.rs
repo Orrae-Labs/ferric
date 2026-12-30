@@ -1,9 +1,5 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 
-use ferric_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
-};
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_http::HttpContext;
 
@@ -80,53 +76,6 @@ impl FcgiPassStage {
     }
 }
 
-/// Makes the script index files the default of `index`, for all blocks with scripts together.
-fn add_index_files(ctx: &mut HttpContext, configs: &[FcgiConfiguration]) {
-    if ctx.configuration.get_entry("index", false).is_some() {
-        return;
-    }
-    let extensions = configs
-        .iter()
-        .filter_map(|config| match &config.mode {
-            Mode::Scripts { extensions } => Some(extensions),
-            Mode::Pass => None,
-        })
-        .flatten()
-        .map(String::as_str)
-        .collect();
-    let index_files = default_index_files(&extensions);
-    if index_files.is_empty() {
-        return;
-    }
-    let entry = ServerConfigurationDirectiveEntry {
-        args: index_files
-            .into_iter()
-            .map(|name| ServerConfigurationValue::String(name.to_owned(), None))
-            .collect(),
-        children: None,
-        span: None,
-    };
-    let block = ServerConfigurationBlock {
-        directives: Arc::new(std::iter::once(("index".to_owned(), vec![entry])).collect()),
-        ..ServerConfigurationBlock::default()
-    };
-    ctx.configuration.add_layer(Arc::new(block));
-}
-
-/// Index files to inject when no `index` directive is set: the script index files for the
-/// configured extensions, then the static ones. Empty when no extension has a script index.
-fn default_index_files(extensions: &HashSet<&str>) -> Vec<&'static str> {
-    let mut index_files: Vec<&'static str> = [(".php", "index.php"), (".cgi", "index.cgi")]
-        .into_iter()
-        .filter(|(extension, _)| extensions.contains(extension))
-        .map(|(_, index_file)| index_file)
-        .collect();
-    if !index_files.is_empty() {
-        index_files.extend(["index.html", "index.htm", "index.xhtml"]);
-    }
-    index_files
-}
-
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for FcgiPassStage {
     fn name(&self) -> &'static str {
@@ -160,7 +109,15 @@ impl Stage<HttpContext> for FcgiPassStage {
         if configs.is_empty() {
             return Ok(StageOutcome::Continue);
         }
-        add_index_files(ctx, &configs);
+        let extensions = configs
+            .iter()
+            .filter_map(|config| match &config.mode {
+                Mode::Scripts { extensions } => Some(extensions),
+                Mode::Pass => None,
+            })
+            .flatten()
+            .map(String::as_str);
+        ferric_http::cgi::add_script_index_files(ctx, extensions);
         for config in configs {
             match self.run_once(ctx, config).await? {
                 StageOutcome::Continue => {}
@@ -173,6 +130,10 @@ impl Stage<HttpContext> for FcgiPassStage {
 
 #[cfg(test)]
 mod tests {
+    use ferric_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
+
     use super::*;
 
     struct NamedStage(&'static str);
@@ -249,35 +210,5 @@ mod tests {
         let index = ctx.configuration.get_entry("index", false).unwrap();
         let names: Vec<_> = index.args.iter().filter_map(|name| name.as_str()).collect();
         assert_eq!(names[..2], ["index.php", "index.cgi"]);
-    }
-
-    #[test]
-    fn php_and_cgi_put_their_index_files_first() {
-        assert_eq!(
-            default_index_files(&HashSet::from([".cgi", ".php"])),
-            [
-                "index.php",
-                "index.cgi",
-                "index.html",
-                "index.htm",
-                "index.xhtml"
-            ]
-        );
-    }
-
-    #[test]
-    fn cgi_alone_adds_only_its_index_file() {
-        assert_eq!(
-            default_index_files(&HashSet::from([".cgi"])),
-            ["index.cgi", "index.html", "index.htm", "index.xhtml"]
-        );
-    }
-
-    #[test]
-    fn no_script_extension_injects_nothing() {
-        assert_eq!(
-            default_index_files(&HashSet::from([".py"])),
-            Vec::<&str>::new()
-        );
     }
 }

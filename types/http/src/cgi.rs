@@ -2,9 +2,11 @@
 
 mod backend;
 mod environment;
+mod script_index;
 
 pub use backend::{BackendAddress, BackendFailure, InvalidBackendUrl, validate_backend};
 pub use environment::{environment, validate_environment};
+pub use script_index::add_script_index_files;
 
 use std::net::IpAddr;
 
