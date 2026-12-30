@@ -26,6 +26,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **WebSocket and `CONNECT` over HTTP/3**: with `h3_enable_connect_protocol`, the reverse proxy accepts WebSockets and other upgrades over HTTP/3 (RFC 9220), for HTTP/1.1 and HTTP/2 backends. The forward proxy accepts `CONNECT` over HTTP/3 without a directive. The same rules and limits apply as over HTTP/2. Each side can end on its own, and if the backend or the target breaks off, the client gets a stream reset with `H3_REQUEST_CANCELLED` for an upgrade and `H3_CONNECT_ERROR` for a `CONNECT`. If the client cancels a tunnel or its connection is lost, the connection to the backend ends at once, also if the tunnel is silent.
 - **Configuration identity and listener port for modules**: `HttpContext` has the new fields `configuration_id`, which tells which host, `location`, `if` and `if_not` blocks matched a request, and `listener_port`, the port that accepted the connection whatever a PROXY header says. Modules can use them as part of a key for stored responses.
 - **Background requests for modules**: a stage can answer the client and set `HttpContext::background`, and the HTTP server then runs the rest of the pipeline for that request without a client.
+- **Reliable resets of HTTP/3 streams**: Ferric tells the other side of a QUIC connection that it understands the `RESET_STREAM_AT` frame (draft-ietf-quic-reliable-stream-reset). A client can then abandon a stream and still have the start of its data delivered.
 
 #### Reverse proxy
 

@@ -19,6 +19,10 @@ pub(super) struct Assembler {
     /// Length of the prefix of the stream which has been consumed by the application, aka the
     /// stream offset.
     bytes_read: u64,
+    /// Where the data ends that is still wanted: the highest offset so far, or what `truncate` left
+    ///
+    /// Never below `bytes_read`. `data` can have bytes beyond it, which are never returned and
+    /// count as over-allocation.
     end: u64,
 }
 
@@ -37,6 +41,7 @@ impl Assembler {
 
     /// Get the next chunk
     pub(super) fn read(&mut self, max_length: usize) -> Option<Chunk> {
+        let max_length = max_length.min(to_usize(self.end - self.bytes_read));
         loop {
             let mut chunk = self.data.peek_mut()?;
 
@@ -49,6 +54,9 @@ impl Assembler {
                 self.allocated -= chunk.allocation_size;
                 PeekMut::pop(chunk);
                 continue;
+            } else if self.bytes_read == self.end {
+                // The rest was cut off
+                return None;
             }
 
             // Determine `start` and `len` of the slice of useful data in chunk
@@ -89,6 +97,7 @@ impl Assembler {
         let mut fragmented_buffered = 0;
         let mut offset = 0;
         for chunk in buffers.iter_mut().rev() {
+            chunk.truncate(self.end);
             chunk.try_mark_defragment(offset);
             let size = chunk.bytes.len();
             offset = chunk.offset + size as u64;
@@ -155,6 +164,34 @@ impl Assembler {
             self.allocated += buffer.allocation_size;
             self.data.push(buffer);
         }
+        let was_compacted = self.limit_over_allocation();
+        // ngtcp2 uses a threshold of 4000 -- try to be a little more conservative?
+        if was_compacted && self.data.len() > MAX_CHUNKS {
+            return Err(TooManyChunks);
+        }
+        Ok(())
+    }
+
+    /// Drops the data at `limit` and beyond, which is not wanted any more
+    ///
+    /// The memory is released once it exceeds the threshold for over-allocation. So a peer that
+    /// lowers the limit byte by byte does not cause a walk over all chunks each time.
+    pub(super) fn truncate(&mut self, limit: u64) {
+        if limit >= self.end {
+            return;
+        }
+        self.end = limit.max(self.bytes_read);
+        if self.end == self.bytes_read {
+            self.clear();
+        } else {
+            self.limit_over_allocation();
+        }
+    }
+
+    /// Copies the data to smaller buffers if it holds on to too much memory
+    ///
+    /// Returns whether it did
+    fn limit_over_allocation(&mut self) -> bool {
         // `self.buffered` also counts duplicate bytes, therefore we use
         // `self.end - self.bytes_read` as an upper bound of buffered unique
         // bytes. This will cause a defragmentation if the amount of duplicate
@@ -170,20 +207,21 @@ impl Assembler {
         // balance between defragmentation overhead and over-allocation.
         let threshold = MIN_OVER_ALLOCATION.max(buffered * 3 / 2);
         // Small gapped frames hold over-allocation below the threshold, so bound the count too.
-        if over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD {
+        let is_excessive = over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD;
+        if is_excessive {
             self.defragment();
-            // ngtcp2 uses a threshold of 4000 -- try to be a little more conservative?
-            if self.data.len() > MAX_CHUNKS {
-                return Err(TooManyChunks);
-            }
         }
-
-        Ok(())
+        is_excessive
     }
 
     /// Number of bytes consumed by the application
     pub(super) const fn bytes_read(&self) -> u64 {
         self.bytes_read
+    }
+
+    #[cfg(test)]
+    pub(super) const fn allocated(&self) -> usize {
+        self.allocated
     }
 
     /// Discard all buffered data
@@ -239,6 +277,16 @@ impl Buffer {
             bytes,
             allocation_size,
             defragmented: true,
+        }
+    }
+
+    /// Discards the data at `end` and beyond
+    fn truncate(&mut self, end: u64) {
+        let length = to_usize(end.saturating_sub(self.offset));
+        if length < self.bytes.len() {
+            self.bytes.truncate(length);
+            // The allocation keeps its size, and little of it can be in use now
+            self.defragmented = false;
         }
     }
 
@@ -315,6 +363,7 @@ const COMPACT_THRESHOLD: usize = 2 * MAX_CHUNKS;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
     use std::assert_matches;
 
     #[test]
@@ -631,6 +680,51 @@ mod tests {
             max_len > MAX_CHUNKS,
             "buffer compacted on every frame (max observed len {max_len})"
         );
+    }
+
+    /// The data below the lowest limit stays readable, whatever is inserted, read and compacted
+    #[test]
+    fn truncated_data_matches_the_model() {
+        for seed in 0..256 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut x = Assembler::new();
+            let mut has = [false; 300];
+            let (mut read, mut limit) = (0, has.len());
+            for _ in 0..80 {
+                match rng.random_range(0..8) {
+                    0..5 if read < limit => {
+                        let start = rng.random_range(0..limit);
+                        let end = rng.random_range(start..=limit.min(start + 40));
+                        has[start..end].fill(true);
+                        let bytes: Vec<u8> = (start..end)
+                            .map(|offset| u8::try_from(offset % 251).unwrap())
+                            .collect();
+                        x.insert(start as u64, bytes.into(), 1200).unwrap();
+                    }
+                    5 => {
+                        limit = rng.random_range(0..=limit).max(read);
+                        x.truncate(limit as u64);
+                    }
+                    6 => x.defragment(),
+                    _ => {
+                        let max = rng.random_range(1..60);
+                        let end = (read..limit).find(|&offset| !has[offset]);
+                        let end = end.unwrap_or(limit).min(read + max);
+                        while read < end {
+                            let chunk = x.read(end - read).unwrap();
+                            assert_eq!(chunk.offset, read as u64, "seed {seed}");
+                            for &byte in &chunk.bytes {
+                                assert_eq!(usize::from(byte), read % 251, "seed {seed}");
+                                read += 1;
+                            }
+                        }
+                        if end == limit || !has[end] {
+                            assert_eq!(x.read(1), None, "seed {seed}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn next(x: &mut Assembler, size: usize) -> Option<Bytes> {

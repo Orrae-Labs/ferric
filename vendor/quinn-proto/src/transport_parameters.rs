@@ -79,6 +79,8 @@ macro_rules! make_struct {
             /// The endpoint is willing to receive QUIC packets containing any value for the fixed
             /// bit
             pub(crate) grease_quic_bit: bool,
+            /// The endpoint understands `RESET_STREAM_AT` frames
+            pub(crate) reset_stream_at: bool,
 
             /// Minimum amount of time in microseconds by which the endpoint is able to delay
             /// sending acknowledgments
@@ -123,6 +125,7 @@ macro_rules! make_struct {
                     max_datagram_frame_size: None,
                     initial_src_cid: None,
                     grease_quic_bit: false,
+                    reset_stream_at: false,
                     min_ack_delay: None,
 
                     original_dst_cid: None,
@@ -168,6 +171,7 @@ impl TransportParameters {
                 .datagram_receive_buffer_size
                 .map(|size| to_u16(size).into()),
             grease_quic_bit: endpoint_config.grease_quic_bit,
+            reset_stream_at: true,
             min_ack_delay: Some(VarInt(as_micros(TIMER_GRANULARITY))),
             grease_transport_parameter: Some(ReservedTransportParameter::random(rng)),
             write_order: Some({
@@ -191,6 +195,7 @@ impl TransportParameters {
             || cached.initial_max_streams_uni > self.initial_max_streams_uni
             || cached.max_datagram_frame_size > self.max_datagram_frame_size
             || cached.grease_quic_bit && !self.grease_quic_bit
+            || cached.reset_stream_at && !self.reset_stream_at
         {
             return Err(TransportError::PROTOCOL_VIOLATION(
                 "0-RTT accepted with incompatible transport parameters",
@@ -368,6 +373,12 @@ impl TransportParameters {
                         buf.write_var(0);
                     }
                 }
+                TransportParameterId::ResetStreamAt => {
+                    if self.reset_stream_at {
+                        buf.write_var(id as u64);
+                        buf.write_var(0);
+                    }
+                }
                 TransportParameterId::MinAckDelayDraft07 => {
                     if let Some(x) = self.min_ack_delay {
                         buf.write_var(id as u64);
@@ -470,6 +481,12 @@ impl TransportParameters {
                         return Err(Error::Malformed);
                     }
                     params.grease_quic_bit = true;
+                }
+                TransportParameterId::ResetStreamAt => {
+                    if len != 0 || params.reset_stream_at {
+                        return Err(Error::Malformed);
+                    }
+                    params.reset_stream_at = true;
                 }
                 TransportParameterId::MinAckDelayDraft07 => {
                     if params.min_ack_delay.is_some() {
@@ -631,6 +648,9 @@ pub(crate) enum TransportParameterId {
     // Smallest possible ID of reserved transport parameter https://datatracker.ietf.org/doc/html/rfc9000#section-22.3
     ReservedTransportParameter = 0x1B,
 
+    // https://datatracker.ietf.org/doc/html/draft-ietf-quic-reliable-stream-reset#section-3
+    ResetStreamAt = 0x1D,
+
     // https://www.rfc-editor.org/rfc/rfc9221.html#section-3
     MaxDatagramFrameSize = 0x20,
 
@@ -643,7 +663,7 @@ pub(crate) enum TransportParameterId {
 
 impl TransportParameterId {
     /// Array with all supported transport parameter IDs
-    const SUPPORTED: [Self; 21] = [
+    const SUPPORTED: [Self; 22] = [
         Self::MaxIdleTimeout,
         Self::MaxUdpPayloadSize,
         Self::InitialMaxData,
@@ -664,6 +684,7 @@ impl TransportParameterId {
         Self::InitialSourceConnectionId,
         Self::RetrySourceConnectionId,
         Self::GreaseQuicBit,
+        Self::ResetStreamAt,
         Self::MinAckDelayDraft07,
     ];
 }
@@ -703,6 +724,7 @@ impl TryFrom<u64> for TransportParameterId {
             id if Self::InitialSourceConnectionId == id => Self::InitialSourceConnectionId,
             id if Self::RetrySourceConnectionId == id => Self::RetrySourceConnectionId,
             id if Self::GreaseQuicBit == id => Self::GreaseQuicBit,
+            id if Self::ResetStreamAt == id => Self::ResetStreamAt,
             id if Self::MinAckDelayDraft07 == id => Self::MinAckDelayDraft07,
             _ => return Err(()),
         };
@@ -748,6 +770,7 @@ mod tests {
                 stateless_reset_token: [0xab; RESET_TOKEN_SIZE].into(),
             }),
             grease_quic_bit: true,
+            reset_stream_at: true,
             min_ack_delay: Some(2_000u32.into()),
             ..TransportParameters::default()
         };
@@ -941,6 +964,29 @@ mod tests {
         };
         high_limit.validate_resumption_from(&low_limit).unwrap();
         low_limit.validate_resumption_from(&high_limit).unwrap_err();
+
+        // Draft section 3 of reliable stream resets
+        let without_reset_at = TransportParameters::default();
+        let with_reset_at = TransportParameters {
+            reset_stream_at: true,
+            ..without_reset_at
+        };
+        with_reset_at
+            .validate_resumption_from(&without_reset_at)
+            .unwrap();
+        without_reset_at
+            .validate_resumption_from(&with_reset_at)
+            .unwrap_err();
+    }
+
+    /// Draft section 3 of reliable stream resets: the parameter has no value
+    #[test]
+    fn read_reset_stream_at() {
+        let read = |mut bytes: &[u8]| TransportParameters::read(Side::Server, &mut bytes);
+        assert!(!read(&[]).unwrap().reset_stream_at);
+        assert!(read(&[0x1d, 0]).unwrap().reset_stream_at);
+        assert_eq!(read(&[0x1d, 1, 0]), Err(Error::Malformed));
+        assert_eq!(read(&[0x1d, 0, 0x1d, 0]), Err(Error::Malformed));
     }
 
     #[test]

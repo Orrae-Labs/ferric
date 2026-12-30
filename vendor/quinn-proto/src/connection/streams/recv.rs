@@ -10,7 +10,7 @@ use super::{
 };
 use crate::connection::assembler::{Assembler, Chunk};
 use crate::connection::streams::state::StreamRecv;
-use crate::{TransportError, VarInt, frame};
+use crate::{TransportError, VarInt, cast::to_usize, frame};
 
 /// What a STREAM frame changed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +19,17 @@ pub(super) struct Ingested {
     pub(super) new_bytes: u64,
     /// Whether nothing more can come on this stream, which the application has stopped
     pub(super) is_closed: bool,
+}
+
+/// What a frame that resets the stream changed
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ResetEffect {
+    /// How far the frame moved the highest offset of the stream, which counts for flow control
+    pub(super) new_bytes: u64,
+    /// Flow control credit of the connection for bytes that nobody will read
+    pub(super) read_credits: u64,
+    /// Whether the application gets less than it could expect before
+    pub(super) is_new: bool,
 }
 
 #[derive(Debug, Default)]
@@ -60,7 +71,7 @@ impl Recv {
     /// Returns what it means for the connection
     pub(super) fn ingest(
         &mut self,
-        frame: frame::Stream,
+        mut frame: frame::Stream,
         payload_len: usize,
         received: u64,
         max_data: u64,
@@ -98,8 +109,14 @@ impl Recv {
         }
 
         self.end = self.end.max(end);
-        // Nobody reads the data of a stream that was stopped or reset
-        if !self.stopped && self.is_receiving() {
+        // Nobody reads the data of a stream that was stopped, or beyond the reliable size of one
+        // that was reset
+        let limit = match self.state {
+            RecvState::Recv { .. } => u64::MAX,
+            RecvState::ResetRecvd { limit, .. } => limit,
+        };
+        if !self.stopped && frame.offset <= limit {
+            frame.data.truncate(to_usize(limit - frame.offset));
             self.assembler
                 .insert(frame.offset, frame.data, payload_len)
                 .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in stream buffer"))?;
@@ -118,16 +135,17 @@ impl Recv {
 
         self.stopped = true;
         self.assembler.clear();
-        // Issue flow control credit for unread data, unless the reset already did
-        let read_credits = match self.state {
-            RecvState::Recv { .. } => self.end - self.assembler.bytes_read(),
-            RecvState::ResetRecvd { .. } => 0,
+        // Issue flow control credit for unread data, unless a reset already did
+        let bytes_read = self.assembler.bytes_read();
+        let (read_credits, is_incomplete) = match self.state {
+            RecvState::Recv { .. } => (self.end - bytes_read, true),
+            RecvState::ResetRecvd { limit, .. } => (limit - bytes_read, bytes_read < limit),
         };
         // This may send a spurious STOP_SENDING if we've already received all data, but it's a bit
         // fiddly to distinguish that from the case where we've received a FIN but are missing some
         // data that the peer might still be trying to retransmit, in which case a STOP_SENDING is
         // still useful.
-        Ok((read_credits, ShouldTransmit(self.is_receiving())))
+        Ok((read_credits, ShouldTransmit(is_incomplete)))
     }
 
     /// Returns the window that should be advertised in a `MAX_STREAM_DATA` frame
@@ -178,11 +196,6 @@ impl Recv {
         self.final_offset_unknown() && !self.stopped
     }
 
-    /// Whether data is still being accepted from the peer
-    pub(super) const fn is_receiving(&self) -> bool {
-        matches!(self.state, RecvState::Recv { .. })
-    }
-
     const fn final_offset(&self) -> Option<u64> {
         match self.state {
             RecvState::Recv { size } => size,
@@ -190,48 +203,70 @@ impl Recv {
         }
     }
 
-    /// Returns `false` iff the reset was redundant
+    /// Process a `RESET_STREAM_AT` frame, or a `RESET_STREAM` frame, whose reliable size is 0
+    ///
+    /// The application still gets the data below the reliable size. The peer can lower that size
+    /// later, and an increase is ignored (draft-ietf-quic-reliable-stream-reset section 5.2).
     pub(super) fn reset(
         &mut self,
-        error_code: VarInt,
-        final_offset: VarInt,
+        frame: &frame::ResetStreamAt,
         received: u64,
         max_data: u64,
-    ) -> Result<bool, TransportError> {
-        // Validate final_offset
-        if let Some(offset) = self.final_offset() {
-            if offset != final_offset.into_inner() {
+    ) -> Result<ResetEffect, TransportError> {
+        let size = frame.final_offset.into_inner();
+        if let Some(final_offset) = self.final_offset() {
+            if final_offset != size {
                 return Err(TransportError::FINAL_SIZE_ERROR("inconsistent value"));
             }
-        } else if self.end > u64::from(final_offset) {
+        } else if self.end > size {
             return Err(TransportError::FINAL_SIZE_ERROR(
                 "lower than high water mark",
             ));
         }
-        if let Some(first) = self.reset_code() {
-            if first != error_code {
-                return Err(TransportError::STREAM_STATE_ERROR(
-                    "reset again with another error code",
-                ));
+        let (previous_limit, new_bytes) = match self.state {
+            RecvState::Recv { .. } => (None, self.credit_consumed_by(size, received, max_data)?),
+            RecvState::ResetRecvd {
+                error_code, limit, ..
+            } => {
+                if error_code != frame.error_code {
+                    return Err(TransportError::STREAM_STATE_ERROR(
+                        "reset again with another error code",
+                    ));
+                }
+                (Some(limit), 0)
             }
-            return Ok(false);
-        }
-        self.credit_consumed_by(final_offset.into(), received, max_data)?;
-        self.state = RecvState::ResetRecvd {
-            size: final_offset.into(),
-            error_code,
         };
-        // Nuke buffers so that future reads fail immediately, which ensures future reads don't
-        // issue flow control credit redundant to that already issued. We could instead special-case
-        // reset streams during read, but it's unclear if there's any benefit to retaining data for
-        // reset streams.
-        self.assembler.clear();
-        Ok(true)
+
+        // Everything below the previous limit still needed credit
+        let needed = previous_limit.unwrap_or(size);
+        let bytes_read = self.assembler.bytes_read();
+        let limit = needed.min(frame.reliable_size.into_inner().max(bytes_read));
+        // A stopped stream has returned the credit for what it received
+        let read_credits = if self.stopped {
+            new_bytes
+        } else {
+            needed - limit
+        };
+        self.end = size;
+        self.state = RecvState::ResetRecvd {
+            size,
+            error_code: frame.error_code,
+            limit,
+        };
+        self.assembler.truncate(limit);
+        Ok(ResetEffect {
+            new_bytes,
+            read_credits,
+            is_new: previous_limit != Some(limit),
+        })
     }
 
-    pub(super) const fn reset_code(&self) -> Option<VarInt> {
+    /// The error code of a reset, once the application has read all data that comes before it
+    pub(super) fn reset_code(&self) -> Option<VarInt> {
         match self.state {
-            RecvState::ResetRecvd { error_code, .. } => Some(error_code),
+            RecvState::ResetRecvd {
+                error_code, limit, ..
+            } => (self.assembler.bytes_read() == limit).then_some(error_code),
             RecvState::Recv { .. } => None,
         }
     }
@@ -316,7 +351,8 @@ impl<'a> Chunks<'a> {
     ///
     /// # Errors
     ///
-    /// If no data is there yet, or if the peer has reset the stream.
+    /// If no data is there yet, or if the peer has reset the stream. Data that the peer still
+    /// delivers in spite of its reset comes first.
     pub fn next(&mut self, max_length: usize) -> Result<Option<Chunk>, ReadError> {
         let rs = match self.state {
             ChunksState::Readable(ref mut rs) => rs,
@@ -334,22 +370,21 @@ impl<'a> Chunks<'a> {
         }
 
         let (state, result) = match rs.state {
-            RecvState::ResetRecvd { error_code, .. } => {
-                debug_assert_eq!(self.read, 0, "reset streams have empty buffers");
-                (
-                    ChunksState::Reset(error_code),
-                    Err(ReadError::Reset(error_code)),
-                )
-            }
-            RecvState::Recv { size } => {
-                if size != Some(rs.end) || rs.assembler.bytes_read() != rs.end {
-                    // We don't need a distinct `ChunksState` variant for a blocked stream because
-                    // retrying a read harmlessly re-traces our steps back to returning
-                    // `Err(Blocked)` again. The buffers can't refill and the stream's own state
-                    // can't change so long as this `Chunks` exists.
-                    return Err(ReadError::Blocked);
-                }
+            RecvState::ResetRecvd {
+                error_code, limit, ..
+            } if rs.assembler.bytes_read() == limit => (
+                ChunksState::Reset(error_code),
+                Err(ReadError::Reset(error_code)),
+            ),
+            RecvState::Recv { size: Some(size) } if rs.assembler.bytes_read() == size => {
                 (ChunksState::Finished, Ok(None))
+            }
+            RecvState::Recv { .. } | RecvState::ResetRecvd { .. } => {
+                // We don't need a distinct `ChunksState` variant for a blocked stream because
+                // retrying a read harmlessly re-traces our steps back to returning
+                // `Err(Blocked)` again. The buffers can't refill and the stream's own state
+                // can't change so long as this `Chunks` exists.
+                return Err(ReadError::Blocked);
             }
         };
         if let ChunksState::Readable(recv) = mem::replace(&mut self.state, state) {
@@ -437,8 +472,19 @@ pub enum ReadError {
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 enum RecvState {
-    Recv { size: Option<u64> },
-    ResetRecvd { size: u64, error_code: VarInt },
+    Recv {
+        size: Option<u64>,
+    },
+    /// The peer has reset the stream
+    ResetRecvd {
+        size: u64,
+        error_code: VarInt,
+        /// The application gets the data below this, then the error
+        ///
+        /// Never less than what it has read, nor more than `size`. The credit for the bytes from
+        /// here to `size` has been returned.
+        limit: u64,
+    },
 }
 
 impl Default for RecvState {

@@ -7,7 +7,9 @@ use tracing::{debug, error, trace};
 use super::{StreamsState, get_or_insert_recv, get_or_insert_send};
 use crate::{
     Dir, MAX_STREAM_COUNT, StreamId, TransportError, VarInt,
-    connection::streams::{Ingested, SendState, ShouldTransmit, StreamEvent, StreamHalf},
+    connection::streams::{
+        Ingested, ResetEffect, SendState, ShouldTransmit, StreamEvent, StreamHalf,
+    },
     frame,
 };
 
@@ -34,16 +36,11 @@ impl StreamsState {
             return Ok(ShouldTransmit(false));
         };
 
-        let is_reset = !rs.is_receiving();
         let Ingested {
             new_bytes,
             is_closed,
         } = rs.ingest(frame, payload_len, self.data_recvd, self.local_max_data)?;
         self.data_recvd = self.data_recvd.saturating_add(new_bytes);
-        if is_reset {
-            trace!("dropped data of a stream that was reset");
-            return Ok(ShouldTransmit(false));
-        }
 
         if !rs.stopped {
             self.on_stream_frame(true, id);
@@ -59,20 +56,17 @@ impl StreamsState {
         Ok(self.add_read_credits(new_bytes))
     }
 
-    /// Process incoming `RESET_STREAM` frame
+    /// Process incoming `RESET_STREAM` or `RESET_STREAM_AT` frame
     ///
     /// If successful, returns whether a `MAX_DATA` frame needs to be transmitted
     pub(crate) fn received_reset(
         &mut self,
-        frame: frame::ResetStream,
+        frame: impl Into<frame::ResetStreamAt>,
     ) -> Result<ShouldTransmit, TransportError> {
-        let frame::ResetStream {
-            id,
-            error_code,
-            final_offset,
-        } = frame;
+        let frame = frame.into();
+        let id = frame.id;
         self.validate_receive_id(id).inspect_err(|_e| {
-            debug!("received illegal RESET_STREAM frame");
+            debug!("received illegal reset of a stream");
         })?;
 
         let Some(rs) = self
@@ -80,25 +74,20 @@ impl StreamsState {
             .get_mut(&id)
             .map(get_or_insert_recv(self.stream_receive_window))
         else {
-            trace!("received RESET_STREAM on closed stream");
+            trace!("received reset of closed stream");
             return Ok(ShouldTransmit(false));
         };
 
-        // State transition
-        if !rs.reset(
-            error_code,
-            final_offset,
-            self.data_recvd,
-            self.local_max_data,
-        )? {
-            // Redundant reset
+        let ResetEffect {
+            new_bytes,
+            read_credits,
+            is_new,
+        } = rs.reset(&frame, self.data_recvd, self.local_max_data)?;
+        if !is_new {
             return Ok(ShouldTransmit(false));
         }
-        let bytes_read = rs.assembler.bytes_read();
+        self.data_recvd = self.data_recvd.saturating_add(new_bytes);
         let stopped = rs.stopped;
-        let end = rs.end;
-        // Stopped streams have already returned read credits up to their highest offset.
-        let credited = if stopped { end } else { bytes_read };
         // Stopped streams should be disposed immediately on reset
         if stopped && let Some(rs) = self.recv.remove(&id).flatten() {
             self.stream_recv_freed(id, rs);
@@ -106,15 +95,7 @@ impl StreamsState {
         self.on_stream_frame(!stopped, id);
 
         // Update connection-level flow control
-        Ok(if credited == final_offset.into_inner() {
-            ShouldTransmit(false)
-        } else {
-            // credited is always <= end, so this won't underflow.
-            self.data_recvd = self
-                .data_recvd
-                .saturating_add(u64::from(final_offset) - end);
-            self.add_read_credits(u64::from(final_offset) - credited)
-        })
+        Ok(self.add_read_credits(read_credits))
     }
 
     /// Process incoming `STOP_SENDING` frame

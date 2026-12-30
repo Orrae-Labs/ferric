@@ -12,7 +12,7 @@ mod recv;
 mod send;
 mod state;
 
-use recv::{Ingested, Recv};
+use recv::{Ingested, Recv, ResetEffect};
 use send::{BytesSource, Send, SendState};
 use state::{StreamsBlocked, get_or_insert_recv, get_or_insert_send};
 
@@ -142,6 +142,9 @@ impl RecvStream<'_> {
     }
 
     /// Check whether this stream has been reset by the peer, returning the reset error code if so
+    ///
+    /// A peer can reset a stream and still deliver the start of its data. This then returns
+    /// `Ok(None)` until all of that is read, so a caller that does not read may never see the reset.
     ///
     /// After returning `Ok(Some(_))` once, stream state will be discarded and all future calls will
     /// return `Err(ClosedStream)`.

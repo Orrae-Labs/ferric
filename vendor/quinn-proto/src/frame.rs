@@ -138,6 +138,8 @@ frame_types! {
     CONNECTION_CLOSE = 0x1c,
     APPLICATION_CLOSE = 0x1d,
     HANDSHAKE_DONE = 0x1e,
+    // Reliable stream resets
+    RESET_STREAM_AT = 0x24,
     // ACK Frequency
     ACK_FREQUENCY = 0xaf,
     IMMEDIATE_ACK = 0x1f,
@@ -153,6 +155,7 @@ pub(crate) enum Frame {
     Ping,
     Ack(Ack),
     ResetStream(ResetStream),
+    ResetStreamAt(ResetStreamAt),
     StopSending(StopSending),
     Crypto(Crypto),
     NewToken(NewToken),
@@ -179,12 +182,13 @@ impl Frame {
         use Frame::{
             Ack, AckFrequency, Close, Crypto, DataBlocked, Datagram, HandshakeDone, ImmediateAck,
             MaxData, MaxStreamData, MaxStreams, NewConnectionId, NewToken, Padding, PathChallenge,
-            PathResponse, Ping, ResetStream, RetireConnectionId, StopSending, Stream,
-            StreamDataBlocked, StreamsBlocked,
+            PathResponse, Ping, ResetStream, ResetStreamAt, RetireConnectionId, StopSending,
+            Stream, StreamDataBlocked, StreamsBlocked,
         };
         match *self {
             Padding => FrameType::PADDING,
             ResetStream(_) => FrameType::RESET_STREAM,
+            ResetStreamAt(_) => FrameType::RESET_STREAM_AT,
             Close(self::Close::Connection(_)) => FrameType::CONNECTION_CLOSE,
             Close(self::Close::Application(_)) => FrameType::APPLICATION_CLOSE,
             MaxData(_) => FrameType::MAX_DATA,
@@ -234,6 +238,7 @@ impl Frame {
             Self::Padding
             | Self::Ping
             | Self::ResetStream(_)
+            | Self::ResetStreamAt(_)
             | Self::StopSending(_)
             | Self::Stream(_)
             | Self::MaxData(_)
@@ -636,6 +641,7 @@ impl Iter {
                 error_code: self.bytes.get()?,
                 final_offset: self.bytes.get()?,
             }),
+            FrameType::RESET_STREAM_AT => self.reset_stream_at()?,
             FrameType::CONNECTION_CLOSE => Frame::Close(Close::Connection(ConnectionClose {
                 error_code: self.bytes.get()?,
                 frame_type: {
@@ -752,6 +758,19 @@ impl Iter {
                 None
             },
         }))
+    }
+
+    fn reset_stream_at(&mut self) -> Result<Frame, IterErr> {
+        let frame = ResetStreamAt {
+            id: self.bytes.get()?,
+            error_code: self.bytes.get()?,
+            final_offset: self.bytes.get()?,
+            reliable_size: self.bytes.get()?,
+        };
+        if frame.reliable_size > frame.final_offset {
+            return Err(IterErr::Malformed);
+        }
+        Ok(Frame::ResetStreamAt(frame))
     }
 
     fn new_connection_id(&mut self) -> Result<Frame, IterErr> {
@@ -895,6 +914,28 @@ impl ResetStream {
         out.write(self.id); // <= 8 bytes
         out.write(self.error_code); // <= 8 bytes
         out.write(self.final_offset); // <= 8 bytes
+    }
+}
+
+/// Abandons a stream, but still delivers the start of its data
+/// (draft-ietf-quic-reliable-stream-reset section 4)
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(crate) struct ResetStreamAt {
+    pub(crate) id: StreamId,
+    pub(crate) error_code: VarInt,
+    pub(crate) final_offset: VarInt,
+    /// How many bytes from the start of the stream are still delivered
+    pub(crate) reliable_size: VarInt,
+}
+
+impl From<ResetStream> for ResetStreamAt {
+    fn from(frame: ResetStream) -> Self {
+        Self {
+            id: frame.id,
+            error_code: frame.error_code,
+            final_offset: frame.final_offset,
+            reliable_size: VarInt(0),
+        }
     }
 }
 
@@ -1049,6 +1090,29 @@ mod tests {
         let frames = frames(buf);
         assert_eq!(frames.len(), 1);
         assert_matches!(&frames[0], Frame::ImmediateAck);
+    }
+
+    /// Draft section 4 of reliable stream resets: the reliable size is at most the final size
+    #[test]
+    fn reset_stream_at_decoding() {
+        let decode = |payload: &[u8]| {
+            Iter::new(Bytes::copy_from_slice(payload))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+        };
+        for (payload, reliable_size) in [(&[0x24, 2, 7, 5, 5][..], 5), (&[0x24, 2, 7, 5, 0], 0)] {
+            let frame = ResetStreamAt {
+                id: StreamId(2),
+                error_code: VarInt(7),
+                final_offset: VarInt(5),
+                reliable_size: VarInt(reliable_size),
+            };
+            assert_matches!(decode(payload).unwrap()[..], [Frame::ResetStreamAt(x)] if x == frame);
+        }
+        assert_eq!(decode(&[0x24, 2, 7, 5, 6]).unwrap_err().reason, "malformed");
+        for length in 1..5 {
+            decode(&[0x24, 2, 7, 5, 5][..length]).unwrap_err();
+        }
     }
 
     #[test]

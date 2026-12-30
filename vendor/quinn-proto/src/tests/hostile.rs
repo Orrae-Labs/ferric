@@ -813,6 +813,105 @@ fn frames_after_reset_match_it() {
     }
 }
 
+/// Draft sections 4 and 5.2 of reliable stream resets: which frames end the connection
+#[test]
+fn reliable_resets_that_are_wrong() {
+    const RESET_AT: &[u8] = &[0x24, 2, 7, 5, 3];
+    const STOPPED_BY_FIN: &[u8] = &[0x0b, 2, 0];
+    let _guard = subscribe();
+    assert_refused(
+        None,
+        &[
+            RESET_AT,
+            RESET_AT,
+            &[0x24, 2, 7, 5, 1],
+            &[0x24, 2, 7, 5, 4],
+            &[0x04, 2, 7, 5],
+        ],
+    );
+    for (code, frames) in [
+        // A reliable size beyond the final one, for a stream that is open, reset or closed
+        (
+            TransportErrorCode::FRAME_ENCODING_ERROR,
+            &[&[0x24, 2, 7, 5, 6][..]][..],
+        ),
+        (
+            TransportErrorCode::FRAME_ENCODING_ERROR,
+            &[RESET_AT, &[0x24, 2, 7, 5, 6]],
+        ),
+        (
+            TransportErrorCode::FRAME_ENCODING_ERROR,
+            &[STOPPED_BY_FIN, &[0x24, 2, 7, 0, 1]],
+        ),
+        (
+            TransportErrorCode::STREAM_STATE_ERROR,
+            &[RESET_AT, &[0x24, 2, 8, 5, 3]],
+        ),
+        (
+            TransportErrorCode::STREAM_STATE_ERROR,
+            &[RESET_AT, &[0x04, 2, 8, 5]],
+        ),
+        (
+            TransportErrorCode::FINAL_SIZE_ERROR,
+            &[RESET_AT, &[0x24, 2, 7, 6, 3]],
+        ),
+        (
+            TransportErrorCode::FINAL_SIZE_ERROR,
+            &[RESET_AT, &[0x0e, 2, 5, 1, b'x']],
+        ),
+        // 2^30 - 1 bytes are more than the window of a stream
+        (
+            TransportErrorCode::FLOW_CONTROL_ERROR,
+            &[&[0x24, 2, 7, 0xbf, 0xff, 0xff, 0xff, 0]],
+        ),
+        // The bidirectional stream 1000 of the client, and the streams 0 of the server
+        (
+            TransportErrorCode::STREAM_LIMIT_ERROR,
+            &[&[0x24, 0x4f, 0xa0, 0, 0, 0]],
+        ),
+        (
+            TransportErrorCode::STREAM_STATE_ERROR,
+            &[&[0x24, 1, 0, 0, 0]],
+        ),
+        (
+            TransportErrorCode::STREAM_STATE_ERROR,
+            &[&[0x24, 3, 0, 0, 0]],
+        ),
+    ] {
+        assert_refused(Some(code), frames);
+    }
+}
+
+/// Draft section 4 of reliable stream resets: the frame is for 0-RTT and 1-RTT packets only.
+#[test]
+fn reliable_reset_in_handshake_packets() {
+    let _guard = subscribe();
+    for space in [SpaceId::Initial, SpaceId::Handshake] {
+        let mut pair = Pair::default();
+        let client_ch = pair.begin_connect(client_config());
+        let client = pair.client.addr;
+        pair.drive_client();
+        if space == SpaceId::Handshake {
+            pair.drive_server();
+            pair.client.drive(pair.time, pair.server.addr);
+        } else {
+            pair.server.drive(pair.time, client);
+        }
+        let server_ch = pair.server.assert_accept();
+        let now = pair.time;
+        let packet =
+            pair.client_conn_mut(client_ch)
+                .encode_packet(now, space, &[0x24, 2, 7, 5, 3], 1200);
+        deliver(&mut pair.server, now, client, packet);
+        let code = close_code(pair.server_conn_mut(server_ch));
+        assert_eq!(
+            code,
+            Some(TransportErrorCode::PROTOCOL_VIOLATION),
+            "{space:?}"
+        );
+    }
+}
+
 /// RFC 9000 sections 4.6, 19.5 and 19.13: frames for streams that can't exist are errors.
 #[test]
 fn frames_of_streams_that_do_not_exist() {
@@ -930,6 +1029,8 @@ fn frames_in_early_data() {
         // STREAM and an application's CONNECTION_CLOSE
         (None, &[0x0a, 2, 1, b'x']),
         (None, &[0x1d, 0, 0]),
+        // RESET_STREAM_AT
+        (None, &[0x24, 2, 7, 5, 3]),
         // ACK, CRYPTO, NEW_TOKEN, RETIRE_CONNECTION_ID, PATH_RESPONSE and HANDSHAKE_DONE
         (VIOLATION, &[0x02, 0, 0, 0, 0]),
         (VIOLATION, &[0x06, 0, 1, 0]),

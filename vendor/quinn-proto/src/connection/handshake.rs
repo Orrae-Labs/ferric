@@ -462,6 +462,7 @@ impl Connection {
                     return Ok(());
                 }
                 Frame::ResetStream(_)
+                | Frame::ResetStreamAt(_)
                 | Frame::StopSending(_)
                 | Frame::NewToken(_)
                 | Frame::Stream(_)

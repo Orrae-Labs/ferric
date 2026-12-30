@@ -593,6 +593,11 @@ impl Connection {
                     self.spaces[SpaceId::Data].pending.max_data = true;
                 }
             }
+            Frame::ResetStreamAt(frame) => {
+                if self.streams.received_reset(frame)?.should_transmit() {
+                    self.spaces[SpaceId::Data].pending.max_data = true;
+                }
+            }
             Frame::DataBlocked { offset } => {
                 debug!(offset, "peer claims to be blocked at connection level");
             }
