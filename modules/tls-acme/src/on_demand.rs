@@ -20,23 +20,32 @@ use crate::config::{
 use crate::resolver::AcmeResolver;
 
 /// Reads cached domains for an on-demand config.
+///
+/// # Errors
+///
+/// Returns an error when the hostname file exists but cannot be read or parsed.
 pub async fn get_cached_domains(
     port: u16,
     sni_hostname: Option<&str>,
     cache_path: Option<&Path>,
-) -> Vec<String> {
-    if let Some(cache_path) = cache_path {
-        let hostname_cache_key = get_hostname_cache_key(port, sni_hostname);
-        let hostname_cache = AcmeCache::File(cache_path.to_path_buf());
-        hostname_cache
-            .get(&hostname_cache_key)
-            .await
-            .map_or_else(Vec::new, |data| {
-                serde_json::from_slice(&data).unwrap_or_default()
-            })
-    } else {
-        Vec::new()
-    }
+) -> std::io::Result<Vec<String>> {
+    let Some(cache_path) = cache_path else {
+        return Ok(Vec::new());
+    };
+    let key = get_hostname_cache_key(port, sni_hostname);
+    let Some(data) = AcmeCache::File(cache_path.to_path_buf()).get(&key).await? else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_slice(&data).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "the list of on-demand hostnames in \"{}\" is corrupt, repair or remove the \
+                 file: {error}",
+                cache_path.join(&key).display()
+            ),
+        )
+    })
 }
 
 /// Adds a domain to the on-demand cache.
@@ -48,9 +57,9 @@ pub async fn get_cached_domains(
 ///
 /// # Errors
 ///
-/// Returns an error when the updated domain list cannot be serialized or
-/// written to the cache. Failing to take the lock is not an error: the append
-/// then proceeds without it.
+/// Returns an error when the lock cannot be taken, or when the domain list
+/// cannot be read, parsed or written. The file then stays as it was, because a
+/// new list would lose the domains in it.
 pub async fn add_domain_to_cache(
     port: u16,
     sni_hostname: Option<&str>,
@@ -71,29 +80,24 @@ pub async fn add_domain_to_cache(
         "",
         std::time::Duration::from_secs(3),
     )
-    .await
+    .await?
     {
-        Ok(crate::provision::dist_lock::LockAcquisition::Acquired { guard, .. }) => Some(guard),
-        // Fail open to best-effort append below.
-        Ok(crate::provision::dist_lock::LockAcquisition::TimedOut { .. }) | Err(_) => None,
+        crate::provision::dist_lock::LockAcquisition::Acquired { guard, .. } => guard,
+        crate::provision::dist_lock::LockAcquisition::TimedOut { .. } => {
+            return Err("another server holds the lock of the list of on-demand hostnames".into());
+        }
     };
 
-    let hostname_cache = AcmeCache::File(cache_path.to_path_buf());
-    let mut cached_domains: Vec<String> = hostname_cache
-        .get(&hostname_cache_key)
-        .await
-        .map_or_else(Vec::new, |data| {
-            serde_json::from_slice(&data).unwrap_or_default()
-        });
+    let mut cached_domains = get_cached_domains(port, sni_hostname, Some(cache_path)).await?;
     if !cached_domains.iter().any(|d| d == domain) {
         cached_domains.push(domain.to_string());
         let data = serde_json::to_vec(&cached_domains)?;
-        hostname_cache.set(&hostname_cache_key, data).await?;
+        AcmeCache::File(cache_path.to_path_buf())
+            .set(&hostname_cache_key, data)
+            .await?;
     }
 
-    if let Some(g) = guard {
-        g.release().await;
-    }
+    guard.release().await;
     Ok(())
 }
 
@@ -330,6 +334,37 @@ mod tests {
     fn test_match_hostname_exact() {
         assert!(match_hostname("example.com", "example.com"));
         assert!(!match_hostname("example.com", "www.example.com"));
+    }
+
+    // Requirement: a corrupt list of hostnames is not replaced, and neither is
+    // one that another server is changing.
+    #[tokio::test]
+    async fn the_hostname_list_is_never_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let add = |domain| add_domain_to_cache(443, None, Some(dir.path()), domain);
+        let read = || get_cached_domains(443, None, Some(dir.path()));
+        add("a.example.com").await.unwrap();
+        add("b.example.com").await.unwrap();
+        add("b.example.com").await.unwrap();
+        assert_eq!(read().await.unwrap(), ["a.example.com", "b.example.com"]);
+
+        let path = dir.path().join(get_hostname_cache_key(443, None));
+        std::fs::write(&path, "[\"a.example.com").unwrap();
+        assert!(add("c.example.com").await.is_err());
+        let error = read().await.unwrap_err();
+        assert!(error.to_string().contains(path.to_str().unwrap()));
+        assert_eq!(std::fs::read(&path).unwrap(), b"[\"a.example.com");
+
+        std::fs::write(&path, "[]").unwrap();
+        let lock = dir
+            .path()
+            .join(crate::cache::get_hostname_lock_key(443, None));
+        std::fs::write(&lock, "").unwrap();
+        assert!(add("c.example.com").await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+        std::fs::remove_file(&lock).unwrap();
+        add("c.example.com").await.unwrap();
+        assert_eq!(read().await.unwrap(), ["c.example.com"]);
     }
 
     #[test]

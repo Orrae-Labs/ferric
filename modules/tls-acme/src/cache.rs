@@ -22,6 +22,7 @@ use tokio::sync::RwLock;
 use xxhash_rust::xxh3::xxh3_128;
 
 use crate::config::CertKeySpec;
+use crate::emit_log;
 
 /// Counter for unique temp file names within this process.
 static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -46,13 +47,56 @@ impl AcmeCache {
         }
     }
 
-    pub async fn get(&self, key: &str) -> Option<Vec<u8>> {
+    /// Returns the entry, or `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `InvalidInput` error for a key that is not a valid cache key,
+    /// and the I/O error when an entry can exist but cannot be read.
+    pub async fn get(&self, key: &str) -> std::io::Result<Option<Vec<u8>>> {
         if !is_valid_key(key) {
-            return None;
+            return Err(invalid_key(key));
         }
         match self {
-            Self::Memory(cache) => cache.read().await.get(key).cloned(),
-            Self::File(path) => tokio::fs::read(path.join(key)).await.ok(),
+            Self::Memory(cache) => Ok(cache.read().await.get(key).cloned()),
+            Self::File(path) => {
+                let path = path.join(key);
+                match tokio::fs::read(&path).await {
+                    Ok(entry) => Ok(Some(entry)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(std::io::Error::new(
+                        error.kind(),
+                        format!(
+                            "cannot read the ACME cache file \"{}\": {error}",
+                            path.display()
+                        ),
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Returns the JSON entry `key`, a cached `what`. An entry that does not
+    /// parse is logged and counts as missing, so that the caller replaces it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::get`].
+    pub(crate) async fn get_json<Entry: serde::de::DeserializeOwned>(
+        &self,
+        key: &str,
+        what: &'static str,
+        event_sink: &Arc<ferric_observability::CompositeEventSink>,
+    ) -> std::io::Result<Option<Entry>> {
+        let Some(bytes) = self.get(key).await? else {
+            return Ok(None);
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(entry) => Ok(Some(entry)),
+            Err(error) => {
+                log_corrupt_entry(event_sink, key, what, &error);
+                Ok(None)
+            }
         }
     }
 
@@ -64,13 +108,11 @@ impl AcmeCache {
     /// # Errors
     ///
     /// Returns an `InvalidInput` error for a key that is not a valid cache key,
-    /// and the I/O error when opening, writing or renaming the file fails.
+    /// and the I/O error when creating the directory, or opening, writing,
+    /// syncing or renaming the file fails. The old entry then stays.
     pub async fn set(&self, key: &str, value: Vec<u8>) -> Result<(), std::io::Error> {
         if !is_valid_key(key) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("invalid ACME cache key: {key:?}"),
-            ));
+            return Err(invalid_key(key));
         }
         match self {
             Self::Memory(cache) => {
@@ -78,7 +120,7 @@ impl AcmeCache {
                 Ok(())
             }
             Self::File(path) => {
-                tokio::fs::create_dir_all(path).await.unwrap_or_default();
+                tokio::fs::create_dir_all(path).await?;
                 let tmp_name = format!(
                     ".{key}.tmp.{}-{}",
                     std::process::id(),
@@ -94,8 +136,10 @@ impl AcmeCache {
                 let mut file = open_options.open(&tmp_path).await?;
                 let write_result = async {
                     file.write_all(&value).await?;
-                    file.flush().await.unwrap_or_default();
-                    file.sync_all().await.unwrap_or_default();
+                    // `write_all` can return before the write reaches the
+                    // file. Only these report an error such as a full disk.
+                    file.flush().await?;
+                    file.sync_all().await?;
                     drop(file);
                     tokio::fs::rename(&tmp_path, path.join(key)).await
                 }
@@ -124,6 +168,51 @@ impl AcmeCache {
             }
         }
     }
+}
+
+fn invalid_key(key: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("invalid ACME cache key: {key:?}"),
+    )
+}
+
+/// Logs that the cached `what` under `key` cannot be used.
+pub(crate) fn log_corrupt_entry(
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
+    key: &str,
+    what: &'static str,
+    error: &dyn std::fmt::Display,
+) {
+    emit_log(
+        event_sink,
+        ferric_observability::LogLevel::Warn,
+        "ACME cache entry corrupt",
+        &format!("The cached ACME {what} \"{key}\" is corrupt and will be replaced: {error}"),
+        "ferric-tls-acme",
+        vec![(
+            "error.message",
+            ferric_observability::LogAttributeValue::String(error.to_string()),
+        )],
+    );
+}
+
+/// Logs that the ACME cache cannot be read.
+pub(crate) fn log_read_failure(
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
+    error: &std::io::Error,
+) {
+    emit_log(
+        event_sink,
+        ferric_observability::LogLevel::Warn,
+        "ACME cache read failed",
+        &error.to_string(),
+        "ferric-tls-acme",
+        vec![(
+            "error.message",
+            ferric_observability::LogAttributeValue::String(error.to_string()),
+        )],
+    );
 }
 
 /// Validates an ACME cache key.
@@ -430,7 +519,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(
-            cache.get("certificate_testkey").await,
+            cache.get("certificate_testkey").await.unwrap(),
             Some(b"hello".to_vec())
         );
         // No temp files leak into the directory listing.
@@ -441,7 +530,24 @@ pub(crate) mod tests {
         }
         assert_eq!(names, vec!["certificate_testkey".to_string()]);
         cache.remove("certificate_testkey").await;
-        assert_eq!(cache.get("certificate_testkey").await, None);
+        assert_eq!(cache.get("certificate_testkey").await.unwrap(), None);
+    }
+
+    // Requirement: only a missing file is a missing entry. An entry that cannot
+    // be read, and a directory that cannot be created, are errors.
+    #[tokio::test]
+    async fn a_failing_cache_is_not_an_empty_cache() {
+        let fixture = tempfile::TempDir::new().unwrap();
+        let cache = AcmeCache::File(fixture.path().to_path_buf());
+        assert_eq!(cache.get("account_missing").await.unwrap(), None);
+        std::fs::create_dir(fixture.path().join("account_unreadable")).unwrap();
+        let error = cache.get("account_unreadable").await.unwrap_err();
+        assert!(error.to_string().contains("account_unreadable"), "{error}");
+
+        let file = fixture.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let cache = AcmeCache::File(file.join("cache"));
+        assert!(cache.set("account_new", Vec::new()).await.is_err());
     }
 
     // Requirement: a key that could leave the cache directory is refused as

@@ -881,6 +881,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **An error of a DNS provider is reported as it is**: after a failed update, Ferric tried a second one that added the record to the existing ones, and logged only the error of that. It now makes one request and logs its error.
 - **TSIG algorithms that cannot work are refused**: `key_algorithm` accepted `GSS`, `HMAC-SHA1`, `HMAC-SHA224` and truncated algorithms, but no update could be signed with them. Ferric now accepts `HMAC-SHA256`, `HMAC-SHA384` and `HMAC-SHA512`, in any case, and refuses others when it checks the configuration.
 - **Optional DNS provider settings are checked**: a value of the wrong type, such as `private_zone "true"`, was ignored without a message. It is now a configuration error.
+- **ACME cache errors are reported**: Ferric treated a cache file that it could not read, for example because of its permissions, like a missing one. It then registered a new ACME account or ordered a new certificate each time. Provisioning now fails with an error that names the file. Errors while a cache file is written to the disk are no longer ignored, and a corrupt account or certificate in the cache is logged before Ferric replaces it.
+- **The list of on-demand hostnames is not lost**: with a corrupt `hostname_*` file in the ACME cache, the next on-demand hostname replaced the whole list, and the certificates of the other hostnames were not loaded after a restart. Ferric now keeps the file and logs an error. It also no longer changes the file without the lock that protects it from other servers.
+- **Failures to share an ACME challenge are logged**: when Ferric could not write a challenge file to a shared `cache`, validation failed at the other servers without a hint in the logs. Ferric now logs a warning.
+- **`no_verification` applies when an ACME account is registered again**: when the ACME server did not know the account any more, Ferric created a new one with verification of the server certificate on, which failed with a private certificate authority.
 
 #### Configuration formatter
 

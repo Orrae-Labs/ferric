@@ -677,7 +677,11 @@ async fn preload_cached_on_demand_domains(
             Some(&config.block.cache_name()),
             config.cache_path.as_deref(),
         )
-        .await;
+        .await
+        .unwrap_or_else(|error| {
+            crate::cache::log_read_failure(event_sink, &error);
+            Vec::new()
+        });
 
         for domain in domains {
             emit_log(
@@ -725,51 +729,44 @@ async fn install_cached_certificates(
     configs: &RwLock<Vec<crate::config::AcmeConfig>>,
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
-    {
-        use rustls_pki_types::pem::PemObject;
-
-        for config in configs.read().await.iter() {
-            // Install TLS certificates from cache early
-            let certificate_cache_key = crate::cache::get_certificate_cache_key(config);
-            if let Some(serialized_data) =
-                config.certificate_cache.get(&certificate_cache_key).await
-                && let Ok(data) =
-                    serde_json::from_slice::<crate::cache::CertificateCacheData>(&serialized_data)
-                && let Ok(certs) = rustls_pki_types::CertificateDer::pem_slice_iter(
-                    data.certificate_chain_pem.as_bytes(),
-                )
-                .collect::<Result<Vec<_>, _>>()
-                && let Ok(private_key) =
-                    rustls_pki_types::PrivateKeyDer::from_pem_slice(data.private_key_pem.as_bytes())
-                && let Err(error) = crate::provision::cert_install::install_certified_key(
-                    config,
-                    certs,
-                    private_key,
-                    &data,
-                    event_sink,
-                )
-                .await
-            {
-                // The provisioning cycle handles the certificate again, so
-                // the other certificates can go ahead.
-                let domains = config.domains.join(", ");
-                emit_log(
-                    event_sink,
-                    LogLevel::Warn,
-                    "ACME cached certificate not installed",
-                    &format!(
-                        "Failed to install or save the cached ACME certificate for {domains}: {error}"
+    for config in configs.read().await.iter() {
+        let cached =
+            match crate::provision::validity::load_cached_certificate(config, event_sink).await {
+                Ok(Some(cached)) => cached,
+                Ok(None) => continue,
+                Err(error) => {
+                    crate::cache::log_read_failure(event_sink, &error);
+                    continue;
+                }
+            };
+        if let Err(error) = crate::provision::cert_install::install_certified_key(
+            config,
+            cached.certs,
+            cached.private_key,
+            &cached.data,
+            event_sink,
+        )
+        .await
+        {
+            // The provisioning cycle handles the certificate again, so
+            // the other certificates can go ahead.
+            let domains = config.domains.join(", ");
+            emit_log(
+                event_sink,
+                LogLevel::Warn,
+                "ACME cached certificate not installed",
+                &format!(
+                    "Failed to install or save the cached ACME certificate for {domains}: {error}"
+                ),
+                "ferric-tls-acme",
+                vec![
+                    ("ferric.acme.domains", LogAttributeValue::String(domains)),
+                    (
+                        "error.message",
+                        LogAttributeValue::String(error.to_string()),
                     ),
-                    "ferric-tls-acme",
-                    vec![
-                        ("ferric.acme.domains", LogAttributeValue::String(domains)),
-                        (
-                            "error.message",
-                            LogAttributeValue::String(error.to_string()),
-                        ),
-                    ],
-                );
-            }
+                ],
+            );
         }
     }
 }
@@ -873,15 +870,32 @@ async fn handle_on_demand_request(
 
     {
         let _cache_write = cache_writes.lock().await;
-        // Best-effort: a failed cache write only means the hostname is not
-        // preloaded after a restart.
-        let _cache_result = crate::on_demand::add_domain_to_cache(
+        if let Err(error) = crate::on_demand::add_domain_to_cache(
             port,
             Some(&block.cache_name()),
             on_demand_data.cache_path.as_deref(),
             sni_hostname,
         )
-        .await;
+        .await
+        {
+            emit_log(
+                event_sink,
+                LogLevel::Warn,
+                "On-demand hostname not cached",
+                &format!(
+                    "Failed to cache the on-demand hostname {sni_hostname}, so its certificate \
+                     is not loaded at the next start, but at the first handshake: {error}"
+                ),
+                "ferric-tls-acme",
+                vec![
+                    ("tls.sni", LogAttributeValue::String(sni_hostname.clone())),
+                    (
+                        "error.message",
+                        LogAttributeValue::String(error.to_string()),
+                    ),
+                ],
+            );
+        }
     }
 
     // After a reload, leave the hostname to the next

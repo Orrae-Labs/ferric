@@ -12,7 +12,7 @@ mod keyed_lock;
 #[cfg(test)]
 mod order_tests;
 pub mod renewal;
-mod validity;
+pub(crate) mod validity;
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -27,7 +27,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use crate::cache::{CertificateCacheData, get_account_cache_key, get_certificate_cache_key};
 use crate::challenge::tlsalpn01::{ChallengeCert, generate_challenge_cert, validation_server_name};
 use crate::challenge::{ConfiguredChallenge, Http01Challenge, TlsAlpn01Challenge};
-use crate::config::{AcmeConfig, build_rustls_client_config};
+use crate::config::AcmeConfig;
 use crate::errors::acme_error_to_string;
 use crate::{emit_log, emit_metric};
 
@@ -83,11 +83,16 @@ pub async fn provision_certificate(
     config: &mut AcmeConfig,
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<ProvisionOutcome, Box<dyn std::error::Error + Send + Sync>> {
-    if check_certificate_validity_or_install_cached(config, event_sink).await? {
+    let checked = check_certificate_validity_or_install_cached(config, event_sink).await;
+    if matches!(checked, Ok(true)) {
         return Ok(ProvisionOutcome::AlreadyValid);
     }
     if !config.renewal.orders.is_order_allowed(Instant::now()) {
         return Ok(ProvisionOutcome::Delayed);
+    }
+    if let Err(error) = checked {
+        config.renewal.orders.record_failure(Instant::now());
+        return Err(error);
     }
 
     // Orders run concurrently. Orders sharing a name would collide on its
@@ -412,7 +417,8 @@ async fn provision_with_providers(
 }
 
 /// Loads the ACME account from the account cache, or creates (and caches) a
-/// new one when the cache has no usable credentials.
+/// new one when the cache has no usable credentials. A cache that cannot be read
+/// is an error, because each attempt would register another account.
 async fn load_or_create_account(
     config: &AcmeConfig,
     request: AccountRequest<'_>,
@@ -424,9 +430,8 @@ async fn load_or_create_account(
 ) -> Result<instant_acme::Account, Box<dyn std::error::Error + Send + Sync>> {
     let cached_credentials = config
         .account_cache
-        .get(account_cache_key)
-        .await
-        .and_then(|bytes| serde_json::from_slice::<instant_acme::AccountCredentials>(&bytes).ok());
+        .get_json::<instant_acme::AccountCredentials>(account_cache_key, "account", event_sink)
+        .await?;
     let Some(credentials) = cached_credentials else {
         return create_new_account(
             config,
@@ -691,12 +696,12 @@ async fn create_order(
             // Concurrent orders on this account all get here: the first one
             // recreates it, and the others use its replacement.
             let _account_guard = ACCOUNT_LOCKS.lock(account_cache_key).await;
-            let client_config = build_rustls_client_config(false)?;
             let account_builder = instant_acme::Account::builder_with_http(Box::new(
-                HttpsClientForAcme::new(client_config),
+                HttpsClientForAcme::new(config.rustls_client_config.clone()),
             ));
             let new_account = if let Some(credentials) =
-                cached_credentials_unless(config, account_cache_key, acme_account.id()).await
+                cached_credentials_unless(config, account_cache_key, acme_account.id(), event_sink)
+                    .await?
             {
                 account_builder.from_credentials(credentials).await?
             } else {
@@ -820,7 +825,7 @@ async fn complete_authorizations(
             ),
         );
 
-        publish_challenge(config, &challenge, &identifier, &key_authorization).await?;
+        publish_challenge(config, &challenge, &identifier, &key_authorization, log).await?;
 
         if let Err(err) = challenge.set_ready().await {
             log.step_failed(
@@ -1011,8 +1016,10 @@ async fn publish_challenge(
     challenge: &instant_acme::ChallengeHandle<'_>,
     identifier: &str,
     key_authorization: &instant_acme::KeyAuthorization,
+    log: &OrderLog<'_>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    match config.challenge_type {
+    let shared_dir = crate::challenge_sync::shared_cache_dir(config);
+    let published = match config.challenge_type {
         ConfiguredChallenge::TlsAlpn01 => {
             let ChallengeCert {
                 certified_key,
@@ -1025,14 +1032,17 @@ async fn publish_challenge(
                 server_name: server_name.clone(),
             });
             // Share with peers so any node can answer the CA validation.
-            if let Some(dir) = crate::challenge_sync::shared_cache_dir(config) {
-                crate::challenge_sync::publish_tlsalpn01_challenge(
-                    &dir,
-                    &server_name,
-                    &certificate_chain_pem,
-                    &private_key_pem,
-                )
-                .await;
+            match shared_dir {
+                Some(dir) => {
+                    crate::challenge_sync::publish_tlsalpn01_challenge(
+                        &dir,
+                        &server_name,
+                        &certificate_chain_pem,
+                        &private_key_pem,
+                    )
+                    .await
+                }
+                None => Ok(()),
             }
         }
         ConfiguredChallenge::Http01 => {
@@ -1041,16 +1051,36 @@ async fn publish_challenge(
                 key_authorization: key_authorization.as_str().to_string(),
             });
             // Share with peers so any node can answer the CA validation.
-            if let Some(dir) = crate::challenge_sync::shared_cache_dir(config) {
-                crate::challenge_sync::publish_http01_challenge(
-                    &dir,
-                    &challenge.token,
-                    key_authorization.as_str(),
-                )
-                .await;
+            match shared_dir {
+                Some(dir) => {
+                    crate::challenge_sync::publish_http01_challenge(
+                        &dir,
+                        &challenge.token,
+                        key_authorization.as_str(),
+                    )
+                    .await
+                }
+                None => Ok(()),
             }
         }
-        ConfiguredChallenge::Dns01 => {}
+        ConfiguredChallenge::Dns01 => Ok(()),
+    };
+    // The validation can still reach this node, so the order goes on.
+    if let Err(error) = published {
+        emit_log(
+            log.event_sink,
+            ferric_observability::LogLevel::Warn,
+            "ACME challenge not shared",
+            &format!(
+                "Failed to share the ACME challenge for {identifier} with the other servers \
+                 that use the cache, so only this server can answer it: {error}"
+            ),
+            "ferric-tls-acme",
+            vec![(
+                "error.message",
+                ferric_observability::LogAttributeValue::String(error.to_string()),
+            )],
+        );
     }
     Ok(())
 }

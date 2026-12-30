@@ -15,18 +15,30 @@ use rustls::ClientConfig;
 use crate::config::AcmeConfig;
 use crate::emit_log;
 
+#[derive(serde::Deserialize)]
+struct CachedAccountId {
+    id: String,
+}
+
 /// Cached credentials for `account_cache_key`, unless they're for the account `stale_id`.
 pub(super) async fn cached_credentials_unless(
     config: &AcmeConfig,
     account_cache_key: &str,
     stale_id: &str,
-) -> Option<instant_acme::AccountCredentials> {
-    let bytes = config.account_cache.get(account_cache_key).await?;
-    let cached: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    if cached.get("id")?.as_str()? == stale_id {
-        return None;
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
+) -> std::io::Result<Option<instant_acme::AccountCredentials>> {
+    let cache = &config.account_cache;
+    match cache
+        .get_json::<CachedAccountId>(account_cache_key, "account", event_sink)
+        .await?
+    {
+        Some(cached) if cached.id != stale_id => {
+            cache
+                .get_json(account_cache_key, "account", event_sink)
+                .await
+        }
+        Some(_) | None => Ok(None),
     }
-    serde_json::from_value(cached).ok()
 }
 
 /// The ACME directory and the details a new account is registered with.

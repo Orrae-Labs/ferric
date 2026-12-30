@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
 use crate::cache::{CertificateCacheData, get_account_cache_key, get_certificate_cache_key};
 use crate::config::AcmeConfig;
@@ -55,6 +55,7 @@ fn certificate_lifetime(
 async fn is_certificate_current(
     config: &mut AcmeConfig,
     certificate: &CertificateDer<'_>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let is_due_by_lifetime = match certificate_lifetime(certificate, SystemTime::now())? {
         // RFC 9773 section 4.3: no check after the certificate has expired.
@@ -67,7 +68,7 @@ async fn is_certificate_current(
     };
 
     if config.renewal.is_check_due(certificate, Instant::now()) {
-        let answer = get_ari_renewal_info(config, &certificate_id).await;
+        let answer = get_ari_renewal_info(config, &certificate_id, event_sink).await;
         config
             .renewal
             .record_check(certificate, answer, Instant::now());
@@ -75,6 +76,63 @@ async fn is_certificate_current(
     Ok(!config
         .renewal
         .is_renewal_due(certificate, is_due_by_lifetime, SystemTime::now()))
+}
+
+/// A certificate from the cache, together with the cached PEM data.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct CachedCertificate {
+    pub(crate) data: CertificateCacheData,
+    pub(crate) certs: Vec<CertificateDer<'static>>,
+    pub(crate) private_key: PrivateKeyDer<'static>,
+}
+
+/// Loads the certificate of `config` from the cache. A corrupt entry is logged,
+/// removed and treated as missing.
+///
+/// # Errors
+///
+/// Returns the I/O error when the cache cannot be read.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn load_cached_certificate(
+    config: &AcmeConfig,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
+) -> std::io::Result<Option<CachedCertificate>> {
+    let key = get_certificate_cache_key(config);
+    let Some(bytes) = config.certificate_cache.get(&key).await? else {
+        return Ok(None);
+    };
+    match parse_cached_certificate(&bytes) {
+        Ok(cached) => Ok(Some(cached)),
+        Err(error) => {
+            crate::cache::log_corrupt_entry(event_sink, &key, "certificate", &error);
+            // The next cycle would log it again.
+            config.certificate_cache.remove(&key).await;
+            Ok(None)
+        }
+    }
+}
+
+fn parse_cached_certificate(
+    bytes: &[u8],
+) -> Result<CachedCertificate, Box<dyn std::error::Error + Send + Sync>> {
+    let data = serde_json::from_slice::<CertificateCacheData>(bytes)?;
+    let certs = CertificateDer::pem_slice_iter(data.certificate_chain_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()?;
+    if certs.is_empty() {
+        return Err("the entry has no certificate".into());
+    }
+    let private_key = PrivateKeyDer::from_pem_slice(data.private_key_pem.as_bytes())?;
+    Ok(CachedCertificate {
+        data,
+        certs,
+        private_key,
+    })
 }
 
 /// Checks if the current certificate is valid. If a cached cert is valid, installs it.
@@ -90,24 +148,22 @@ pub(super) async fn check_certificate_validity_or_install_cached(
         .as_deref()
         .and_then(|certified_key| certified_key.cert.first().cloned());
     if let Some(certificate) = &loaded
-        && is_certificate_current(config, certificate).await?
+        && is_certificate_current(config, certificate, event_sink).await?
     {
         config.renewal.keep_only(certificate);
         return Ok(true);
     }
 
-    let certificate_cache_key = get_certificate_cache_key(config);
-    if let Some(serialized_data) = config.certificate_cache.get(&certificate_cache_key).await
-        && let Ok(data) = serde_json::from_slice::<CertificateCacheData>(&serialized_data)
-        && let Ok(certs) = CertificateDer::pem_slice_iter(data.certificate_chain_pem.as_bytes())
-            .collect::<Result<Vec<_>, _>>()
+    if let Some(CachedCertificate {
+        data,
+        certs,
+        private_key,
+    }) = load_cached_certificate(config, event_sink).await?
         && let Some(certificate) = certs.first()
         && loaded.as_ref() != Some(certificate)
-        && is_certificate_current(config, certificate)
+        && is_certificate_current(config, certificate, event_sink)
             .await
             .unwrap_or(false)
-        && let Ok(private_key) =
-            rustls_pki_types::PrivateKeyDer::from_pem_slice(data.private_key_pem.as_bytes())
     {
         install_certified_key(config, certs, private_key, &data, event_sink).await?;
         return Ok(true);
@@ -157,6 +213,7 @@ pub(super) fn cert_id_from_cert<'a>(
 async fn get_ari_renewal_info(
     config: &AcmeConfig,
     certificate_id: &instant_acme::CertificateIdentifier<'_>,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Option<(instant_acme::RenewalInfo, std::time::Duration)> {
     let mut acme_accounts = Vec::new();
     if let Some(a) = config.account.clone() {
@@ -168,9 +225,15 @@ async fn get_ari_renewal_info(
         let list = config.provider_list.read().await;
         for provider in std::iter::once(&list.primary).chain(list.fallbacks.iter()) {
             let account_cache_key = get_account_cache_key(&provider.contact, &provider.directory);
-            if let Some(credentials_bytes) = config.account_cache.get(&account_cache_key).await
-                && let Ok(credentials) =
-                    serde_json::from_slice::<instant_acme::AccountCredentials>(&credentials_bytes)
+            let credentials = config
+                .account_cache
+                .get_json(&account_cache_key, "account", event_sink)
+                .await
+                .unwrap_or_else(|error| {
+                    crate::cache::log_read_failure(event_sink, &error);
+                    None
+                });
+            if let Some(credentials) = credentials
                 && let Ok(account) = instant_acme::Account::builder_with_http(Box::new(
                     HttpsClientForAcme::new(config.rustls_client_config.clone()),
                 ))

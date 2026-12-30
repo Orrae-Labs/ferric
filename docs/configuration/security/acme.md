@@ -161,6 +161,8 @@ To prevent abuse, configure an approval endpoint. Before issuing a certificate, 
 
 Ferric writes certificates and account data to a file cache by default. On Unix it uses `/var/cache/ferric-acme` when that directory exists and is writable. Otherwise it uses the platform data directory. Without a writable location, the cache stays in memory and does not survive a restart.
 
+Ferric treats only a missing file as a missing entry. If it cannot read an existing account or certificate file, for example because of its permissions or a network file system that is down, provisioning fails with an error that names the file. Ferric does not register another account or order another certificate in that case. A corrupt account or certificate file is replaced, and the log says so. Ferric never replaces a corrupt `hostname_<hash>` file, because it would lose the hostnames in it. Repair or remove such a file yourself.
+
 ```ferric
 example.com {
     tls {
@@ -178,6 +180,7 @@ example.com {
 /var/cache/ferric-acme/
 ├── account_<hash>          # ACME account credentials
 ├── certificate_<hash>      # Certificate chain + private key (JSON)
+├── hostname_<hash>         # Hostnames of an on-demand host block
 ├── challenge_http_<hash>   # Shared HTTP-01 challenge (distributed mode)
 ├── challenge_tls_<hash>    # Shared TLS-ALPN-01 challenge (distributed mode)
 └── lock_certificate_<hash> # Provisioning lockfile (distributed mode)
@@ -328,6 +331,10 @@ The ACME background task emits log events and metrics through the configured obs
 | `WARN`  | `Failed to save ACME account cache: <error>`                              | Account cache write failure             |
 | `WARN`  | `Failed to save ACME certificate cache: <error>`                          | Certificate cache write failure         |
 | `WARN`  | `Failed to install or save the cached ACME certificate for ...: <error>`  | Cached certificate or `save` failure    |
+| `WARN`  | `The cached ACME <kind> "<key>" is corrupt and will be replaced: <error>` | Unusable account or certificate in the cache |
+| `WARN`  | `cannot read the ACME cache file "<path>": <error>` | Cache read failure |
+| `WARN`  | `Failed to cache the on-demand hostname <host>, ...: <error>` | Lock or write failure of the hostname list |
+| `WARN`  | `Failed to share the ACME challenge for <host> with the other servers ...: <error>` | Challenge file write failure |
 | `WARN`  | `Broke a stale ACME provisioning lock for ...`                            | Stale lockfile cleared (holder crashed) |
 | `WARN`  | `Failed to acquire ACME provisioning lock for ..., proceeding without it` | Lock I/O failure, fail-open             |
 | `DEBUG` | `Skipping ACME provisioning for ...: a peer holds the provisioning lock`  | Contended cycle skipped (herd damping)  |
@@ -364,6 +371,10 @@ In OTLP log records, the `summary` field acts as the log body and Ferric emits `
 | ACME account cache save failed      | WARN  | `error.message` (string)                                                                                                            |
 | ACME certificate cache save failed  | WARN  | `error.message` (string)                                                                                                            |
 | ACME cached certificate not installed | WARN | `ferric.acme.domains` (string), `error.message` (string) |
+| ACME cache entry corrupt | WARN | `error.message` (string) |
+| ACME cache read failed | WARN | `error.message` (string) |
+| On-demand hostname not cached | WARN | `tls.sni` (string), `error.message` (string) |
+| ACME challenge not shared | WARN | `error.message` (string) |
 | ACME provisioning cycle started     | DEBUG | `ferric.acme.config_count` (int)                                                                                                    |
 | ACME account loaded from cache      | DEBUG | `ferric.acme.domains` (string), `ferric.acme.provider` (string)                                                                     |
 | ACME order created                  | DEBUG | `ferric.acme.domains` (string)                                                                                                      |

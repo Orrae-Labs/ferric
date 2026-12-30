@@ -29,6 +29,39 @@ struct Answer {
 /// in the body becomes the URL of the server.
 type Respond = dyn Fn(&Received) -> Answer + Send + Sync;
 
+/// Keeps the summary and the message of every log event.
+#[derive(Default)]
+struct LogRecorder(parking_lot::Mutex<Vec<(String, String)>>);
+
+impl ferric_observability::EventSink for LogRecorder {
+    fn emit(&self, event: ferric_observability::Event) {
+        match event {
+            ferric_observability::Event::Log(log) => {
+                self.0.lock().push((log.summary.to_string(), log.message));
+            }
+            ferric_observability::Event::Access(_)
+            | ferric_observability::Event::Metric(_)
+            | ferric_observability::Event::Trace(_) => {}
+        }
+    }
+}
+
+impl LogRecorder {
+    fn event_sink(self: &Arc<Self>) -> Arc<CompositeEventSink> {
+        Arc::new(CompositeEventSink::new(vec![self.clone()]))
+    }
+
+    /// The messages of the events with this summary.
+    fn messages(&self, summary: &str) -> Vec<String> {
+        let events = self.0.lock().clone();
+        events
+            .into_iter()
+            .filter(|(event_summary, _)| event_summary == summary)
+            .map(|(_, message)| message)
+            .collect()
+    }
+}
+
 struct AcmeServer {
     url: String,
     received: Arc<parking_lot::Mutex<Vec<Received>>>,
@@ -39,7 +72,41 @@ impl AcmeServer {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let received = Arc::default();
-        tokio::spawn(serve(listener, url.clone(), respond, Arc::clone(&received)));
+        tokio::spawn(serve(
+            listener,
+            None,
+            url.clone(),
+            respond,
+            Arc::clone(&received),
+        ));
+        Self { url, received }
+    }
+
+    /// Like [`Self::start`], over TLS with a certificate that no one trusts.
+    async fn start_tls(respond: Box<Respond>) -> Self {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let tls = ferric_tls::builder::server_config_builder()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.der().clone()],
+                PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
+            )
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let received = Arc::default();
+        tokio::spawn(serve(
+            listener,
+            Some(tokio_rustls::TlsAcceptor::from(Arc::new(tls))),
+            url.clone(),
+            respond,
+            Arc::clone(&received),
+        ));
         Self { url, received }
     }
 
@@ -74,8 +141,13 @@ impl AcmeServer {
     }
 }
 
+trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for S {}
+
 async fn serve(
     listener: tokio::net::TcpListener,
+    tls: Option<tokio_rustls::TlsAcceptor>,
     url: String,
     respond: Box<Respond>,
     received: Arc<parking_lot::Mutex<Vec<Received>>>,
@@ -86,7 +158,14 @@ async fn serve(
         "newOrder": format!("{url}/order"),
         "renewalInfo": format!("{url}/renewal"),
     });
-    while let Ok((mut stream, _)) = listener.accept().await {
+    while let Ok((stream, _)) = listener.accept().await {
+        let mut stream: Box<dyn Stream> = match &tls {
+            Some(tls) => match tls.accept(stream).await {
+                Ok(stream) => Box::new(stream),
+                Err(_) => continue,
+            },
+            None => Box::new(stream),
+        };
         let Some(request) = read_request(&mut stream).await else {
             continue;
         };
@@ -114,10 +193,11 @@ async fn serve(
             body.len()
         );
         let _client_gone = stream.write_all(response.as_bytes()).await;
+        let _client_gone = stream.shutdown().await;
     }
 }
 
-async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<Received> {
+async fn read_request(stream: &mut Box<dyn Stream>) -> Option<Received> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         head.push(stream.read_u8().await.ok()?);
@@ -324,6 +404,152 @@ async fn a_renewal_names_the_certificate_that_it_replaces() {
         let orders = predecessors_of_renewal(Box::new(move |_| problem(status, name))).await;
         assert_eq!(orders, std::slice::from_ref(&named), "{name}");
     }
+}
+
+// Requirement: an account that the server lost is created again with the TLS
+// settings of the configuration, `no_verification` here.
+#[tokio::test]
+async fn a_lost_account_is_recreated_with_the_configured_tls_settings() {
+    let server = AcmeServer::start_tls(Box::new(|request| match request.path.as_str() {
+        "/account" => Answer {
+            status: 201,
+            body: json!({"status": "valid"}),
+        },
+        _ => problem(400, "accountDoesNotExist"),
+    }))
+    .await;
+    let mut config = server.config().await;
+    config.rustls_client_config = crate::config::build_rustls_client_config(true).unwrap();
+    assert!(
+        provision_certificate(&mut config, &event_sink())
+            .await
+            .is_err()
+    );
+    assert_eq!(server.requests("/account").len(), 1);
+    assert_eq!(server.requests("/order").len(), 2);
+}
+
+// Requirement: an account that cannot be read from the cache does not lead to a
+// new account. A corrupt one is replaced, and the log says so.
+#[tokio::test]
+async fn only_a_corrupt_account_is_replaced() {
+    let server = AcmeServer::start(Box::new(|request| match request.path.as_str() {
+        "/account" => Answer {
+            status: 201,
+            body: json!({"status": "valid"}),
+        },
+        _ => problem(500, "serverInternal"),
+    }))
+    .await;
+    let cache = tempfile::tempdir().unwrap();
+    let account = cache.path().join(get_account_cache_key(
+        &[],
+        &format!("{}/directory", server.url),
+    ));
+
+    let log = Arc::new(LogRecorder::default());
+    let mut config = server.config().await;
+    config.account_cache = crate::cache::AcmeCache::File(cache.path().to_path_buf());
+    std::fs::create_dir(&account).unwrap();
+    let error = provision_certificate(&mut config, &log.event_sink())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("cannot read"), "{error}");
+    assert!(server.requests("/account").is_empty());
+
+    std::fs::remove_dir(&account).unwrap();
+    std::fs::write(&account, "{").unwrap();
+    let mut config = server.config().await;
+    config.account_cache = crate::cache::AcmeCache::File(cache.path().to_path_buf());
+    assert!(
+        provision_certificate(&mut config, &log.event_sink())
+            .await
+            .is_err()
+    );
+    assert_eq!(server.requests("/account").len(), 1);
+    assert_eq!(log.messages("ACME cache entry corrupt").len(), 1);
+    assert_ne!(std::fs::read(&account).unwrap(), b"{");
+}
+
+// Requirement: a certificate cache that cannot be read is an error and places no
+// order. A corrupt certificate is logged once and ordered again.
+#[tokio::test]
+async fn a_failing_certificate_cache_places_no_order() {
+    let server = AcmeServer::start(Box::new(|_| problem(500, "serverInternal"))).await;
+    let cache = tempfile::tempdir().unwrap();
+    let mut config = server.config().await;
+    config.certificate_cache = crate::cache::AcmeCache::File(cache.path().to_path_buf());
+    let certificate = cache.path().join(get_certificate_cache_key(&config));
+    let log = Arc::new(LogRecorder::default());
+
+    std::fs::create_dir(&certificate).unwrap();
+    let error = provision_certificate(&mut config, &log.event_sink())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("cannot read"), "{error}");
+    let outcome = provision_certificate(&mut config, &log.event_sink())
+        .await
+        .unwrap();
+    assert_eq!(outcome, ProvisionOutcome::Delayed);
+    assert!(server.requests("/order").is_empty());
+
+    std::fs::remove_dir(&certificate).unwrap();
+    std::fs::write(&certificate, "{}").unwrap();
+    config.renewal = crate::provision::renewal::RenewalState::default();
+    assert!(
+        provision_certificate(&mut config, &log.event_sink())
+            .await
+            .is_err()
+    );
+    assert_eq!(server.requests("/order").len(), 1);
+    assert_eq!(log.messages("ACME cache entry corrupt").len(), 1);
+}
+
+// Requirement: a challenge that cannot be shared with other servers is logged,
+// and the order goes on.
+#[tokio::test]
+async fn a_challenge_that_cannot_be_shared_is_logged() {
+    let server = AcmeServer::start(Box::new(|request| Answer {
+        status: 200,
+        body: match request.path.as_str() {
+            "/authorization/1" => json!({
+                "status": "pending",
+                "identifier": {"type": "dns", "value": "example.com"},
+                "challenges": [{
+                    "type": "http-01",
+                    "url": "SERVER_URL/challenge/1",
+                    "token": "token",
+                    "status": "pending",
+                }],
+            }),
+            "/challenge/1" => json!({
+                "type": "http-01", "url": "SERVER_URL/challenge/1", "token": "token",
+                "status": "processing",
+            }),
+            path => json!({
+                "status": if path == "/order" { "pending" } else { "invalid" },
+                "identifiers": [{"type": "dns", "value": "example.com"}],
+                "authorizations": ["SERVER_URL/authorization/1"],
+                "finalize": "SERVER_URL/finalize",
+            }),
+        },
+    }))
+    .await;
+    let mut config = server.config().await;
+    // The certificate cache is the shared directory here. A directory at the
+    // name of the challenge file makes the rename fail.
+    let cache = tempfile::tempdir().unwrap();
+    config.certificate_cache = crate::cache::AcmeCache::File(cache.path().to_path_buf());
+    let challenge = crate::cache::get_challenge_http_key("token");
+    std::fs::create_dir(cache.path().join(challenge)).unwrap();
+    let log = Arc::new(LogRecorder::default());
+
+    let error = provision_certificate(&mut config, &log.event_sink())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("order is invalid"), "{error}");
+    assert_eq!(server.requests("/challenge/1").len(), 1);
+    assert_eq!(log.messages("ACME challenge not shared").len(), 1);
 }
 
 /// A DNS provider that replaces the whole record set, like those of

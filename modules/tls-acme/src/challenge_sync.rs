@@ -58,28 +58,36 @@ pub fn shared_cache_dir(config: &crate::config::AcmeConfig) -> Option<PathBuf> {
     config.certificate_cache.cache_dir()
 }
 
-async fn write_shared_file(dir: &Path, key: &str, value: Vec<u8>) {
+async fn write_shared_file(
+    dir: &Path,
+    key: &str,
+    payload: &(impl serde::Serialize + Sync),
+) -> std::io::Result<()> {
     AcmeCache::File(dir.to_path_buf())
-        .set(key, value)
+        .set(key, serde_json::to_vec(payload)?)
         .await
-        .ok();
 }
 
 /// Publishes HTTP-01 challenge data for peers.
-pub async fn publish_http01_challenge(dir: &Path, token: &str, key_authorization: &str) {
+///
+/// # Errors
+///
+/// Returns the I/O error when the challenge file cannot be written.
+pub async fn publish_http01_challenge(
+    dir: &Path,
+    token: &str,
+    key_authorization: &str,
+) -> std::io::Result<()> {
     let payload = Http01ChallengeFile {
         key_authorization: key_authorization.to_string(),
         expires_at_unix: now_unix().saturating_add(CHALLENGE_TTL_SECS),
     };
-    if let Ok(bytes) = serde_json::to_vec(&payload) {
-        write_shared_file(dir, &get_challenge_http_key(token), bytes).await;
-    }
+    write_shared_file(dir, &get_challenge_http_key(token), &payload).await
 }
 
 /// Loads HTTP-01 key authorization published by any node.
 ///
-/// Returns `None` on miss, expiry, or corrupt data (treated as a miss so a
-/// single bad file can never break validation). Uses `zincio::fs` because
+/// Corrupt or expired files are removed and treated as a miss. Uses `zincio::fs` because
 /// the HTTP-01 stage runs on the primary runtime, which has no Tokio reactor
 /// for `tokio::fs`.
 #[expect(
@@ -89,11 +97,17 @@ pub async fn publish_http01_challenge(dir: &Path, token: &str, key_authorization
 pub async fn load_http01_challenge(dir: &Path, token: &str) -> Option<String> {
     let path = dir.join(get_challenge_http_key(token));
     let bytes = zincio::fs::read(&path).await.ok()?;
-    // FIXME: a corrupt HTTP-01 file is kept here, while a corrupt TLS-ALPN-01
-    // file is removed by its loader; only `prune_expired_challenges` removes it.
-    let payload: Http01ChallengeFile = serde_json::from_slice(&bytes).ok()?;
-    if payload.expires_at_unix <= now_unix() || payload.key_authorization.is_empty() {
+    if let Some(key_authorization) = parse_http01_bytes(&bytes) {
+        Some(key_authorization)
+    } else {
         let _best_effort_removal = zincio::fs::remove_file(&path).await;
+        None
+    }
+}
+
+fn parse_http01_bytes(bytes: &[u8]) -> Option<String> {
+    let payload: Http01ChallengeFile = serde_json::from_slice(bytes).ok()?;
+    if payload.expires_at_unix <= now_unix() || payload.key_authorization.is_empty() {
         return None;
     }
     Some(payload.key_authorization)
@@ -106,20 +120,22 @@ pub async fn remove_http01_challenge(dir: &Path, token: &str) {
 }
 
 /// Publishes TLS-ALPN-01 challenge certificate material for peers.
+///
+/// # Errors
+///
+/// Returns the I/O error when the challenge file cannot be written.
 pub async fn publish_tlsalpn01_challenge(
     dir: &Path,
     server_name: &str,
     certificate_chain_pem: &str,
     private_key_pem: &str,
-) {
+) -> std::io::Result<()> {
     let payload = TlsAlpn01ChallengeFile {
         certificate_chain_pem: certificate_chain_pem.to_string(),
         private_key_pem: private_key_pem.to_string(),
         expires_at_unix: now_unix().saturating_add(CHALLENGE_TTL_SECS),
     };
-    if let Ok(bytes) = serde_json::to_vec(&payload) {
-        write_shared_file(dir, &get_challenge_tls_key(server_name), bytes).await;
-    }
+    write_shared_file(dir, &get_challenge_tls_key(server_name), &payload).await
 }
 
 /// Loads raw TLS-ALPN-01 PEM material published by any node.
@@ -272,7 +288,9 @@ mod tests {
         let fixture = tempfile::TempDir::new().unwrap();
         let dir = fixture.path();
         assert_eq!(load_http01(dir, "tok"), None);
-        publish_http01_challenge(dir, "tok", "tok.keyauth").await;
+        publish_http01_challenge(dir, "tok", "tok.keyauth")
+            .await
+            .unwrap();
         assert_eq!(load_http01(dir, "tok"), Some("tok.keyauth".to_string()));
         // Different token is a miss.
         assert_eq!(load_http01(dir, "other"), None);
@@ -290,7 +308,9 @@ mod tests {
         let cert = params.self_signed(&key_pair).unwrap();
         let chain_pem = cert.pem();
         let key_pem = key_pair.serialize_pem();
-        publish_tlsalpn01_challenge(dir, "example.com", &chain_pem, &key_pem).await;
+        publish_tlsalpn01_challenge(dir, "example.com", &chain_pem, &key_pem)
+            .await
+            .unwrap();
         let loaded = load_tlsalpn01_cert(dir, "example.com");
         assert!(loaded.is_some());
         assert_eq!(load_tlsalpn01_data(dir, "other.com"), None);
@@ -348,7 +368,9 @@ mod tests {
         )
         .await
         .unwrap();
-        publish_http01_challenge(dir, "fresh", "fresh.auth").await;
+        publish_http01_challenge(dir, "fresh", "fresh.auth")
+            .await
+            .unwrap();
         let removed = prune_expired_challenges(dir).await;
         assert_eq!(removed, 1);
         assert!(
