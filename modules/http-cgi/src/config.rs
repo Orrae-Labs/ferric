@@ -22,6 +22,7 @@ use ferric_http::HttpContext;
 )]
 pub(crate) struct CgiConfiguration {
     pub additional_extensions: HashSet<String>,
+    /// The keys are in lowercase, with the dot.
     pub interpreters: HashMap<String, InterpreterSetting>,
     pub environment: BTreeMap<String, String>,
     /// `None` means no limit.
@@ -82,7 +83,7 @@ impl CgiConfiguration {
                         .filter_map(|arg| arg.as_str().map(str::to_owned))
                         .collect();
                     interpreters.insert(
-                        extension.to_string(),
+                        extension.to_lowercase(),
                         if is_disabled || interpreter_args.is_empty() {
                             InterpreterSetting::Disabled
                         } else {

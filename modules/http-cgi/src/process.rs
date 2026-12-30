@@ -36,6 +36,9 @@ const STOP_LIMIT: Duration = TERMINATION_GRACE.saturating_mul(2);
 )]
 pub(crate) const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
+/// How often to look at a program that goes on for long after its response.
+const MAX_EXIT_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
 /// The variables of the server that a program gets, the same ones as from Apache httpd: where to
 /// find programs and libraries, the time zone, and what Windows needs to start a program.
 /// Everything else can be a secret of the server.
@@ -49,21 +52,37 @@ const INHERITED_VARIABLES: &[&str] = if cfg!(windows) {
     &["PATH", "TZ", "LD_LIBRARY_PATH"]
 };
 
-/// Stops the program when dropped, unless [`ResponseGuard::finish`] was called.
+/// Stops the program when dropped, unless its response has ended before.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ResponseGuard {
-    finished: Option<oneshot::Sender<()>>,
+    ended: Option<oneshot::Sender<ResponseEnd>>,
+}
+
+/// Why a program is left alone.
+enum ResponseEnd {
+    Complete,
+    /// The server drops the response, so the program can fail because nobody reads its output.
+    Unread,
 }
 
 impl ResponseGuard {
     /// Leaves the program alone, because its response is complete.
     pub(crate) fn finish(&mut self) {
-        if let Some(finished) = self.finished.take() {
+        self.end(ResponseEnd::Complete);
+    }
+
+    /// Leaves the program alone, because the client gets no body although it is still there.
+    pub(crate) fn leave_unread(&mut self) {
+        self.end(ResponseEnd::Unread);
+    }
+
+    fn end(&mut self, end: ResponseEnd) {
+        if let Some(ended) = self.ended.take() {
             // Fails only when no program was started.
-            finished.send(()).ok();
+            ended.send(end).ok();
         }
     }
 }
@@ -142,25 +161,54 @@ pub(crate) async fn with_client_check<F: Future + Unpin>(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct CgiRuntime {
-    finished: Cell<Option<oneshot::Receiver<()>>>,
+pub(crate) struct CgiRuntime<R> {
+    supervision: Cell<Option<Supervision<R>>>,
 }
 
-impl CgiRuntime {
-    pub(crate) fn new() -> (Self, ResponseGuard) {
+/// What a program is watched for.
+struct Supervision<R> {
+    ended: oneshot::Receiver<ResponseEnd>,
+    /// Gets the status of a program that failed although its response is complete.
+    report_failure: R,
+}
+
+impl<R: FnOnce(ExitStatus)> CgiRuntime<R> {
+    pub(crate) fn new(report_failure: R) -> (Self, ResponseGuard) {
         let (sender, receiver) = oneshot::channel();
         (
             Self {
-                finished: Cell::new(Some(receiver)),
+                supervision: Cell::new(Some(Supervision {
+                    ended: receiver,
+                    report_failure,
+                })),
             },
             ResponseGuard {
-                finished: Some(sender),
+                ended: Some(sender),
             },
         )
     }
 }
 
-impl cegla_cgi::client::Runtime for CgiRuntime {
+impl<R: FnOnce(ExitStatus)> Supervision<R> {
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio processes belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn watch(self, program: Rc<Program>) {
+        match self.ended.await {
+            Ok(ResponseEnd::Complete) => {
+                let status = program.wait_for_exit().await;
+                if let Some(status) = status.filter(|status| !status.success()) {
+                    (self.report_failure)(status);
+                }
+            }
+            Ok(ResponseEnd::Unread) => {}
+            Err(_guard_dropped) => program.stop_and_wait().await,
+        }
+    }
+}
+
+impl<R: FnOnce(ExitStatus) + 'static> cegla_cgi::client::Runtime for CgiRuntime<R> {
     type Child = CgiChild;
 
     fn spawn(&self, future: impl Future + 'static) {
@@ -201,13 +249,8 @@ impl cegla_cgi::client::Runtime for CgiRuntime {
             process: RefCell::new(process),
             phase: Cell::new(Phase::Running),
         });
-        if let Some(finished) = self.finished.take() {
-            let program = Rc::clone(&program);
-            zincio::spawn_detached(async move {
-                if finished.await.is_err() {
-                    program.stop_and_wait().await;
-                }
-            });
+        if let Some(supervision) = self.supervision.take() {
+            zincio::spawn_detached(supervision.watch(Rc::clone(&program)));
         }
         // An error drops the guard of the request, which stops the program.
         let (stdin, stdout, stderr) = take_pipes(&mut program.process.borrow_mut())?;
@@ -370,6 +413,30 @@ impl Program {
                 return;
             }
             zincio::time::sleep(EXIT_CHECK_INTERVAL).await;
+        }
+    }
+
+    /// Waits for the program itself, however long it takes. `None` if the status is not
+    /// available.
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn wait_for_exit(self: &Rc<Self>) -> Option<ExitStatus> {
+        let mut interval = EXIT_CHECK_INTERVAL;
+        loop {
+            match self.status() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) => {}
+                Err(error) => {
+                    if let Err(error) = has_exited(Err(error)) {
+                        log_unknown_end(&error);
+                    }
+                    return None;
+                }
+            }
+            zincio::time::sleep(interval).await;
+            interval = interval.saturating_mul(2).min(MAX_EXIT_CHECK_INTERVAL);
         }
     }
 

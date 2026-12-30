@@ -1,22 +1,23 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use cegla_cgi::client::{CgiOutput, read_error_output};
+use cegla_cgi::client::{CgiOutput, UploadBrokenOff, read_error_output};
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
 use ferric_http::span::HttpContextSpanExt;
 use ferric_http::{HttpFileContext, HttpResponse};
 use ferric_observability::{
-    CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, Measurement,
-    MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
+    CompositeEventSink, Event, EventTraceContext, LogAttributeValue, LogEvent, LogLevel,
+    Measurement, MetricAttributeValue, MetricEvent, TraceAttributeValue, UnsignedOrFloat,
 };
 use http::Response;
 use http_body_util::BodyExt;
 use http_body_util::combinators::UnsyncBoxBody;
 
 use crate::config::{CgiConfiguration, InterpreterSetting};
-use crate::output_timeout::{ActiveBody, Activity, emit_timeout};
+use crate::output_timeout::{ActiveBody, Activity};
 use crate::process::{CgiRuntime, ResponseGuard, with_client_check};
 use crate::util::{CgiBody, get_executable};
 
@@ -111,12 +112,15 @@ impl Stage<HttpFileContext> for CgiStage {
         let Some((executable_name, executable_args)) = executable_params.split_first() else {
             return Err(PipelineError::custom("Cannot determine the executable"));
         };
-        let cmd = std::ffi::OsStr::new(executable_name);
-        let args: Vec<_> = executable_args.iter().map(std::ffi::OsStr::new).collect();
+        let args: Vec<_> = executable_args.iter().map(OsString::as_os_str).collect();
 
         let is_head = request.method() == http::Method::HEAD;
         // Stops the program if the client leaves, here or while the response is sent.
-        let (runtime, guard) = CgiRuntime::new();
+        let (runtime, guard) = CgiRuntime::new({
+            let events = ctx.http.events.clone();
+            let trace_context = ferric_http::trace_context::current_event_trace_context(&ctx.http);
+            move |status| report_failed_exit(&events, status, trace_context)
+        });
         let activity = Activity::new(config.output_timeout);
         let request = request.map(|body| ActiveBody::new(body, activity.clone()));
 
@@ -133,7 +137,7 @@ impl Stage<HttpFileContext> for CgiStage {
         let program = Box::pin(cegla_cgi::client::execute_cgi(
             request,
             runtime,
-            cmd,
+            executable_name,
             &args,
             env_builder,
             Some(execute_dir_pathbuf),
@@ -143,24 +147,31 @@ impl Stage<HttpFileContext> for CgiStage {
         let checked = with_client_check(program, &activity).await;
         ctx.http.waits_for_backend = false;
         let Ok(result) = checked else {
-            respond_with_timeout(ctx);
+            respond_with_failure(ctx, &Failure::TimedOut);
             return Ok(StageOutcome::Stop);
         };
         let CgiOutput {
             response,
             status: exit_code_option,
-        } = result.map_err(|e| PipelineError::custom(e.to_string()))?;
+        } = match result {
+            Ok(output) => output,
+            Err(error) if UploadBrokenOff::is_reason_of(&error) => {
+                respond_with_failure(ctx, &Failure::UploadBrokenOff(error));
+                return Ok(StageOutcome::Stop);
+            }
+            Err(error) => return Err(PipelineError::custom(error.to_string())),
+        };
 
         let process_duration = process_start.elapsed().as_secs_f64();
 
-        if let Some(exit_code) = exit_code_option.filter(|code| !code.success()) {
-            let exit_code_str = exit_code_label(exit_code);
-            emit_failure_metric(ctx, exit_code_str.clone());
-            respond_with_failed_exit(ctx, exit_code_str);
-            return Ok(StageOutcome::Stop);
-        }
-        // Dropping the guard stops a program that still runs.
-        let response = response.map_err(|e| PipelineError::custom(e.to_string()))?;
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                // Dropping the guard stops a program that still runs.
+                respond_with_failure(ctx, &Failure::InvalidResponse(error, exit_code_option));
+                return Ok(StageOutcome::Stop);
+            }
+        };
         let response = tracked_response(response, is_head, guard, activity, &ctx.http.events);
 
         let status_code = response.status().as_u16();
@@ -191,7 +202,7 @@ where
         )
     {
         // The server drops the body of these responses although the client is still there.
-        guard.finish();
+        guard.leave_unread();
     }
     let content_length = parts
         .headers
@@ -215,7 +226,7 @@ fn is_cgi_target(ctx: &HttpFileContext, config: &CgiConfiguration) -> bool {
         return false;
     }
 
-    ctx.file_path.starts_with(ctx.file_root.join("cgi-bin"))
+    is_in_cgi_bin(&ctx.file_path, &ctx.file_root)
         || ctx
             .file_path
             .extension()
@@ -225,6 +236,17 @@ fn is_cgi_target(ctx: &HttpFileContext, config: &CgiConfiguration) -> bool {
                     .additional_extensions
                     .contains(&format!(".{}", e.to_lowercase()))
             })
+}
+
+/// Whether the first directory below the document root is `cgi-bin`, in any case. A system that
+/// ignores the case of file names finds the same script with each spelling, and would send its
+/// source with another one.
+fn is_in_cgi_bin(file_path: &Path, file_root: &Path) -> bool {
+    file_path
+        .strip_prefix(file_root)
+        .ok()
+        .and_then(|path| path.components().next())
+        .is_some_and(|first| first.as_os_str().eq_ignore_ascii_case("cgi-bin"))
 }
 
 /// Builds the CGI environment (auth, server, script path and address variables, then the
@@ -325,7 +347,7 @@ fn build_environment<B>(
 async fn resolve_executable(
     file_path: &PathBuf,
     interpreters: &HashMap<String, InterpreterSetting>,
-) -> Result<Vec<String>, PipelineError> {
+) -> Result<Vec<OsString>, PipelineError> {
     let err = match get_executable(file_path).await {
         Ok(params) => return Ok(params),
         Err(err) => err,
@@ -334,24 +356,20 @@ async fn resolve_executable(
         || PipelineError::custom(format!("Cannot determine the executable {err}"));
     let Some(contained_extension) = file_path
         .extension()
-        .map(|a| format!(".{}", a.to_string_lossy()))
+        .map(|extension| format!(".{}", extension.to_string_lossy().to_lowercase()))
     else {
         return Err(cannot_determine());
     };
-    // FIXME: is_cgi_target lower-cases the extension before it checks
-    // `additional_extensions`, but this lookup and default_interpreter use
-    // the raw extension. `index.PHP` with `extension ".php"` is treated as a
-    // CGI target and then fails here with "Cannot determine the executable".
-    let mut params = match interpreters.get(&contained_extension) {
-        Some(InterpreterSetting::Command(command)) => command.clone(),
+    let mut params: Vec<OsString> = match interpreters.get(&contained_extension) {
+        Some(InterpreterSetting::Command(command)) => command.iter().map(Into::into).collect(),
         Some(InterpreterSetting::Disabled) => return Err(cannot_determine()),
         None => default_interpreter(&contained_extension)
             .ok_or_else(cannot_determine)?
             .iter()
-            .map(|param| (*param).to_owned())
+            .map(Into::into)
             .collect(),
     };
-    params.push(file_path.to_string_lossy().to_string());
+    params.push(file_path.clone().into_os_string());
     Ok(params)
 }
 
@@ -362,24 +380,47 @@ fn exit_code_label(exit_code: std::process::ExitStatus) -> String {
         .map_or_else(|| "unknown".to_string(), |c| c.to_string())
 }
 
-/// Counts a CGI request whose program exited with a non-zero code.
-fn emit_failure_metric(ctx: &HttpFileContext, exit_code_str: String) {
-    ctx.http.events.emit(Event::Metric(MetricEvent {
+/// Logs and counts a program that exited with a non-zero status after a complete response.
+fn report_failed_exit(
+    events: &CompositeEventSink,
+    status: std::process::ExitStatus,
+    trace_context: Option<EventTraceContext>,
+) {
+    let exit_code = exit_code_label(status);
+    events.emit(Event::Log(LogEvent {
+        level: LogLevel::Warn,
+        message: format!("The CGI program failed after its response ({status})"),
+        summary: "CGI program failed".into(),
+        target: "ferric-http-cgi",
+        attributes: vec![(
+            "ferric.cgi.exit_code",
+            LogAttributeValue::String(exit_code.clone()),
+        )],
+        trace_context: trace_context.clone(),
+    }));
+    let exit_code = (
+        "ferric.cgi.exit_code",
+        MetricAttributeValue::String(exit_code),
+    );
+    count_failure(events, "non_zero_exit_code", Some(exit_code), trace_context);
+}
+
+/// Counts a request that failed.
+fn count_failure(
+    events: &CompositeEventSink,
+    error_type: &'static str,
+    exit_code: Option<(&'static str, MetricAttributeValue)>,
+    trace_context: Option<EventTraceContext>,
+) {
+    events.emit(Event::Metric(MetricEvent {
         name: "ferric.cgi.failures",
-        attributes: vec![
-            (
-                "error.type",
-                MetricAttributeValue::StaticStr("non_zero_exit_code"),
-            ),
-            (
-                "ferric.cgi.exit_code",
-                MetricAttributeValue::String(exit_code_str),
-            ),
-        ],
+        attributes: std::iter::once(("error.type", MetricAttributeValue::StaticStr(error_type)))
+            .chain(exit_code)
+            .collect(),
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some(REQUEST_UNIT),
-        description: Some("Number of CGI requests that failed with a non-zero exit code."),
-        trace_context: ferric_http::trace_context::current_event_trace_context(&ctx.http),
+        description: Some("Number of CGI requests that failed."),
+        trace_context,
     }));
 }
 
@@ -394,7 +435,7 @@ fn emit_stderr_events(
         return;
     }
     events.emit(Event::Log(LogEvent {
-        level: ferric_observability::LogLevel::Warn,
+        level: LogLevel::Warn,
         message: format!("There were CGI errors: {stderr_string_trimmed}"),
         summary: "CGI errors on stderr".into(),
         target: "ferric-http-cgi",
@@ -414,46 +455,76 @@ fn emit_stderr_events(
     }));
 }
 
-/// Answers with a 500 error and records the failed exit on the span and access log.
-fn respond_with_failed_exit(ctx: &mut HttpFileContext, exit_code_str: String) {
-    let script_path = ctx.file_path.to_string_lossy().to_string();
-    ctx.http.res = Some(HttpResponse::BuiltinError(500, None));
-    ctx.get_span_attributes().insert(
-        "error.type",
-        TraceAttributeValue::StaticStr("non_zero_exit_code"),
-    );
-    ctx.get_span_attributes()
-        .insert("http.response.status_code", TraceAttributeValue::I64(500));
-    ctx.get_span_attributes().insert(
-        "ferric.cgi.script_path",
-        TraceAttributeValue::String(script_path.clone()),
-    );
-    ctx.get_span_attributes().insert(
-        "ferric.cgi.exit_code",
-        TraceAttributeValue::String(exit_code_str.clone()),
-    );
-    let log_fields = custom_access_log_fields(&mut ctx.http);
-    log_fields.insert(
-        "ferric.cgi.script_path".into(),
-        CustomAccessLogField::String(script_path),
-    );
-    log_fields.insert(
-        "ferric.cgi.exit_code".into(),
-        CustomAccessLogField::String(exit_code_str),
-    );
+/// Why there is no response of the program.
+enum Failure {
+    TimedOut,
+    UploadBrokenOff(std::io::Error),
+    /// With the exit status, if the program has exited.
+    InvalidResponse(std::io::Error, Option<std::process::ExitStatus>),
 }
 
-/// Answers with a 504 error and records that the program sent no headers in time.
-fn respond_with_timeout(ctx: &mut HttpFileContext) {
+impl Failure {
+    /// The status for the client and the `error.type` of the metrics and spans.
+    const fn outcome(&self) -> (u16, &'static str) {
+        match self {
+            Self::TimedOut => (504, "timeout"),
+            Self::UploadBrokenOff(_) => (400, "request_body_error"),
+            Self::InvalidResponse(..) => (500, "invalid_response"),
+        }
+    }
+
+    const fn log_level(&self) -> LogLevel {
+        match self {
+            Self::TimedOut | Self::UploadBrokenOff(_) => LogLevel::Warn,
+            Self::InvalidResponse(..) => LogLevel::Error,
+        }
+    }
+
+    const fn summary(&self) -> &'static str {
+        match self {
+            Self::TimedOut => "CGI program timed out",
+            Self::UploadBrokenOff(_) => "CGI request broken off by the client",
+            Self::InvalidResponse(..) => "CGI response invalid",
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimedOut => f.write_str("it sent no output within `output_timeout`"),
+            Self::UploadBrokenOff(error) | Self::InvalidResponse(error, None) => error.fmt(f),
+            Self::InvalidResponse(error, Some(status)) => {
+                write!(f, "{error} (the program ended with {status})")
+            }
+        }
+    }
+}
+
+/// Answers with an error, and records why there is no response.
+fn respond_with_failure(ctx: &mut HttpFileContext, failure: &Failure) {
+    let (status, error_type) = failure.outcome();
     let script_path = ctx.file_path.to_string_lossy().to_string();
-    emit_timeout(
-        &ctx.http.events,
-        ferric_http::trace_context::current_event_trace_context(&ctx.http),
-    );
-    ctx.http.res = Some(HttpResponse::BuiltinError(504, None));
+    let trace_context = ferric_http::trace_context::current_event_trace_context(&ctx.http);
+    ctx.http.events.emit(Event::Log(LogEvent {
+        level: failure.log_level(),
+        message: format!("{}: {failure}", failure.summary()),
+        summary: failure.summary().into(),
+        target: "ferric-http-cgi",
+        attributes: vec![(
+            "ferric.cgi.script_path",
+            LogAttributeValue::String(script_path.clone()),
+        )],
+        trace_context: trace_context.clone(),
+    }));
+    count_failure(&ctx.http.events, error_type, None, trace_context);
+    ctx.http.res = Some(HttpResponse::BuiltinError(status, None));
     let span_attributes = ctx.get_span_attributes();
-    span_attributes.insert("error.type", TraceAttributeValue::StaticStr("timeout"));
-    span_attributes.insert("http.response.status_code", TraceAttributeValue::I64(504));
+    span_attributes.insert("error.type", TraceAttributeValue::StaticStr(error_type));
+    span_attributes.insert(
+        "http.response.status_code",
+        TraceAttributeValue::I64(i64::from(status)),
+    );
     span_attributes.insert(
         "ferric.cgi.script_path",
         TraceAttributeValue::String(script_path.clone()),
@@ -915,6 +986,98 @@ mod tests {
         }
     }
 
+    // Requirement: a complete response reaches the client whatever the exit status is, which can
+    // come long after it. A failure is logged all the same, unless the server caused it by not
+    // reading the output.
+    #[cfg(unix)]
+    #[test]
+    fn the_exit_status_does_not_change_a_response() {
+        use std::sync::Arc;
+
+        use http_body_util::BodyExt;
+
+        use super::*;
+
+        const HEAD: &str = "#!/bin/sh\nprintf 'Content-Type: text/plain\\n\\nbody'\n";
+        for (end, method, is_logged) in [
+            ("exit 3\n", http::Method::GET, true),
+            ("exec >&-\nsleep 0.5\nexit 3\n", http::Method::GET, true),
+            ("kill -9 $$\n", http::Method::GET, true),
+            ("exit 0\n", http::Method::GET, false),
+            ("exit 3\n", http::Method::HEAD, false),
+        ] {
+            let (_root, mut ctx) = program_request(&format!("{HEAD}{end}"), method, &[]);
+            let log = Arc::new(Log::default());
+            ctx.http.events = CompositeEventSink::new(vec![
+                Arc::clone(&log) as Arc<dyn ferric_observability::EventSink>
+            ]);
+            zincio::RuntimeBuilder::new()
+                .enable_timer(true)
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    // The program has exited before the server looks at its output.
+                    let mut response = start(&mut ctx).await;
+                    zincio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    assert_eq!(response.status(), 200);
+                    let body = response.body_mut().collect().await.unwrap().to_bytes();
+                    assert_eq!(body, "body");
+                    zincio::time::sleep(std::time::Duration::from_secs(1)).await;
+                });
+            let messages = std::mem::take(&mut *log.messages.lock());
+            let count = messages
+                .iter()
+                .filter(|m| m.contains("failed after"))
+                .count();
+            assert_eq!(count, usize::from(is_logged), "{end}: {messages:?}");
+        }
+    }
+
+    // Requirement: extensions match in any case, for the target and for its interpreter.
+    #[cfg(unix)]
+    #[test]
+    fn an_interpreter_is_found_in_any_case() {
+        use super::*;
+
+        let configured = [(".foo".to_owned(), vec!["foo-cgi".to_owned()])]
+            .map(|(extension, command)| (extension, InterpreterSetting::Command(command)));
+        let configured = HashMap::from(configured);
+        let root = tempfile::tempdir().unwrap();
+        let runtime = zincio::RuntimeBuilder::new().build().unwrap();
+        runtime.block_on(async move {
+            for (name, interpreter) in [
+                ("a.FOO", Some("foo-cgi")),
+                ("a.Php", Some("php-cgi")),
+                ("a.txt", None),
+            ] {
+                // It is not executable.
+                let path = root.path().join(name);
+                std::fs::write(&path, "").unwrap();
+                let command = resolve_executable(&path, &configured).await.ok();
+                let expected = interpreter.map(|name| vec![name.into(), path.into_os_string()]);
+                assert_eq!(command, expected, "{name}");
+            }
+        });
+    }
+
+    // Requirement: a script never gets sent as a file because a system that ignores the case of
+    // file names found it with another spelling of `cgi-bin`.
+    #[test]
+    fn the_case_of_cgi_bin_does_not_matter() {
+        use super::*;
+
+        let root = Path::new("/srv/www");
+        for (path, expected) in [
+            ("/srv/www/cgi-bin/a.cgi", true),
+            ("/srv/www/CGI-Bin/b/a.cgi", true),
+            ("/srv/www/cgi-bin2/a.cgi", false),
+            ("/srv/www/files/cgi-bin/a.cgi", false),
+            ("/srv/other/cgi-bin/a.cgi", false),
+        ] {
+            assert_eq!(is_in_cgi_bin(Path::new(path), root), expected, "{path}");
+        }
+    }
+
     // Requirement: a program can write to stderr as much as it likes before it answers, and the
     // log has it, whatever the answer is.
     #[cfg(unix)]
@@ -951,14 +1114,10 @@ mod tests {
                             .unwrap(),
                     );
                     let result = CgiStage.run(&mut ctx).await;
-                    let status = match (result, ctx.http.res.take()) {
-                        (Ok(_), Some(HttpResponse::Custom(response))) => {
-                            Some(response.status().as_u16())
-                        }
-                        (Ok(_), Some(HttpResponse::BuiltinError(status, None))) => Some(status),
-                        // The server answers an error of a stage with a 500. This happens when the
-                        // exit status is not there yet at the end of the output.
-                        (Err(_), None) => Some(500),
+                    result.unwrap();
+                    let status = match ctx.http.res.take() {
+                        Some(HttpResponse::Custom(response)) => Some(response.status().as_u16()),
+                        Some(HttpResponse::BuiltinError(status, None)) => Some(status),
                         _ => None,
                     };
                     // The log gets the output in the background.
@@ -1037,13 +1196,12 @@ mod tests {
                             .await
                             .unwrap(),
                     );
-                    let result = CgiStage.run(&mut ctx).await;
-                    assert_eq!(
-                        result.err().map(|error| error.to_string()),
-                        breaks_off.then(|| {
-                            "pipeline error: the upload broke off: the client is gone".to_string()
-                        })
-                    );
+                    CgiStage.run(&mut ctx).await.unwrap();
+                    let status = match ctx.http.res.take() {
+                        Some(HttpResponse::BuiltinError(status, None)) => Some(status),
+                        _ => None,
+                    };
+                    assert_eq!(status, breaks_off.then_some(400));
                     let program_dir = root.path().join("cgi-bin");
                     assert!(program_dir.join("part").exists());
                     let (expected, other) = if breaks_off {
@@ -1301,8 +1459,11 @@ mod tests {
                             .await
                             .unwrap(),
                     );
-                    assert!(CgiStage.run(&mut ctx).await.is_err(), "{output}");
-                    assert!(ctx.http.res.is_none());
+                    CgiStage.run(&mut ctx).await.unwrap();
+                    assert!(
+                        matches!(ctx.http.res, Some(HttpResponse::BuiltinError(500, None))),
+                        "{output}"
+                    );
                 });
         }
     }

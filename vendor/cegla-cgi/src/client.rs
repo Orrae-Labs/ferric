@@ -8,11 +8,11 @@ use std::{
     task::{Context, Poll},
 };
 
-pub use cegla::client::{CgiBuilder, read_error_output};
+pub use cegla::client::{CgiBuilder, UploadBrokenOff, read_error_output};
 
 use cegla::{
     CgiEnvironment, CgiIncoming,
-    client::{CgiRequest, CgiResponseInner, UploadBrokenOff, convert_to_http_response},
+    client::{CgiRequest, CgiResponseInner, convert_to_http_response},
 };
 use futures_util::StreamExt;
 use http_body::Body;

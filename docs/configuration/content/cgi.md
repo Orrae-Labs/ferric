@@ -24,6 +24,8 @@ example.com {
 | `cgi false`   | Disables CGI for the current scope.           |
 | `cgi { ... }` | Enables CGI and configures nested directives. |
 
+A block can have one `cgi` directive; only `cgi false` may follow it. A `cgi` in a `location` or another inner block replaces the outer one as a whole, `environment` included.
+
 ## `extension`
 
 | Nested directive | Arguments  | Description                                                        | Default |
@@ -53,12 +55,12 @@ example.com {
         interpreter ".php" php-cgi -c /etc/php/cgi.ini
         interpreter ".pl" perl
         interpreter ".py" python3
-        interpreter ".php" false
+        interpreter ".rb" false
     }
 }
 ```
 
-The first argument is the extension, with a leading dot. The other arguments form the command line. Ferric appends the file path as the final argument.
+The first argument is the extension, with a leading dot. It matches case-insensitively. The other arguments form the command line. Ferric appends the file path as the final argument.
 
 Pass `false` as the second argument to clear the interpreter list for that extension. The file must then run as a shebang script or as a native executable directly.
 
@@ -96,7 +98,11 @@ Ferric removes the `Proxy` request header to prevent the [httpoxy](https://httpo
 
 Ferric also drops request headers whose name contains a character other than letters, digits, and hyphens, such as `Remote_User` or `Remote.User`. Their variable would be the same as that of `Remote-User` (`HTTP_REMOTE_USER`), so a client could forge a header that your application trusts. This includes headers that the `copy` option of `auth_to` sets, so use names with hyphens there. The variable name in your application stays the same.
 
-Ferric sets the working directory to the directory that contains the script file. If a script exits with a non-zero status, Ferric returns `500 Internal Server Error`. If a script writes to stderr, Ferric logs a `WARN` message with the trimmed output.
+Ferric sets the working directory to the directory that contains the script file. If a script writes to stderr, Ferric logs a `WARN` message with the trimmed output.
+
+The exit status doesn't change the response, because Ferric passes the response on while the script still runs. If a script exits with a non-zero status after a complete response, Ferric logs a `WARN` message and counts it in `ferric.cgi.failures`. To tell the client about an error, send a `Status` header, such as `Status: 500 Internal Server Error`.
+
+If the upload of the client breaks off before the response, Ferric stops the script and answers with `400 Bad Request`.
 
 Ferric returns `500 Internal Server Error` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Status` that doesn't start with a number of three digits, such as `Status: OK`, a `Content-Length` that is not a number, or several that differ.
 
@@ -291,14 +297,17 @@ Ferric logs a `WARN` message when a CGI script writes to stderr, whatever its re
 | Event                | Level | Attributes                                                         |
 | -------------------- | ----- | ------------------------------------------------------------------ |
 | CGI errors on stderr | WARN  | `error.message` (string): trimmed stderr output from the CGI process. |
-| CGI program timed out | WARN | none                                                              |
+| CGI program timed out | WARN | `ferric.cgi.script_path` (string), before the headers                 |
+| CGI response invalid | ERROR | `ferric.cgi.script_path` (string)                                  |
+| CGI request broken off by the client | WARN | `ferric.cgi.script_path` (string)                   |
+| CGI program failed   | WARN  | `ferric.cgi.exit_code` (string): `unknown` if a signal ended it.     |
 
 ### Metrics
 
 | Metric                        | Type      | Attributes                                                    | Description                                             |
 | ----------------------------- | --------- | ------------------------------------------------------------- | ------------------------------------------------------- |
 | `ferric.cgi.requests`         | Counter   | none                                                          | CGI requests processed.                                 |
-| `ferric.cgi.failures`         | Counter   | `error.type` (`non_zero_exit_code`, `timeout`), `ferric.cgi.exit_code` (not for `timeout`) | CGI requests that failed with a non-zero exit code or exceeded `output_timeout`. |
+| `ferric.cgi.failures`         | Counter   | `error.type` (`non_zero_exit_code`, `timeout`, `invalid_response`, `request_body_error`), `ferric.cgi.exit_code` (only for `non_zero_exit_code`) | CGI requests without a usable response, and programs that failed after a complete one. |
 | `ferric.cgi.process.duration` | Histogram | none                                                          | CGI process run time.                                   |
 | `ferric.cgi.stderr_errors`    | Counter   | none                                                          | CGI requests that wrote to stderr.                      |
 
@@ -307,7 +316,7 @@ Ferric logs a `WARN` message when a CGI script writes to stderr, whatever its re
 | Field                    | Type   | Description                  |
 | ------------------------ | ------ | ---------------------------- |
 | `ferric.cgi.script_path` | string | Path to the CGI script run.  |
-| `ferric.cgi.exit_code`   | int    | CGI process exit code.       |
+| `ferric.cgi.exit_code`   | string | CGI process exit code, if the script has ended before Ferric sends the response. |
 
 ### Trace spans
 
@@ -317,5 +326,5 @@ The CGI stage sets these attributes on its `ferric.stage.cgi` span.
 | --------------------------- | ------ | ------------------------------------------------------ |
 | `http.response.status_code` | int    | Status code returned by the CGI script.                |
 | `ferric.cgi.script_path`    | string | Path to the CGI script.                                |
-| `ferric.cgi.exit_code`      | int    | Exit code of the CGI process.                          |
+| `ferric.cgi.exit_code`      | string | Exit code of the CGI process, if it has ended before Ferric sends the response. |
 | `error.type`                | string | Error type on failure. Highlights the span in the trace UI. |

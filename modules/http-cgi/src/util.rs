@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -21,7 +22,7 @@ use crate::process::{ClientCheck, ResponseGuard};
 )]
 pub(crate) async fn get_executable(
     execute_pathbuf: &PathBuf,
-) -> Result<Vec<String>, Box<dyn Error + Send + Sync>> {
+) -> Result<Vec<OsString>, Box<dyn Error + Send + Sync>> {
     use std::os::unix::fs::PermissionsExt;
 
     let metadata = fs::metadata(&execute_pathbuf).await?;
@@ -32,7 +33,7 @@ pub(crate) async fn get_executable(
         Err(anyhow::anyhow!("The CGI program is not executable"))?;
     }
 
-    let executable_params_vector = vec![execute_pathbuf.to_string_lossy().to_string()];
+    let executable_params_vector = vec![execute_pathbuf.clone().into_os_string()];
     Ok(executable_params_vector)
 }
 
@@ -47,7 +48,7 @@ pub(crate) async fn get_executable(
 )]
 pub(crate) async fn get_executable(
     execute_pathbuf: &PathBuf,
-) -> Result<Vec<String>, Box<dyn Error + Send + Sync>> {
+) -> Result<Vec<OsString>, Box<dyn Error + Send + Sync>> {
     let magic_signature_buffer = vec![0u8; 2].into_boxed_slice();
     let open_file = fs::File::open(&execute_pathbuf).await?;
     let open_file_result = open_file.read_exact_at(magic_signature_buffer, 0).await;
@@ -56,9 +57,9 @@ pub(crate) async fn get_executable(
     }
 
     match bytes::Bytes::from_owner(open_file_result.1).as_ref() {
-        b"PE" => {
-            // Windows executables
-            let executable_params_vector = vec![execute_pathbuf.to_string_lossy().to_string()];
+        // The `PE` of a Windows program comes only after its DOS header.
+        b"MZ" => {
+            let executable_params_vector = vec![execute_pathbuf.clone().into_os_string()];
             Ok(executable_params_vector)
         }
         b"#!" => {
@@ -90,13 +91,14 @@ pub(crate) async fn get_executable(
                 .strip_prefix("#!")
                 .unwrap_or(&shebang_line)
                 .trim_end_matches(['\r', '\n']);
-            let mut command_begin = shlex::split(shebang_command)
+            let command_begin = shlex::split(shebang_command)
                 .ok_or_else(|| anyhow::anyhow!("The CGI program shebang line is malformed"))?;
             if command_begin.is_empty() {
                 Err(anyhow::anyhow!("The CGI program shebang line is empty"))?;
             }
-            command_begin.push(execute_pathbuf.to_string_lossy().to_string());
-            Ok(command_begin)
+            let mut command: Vec<OsString> = command_begin.into_iter().map(Into::into).collect();
+            command.push(execute_pathbuf.clone().into_os_string());
+            Ok(command)
         }
         _ => Err(anyhow::anyhow!("The CGI program is not executable"))?,
     }
@@ -190,5 +192,21 @@ where
             Poll::Pending => parts.client_check.schedule(cx),
         }
         polled
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    // Requirement: a program of Windows runs without an interpreter, whatever its name is.
+    #[test]
+    fn a_windows_program_is_executable() {
+        let program = std::env::current_exe().unwrap();
+        let command = zincio::RuntimeBuilder::new().build().unwrap().block_on({
+            let program = program.clone();
+            async move { get_executable(&program).await.unwrap() }
+        });
+        assert_eq!(command, [program.into_os_string()]);
     }
 }

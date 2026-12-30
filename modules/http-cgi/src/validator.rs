@@ -1,5 +1,7 @@
 use ferric_core::config::ServerConfigurationValue;
-use ferric_core::config::validator::{ConfigurationValidationError, entry_span};
+use ferric_core::config::validator::{
+    ConfigurationValidationError, entry_span, validate_single_entry_or_off,
+};
 
 use crate::config::parse_output_timeout;
 
@@ -18,45 +20,16 @@ impl ferric_core::config::validator::ConfigurationValidator for CgiConfiguration
         let used_directives = &mut ctx.used_directives;
         ferric_core::validate_directive!(config, used_directives, cgi, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {
             let mut sub = std::collections::HashSet::new();
-            ferric_core::validate_nested!(cgi, used(sub), extension, args(*) => [ServerConfigurationValue::String(_, _)]);
+            ferric_http::cgi::validate_extensions(cgi)?;
+            sub.insert("extension".to_string());
 
-            if let Some(directives) = cgi.directives.get(stringify!(interpreter)) {
-                sub.insert(stringify!(interpreter).to_string());
-                for directive in directives {
-                    let [first_arg, second_arg, ..] = directive.args.as_slice() else {
-                        return Err(ConfigurationValidationError::from(format!(
-                            "Invalid directive '{}': 'interpreter' subdirective requires at least two arguments",
-                            stringify!(cgi)
-                        )).with_span(entry_span(directive)));
-                    };
-
-                    let strings_only = directive
-                        .args
-                        .iter()
-                        .all(|arg| matches!(arg, ServerConfigurationValue::String(_, _)));
-                    if !strings_only {
-                        if !matches!(first_arg, ServerConfigurationValue::String(_, _))
-                        {
-                            return Err(ConfigurationValidationError::from(format!(
-                                "Invalid directive '{}': invalid type for '{}' subdirective at position {}",
-                                stringify!(cgi),
-                                stringify!(interpreter),
-                                0
-                            )).with_span(entry_span(directive)));
-                        }
-                        if !matches!(
-                            second_arg,
-                            ServerConfigurationValue::Boolean(false, _)
-                        )
-                        {
-                            return Err(ConfigurationValidationError::from(format!(
-                                "Invalid directive '{}': invalid type for '{}' subdirective at position {}",
-                                stringify!(cgi),
-                                stringify!(interpreter),
-                                1
-                            )).with_span(entry_span(directive)));
-                        }
-                    }
+            for entry in cgi.directives.get("interpreter").into_iter().flatten() {
+                sub.insert("interpreter".to_string());
+                if !is_interpreter(&entry.args) {
+                    return Err(ConfigurationValidationError::from(
+                        "Invalid `interpreter` in the `cgi` block: expected an extension with a dot at the start, such as \".php\", and a command or `false`",
+                    )
+                    .with_span(entry_span(entry)));
                 }
             }
 
@@ -79,16 +52,49 @@ impl ferric_core::config::validator::ConfigurationValidator for CgiConfiguration
             sub.insert("pass_authorization".to_string());
             ferric_core::check_unused_subdirectives!(cgi, sub, &mut ctx.diagnostics, ctx.scope.clone());
         });
-
-        Ok(())
+        validate_single_entry_or_off(config, "cgi")
     }
+}
+
+/// Whether these are the arguments of an `interpreter` that a file can use.
+fn is_interpreter(args: &[ServerConfigurationValue]) -> bool {
+    let [ServerConfigurationValue::String(extension, _), command @ ..] = args else {
+        return false;
+    };
+    let is_command = match command {
+        [] => false,
+        [ServerConfigurationValue::Boolean(false, _)] => true,
+        command => command
+            .iter()
+            .all(|value| matches!(value, ServerConfigurationValue::String(..))),
+    };
+    is_command && ferric_http::cgi::is_extension(extension)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_output_timeout;
+    use super::{is_interpreter, parse_output_timeout};
     use ferric_core::config::ServerConfigurationValue as Value;
     use std::time::Duration;
+
+    // Requirement: an interpreter without a command or for no possible extension is refused.
+    #[test]
+    fn unusable_interpreters_are_refused() {
+        let text = |value: &str| Value::String(value.to_string(), None);
+        let flag = |value| Value::Boolean(value, None);
+        for (args, expected) in [
+            (vec![text(".PHP"), text("php-cgi")], true),
+            (vec![text(".php"), text("php-cgi"), text("-c")], true),
+            (vec![text(".php"), flag(false)], true),
+            (vec![text(".php"), flag(true)], false),
+            (vec![text(".php"), flag(false), text("php-cgi")], false),
+            (vec![text("php"), text("php-cgi")], false),
+            (vec![text(".php")], false),
+            (vec![], false),
+        ] {
+            assert_eq!(is_interpreter(&args), expected, "{args:?}");
+        }
+    }
 
     // Requirement: a limit that cannot be applied is refused, and does not
     // turn the limit off.

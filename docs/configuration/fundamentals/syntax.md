@@ -231,7 +231,7 @@ These directives have their settings in a block, and Ferric never merges two suc
 - `admin`, `tcp`, `http` and `abuse_protection`
 - `trace` in `http`
 - `purge_propagation` in `cache`, also if each is in a `cache` block of its own
-- `forward_proxy`, `cors`, `scgi` and `fcgi_php`, except that the same directive with `false`, such as `cors false`, may follow to turn it off
+- `forward_proxy`, `cors`, `cgi`, `scgi` and `fcgi_php`, except that the same directive with `false`, such as `cors false`, may follow to turn it off
 
 If one block for a host names a port and another one does not, as in `*` and `*:80`, both apply on that port, and the one with the port [is more specific](/docs/configuration/server/core-directives#host-definitions). This is not an error. For `forward_proxy`, `cors` and `abuse_protection`, the block with the port replaces the settings of the other one as a whole, and Ferric logs a security warning.
 
