@@ -15,8 +15,9 @@ exclude = [
     "fuzz",
 ]
 
-# For the crates from crates.io that use zincio
+# For the crates from crates.io that use zincio or quinn
 [patch.crates-io]
+quinn = { path = "vendor/quinn" }
 zincio = { path = "vendor/zincio" }
 
 [profile.release]

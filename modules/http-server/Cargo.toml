@@ -14,7 +14,7 @@ zincio-http = { path = "../../vendor/zincio-http", default-features = false, fea
     "h3",
     "h3-quinn",
 ] }
-zincio-quinn = { version = "0.2.22" }
+zincio-quinn = { path = "../../vendor/zincio-quinn" }
 parking_lot = "0.12"
 arc-swap = "1.7"
 http = "1"
@@ -35,12 +35,12 @@ rustc-hash = "2"
 typemap_rev = "0.4"
 rand = "0.10"
 cidr = "0.3"
-quinn = { version = "0.11.8", default-features = false, features = [
+quinn = { path = "../../vendor/quinn", default-features = false, features = [
     "aws-lc-rs",
     "rustls-aws-lc-rs",
     "runtime-tokio",
 ] }
-quinn-proto = { version = "0.11.19", default-features = false }
+quinn-proto = { path = "../../vendor/quinn-proto", default-features = false }
 smallvec = "1.15.2"
 hex = "0.4.3"
 

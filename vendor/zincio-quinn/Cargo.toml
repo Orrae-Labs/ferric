@@ -1,0 +1,36 @@
+[package]
+publish = false
+edition = "2021"
+name = "zincio-quinn"
+version = "0.2.30"
+authors = ["Dorian Niemiec <dorian@ferron.sh>"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "A compatibility layer for using `quinn` with the `zincio` async runtime"
+documentation = "https://docs.rs/zincio-quinn"
+readme = "README.md"
+keywords = [
+    "async",
+    "quinn",
+    "quic",
+]
+categories = ["network-programming"]
+license = "MIT"
+repository = "https://github.com/ferronweb/zincio"
+
+[lib]
+name = "zincio_quinn"
+path = "src/lib.rs"
+
+[dependencies.quinn]
+path = "../quinn"
+default-features = false
+
+[dependencies.zincio]
+path = "../zincio"
+features = ["time"]
+default-features = false

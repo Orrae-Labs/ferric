@@ -15,8 +15,8 @@ zincio-http = { path = "../../vendor/zincio-http", default-features = false, fea
     "h3",
     "h3-quinn",
 ] }
-zincio-quinn = { version = "0.2.22" }
-quinn = { version = "0.11.8", default-features = false, features = [
+zincio-quinn = { path = "../../vendor/zincio-quinn" }
+quinn = { path = "../../vendor/quinn", default-features = false, features = [
     "aws-lc-rs",
     "rustls-aws-lc-rs",
     "runtime-tokio",
