@@ -106,12 +106,11 @@ impl AckFrequencyState {
 
     /// Notifies the [`AckFrequencyState`] that a packet has been `ACKed`
     pub(super) const fn on_acked(&mut self, pn: u64) {
-        match self.in_flight_ack_frequency_frame {
-            Some((number, requested_max_ack_delay)) if number == pn => {
-                self.in_flight_ack_frequency_frame = None;
-                self.peer_max_ack_delay = requested_max_ack_delay;
-            }
-            _ => {}
+        if let Some((number, requested_max_ack_delay)) = self.in_flight_ack_frequency_frame
+            && number == pn
+        {
+            self.in_flight_ack_frequency_frame = None;
+            self.peer_max_ack_delay = requested_max_ack_delay;
         }
     }
 

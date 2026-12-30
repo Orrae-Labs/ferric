@@ -1,5 +1,7 @@
 use std::{collections::BTreeMap, mem, ops::Bound};
 
+use thiserror::Error;
+
 use super::assembler::Assembler;
 use crate::{Instant, VarInt, connection::StreamsState, crypto::Keys, frame};
 
@@ -63,6 +65,21 @@ pub(super) struct PacketSpace {
     pub(super) immediate_ack_pending: bool,
     /// Number of packets sent in the current key phase
     pub(super) sent_with_keys: u64,
+}
+
+/// Why the ECN counts of the peer cannot be right (RFC 9000 section 13.4.2.1)
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EcnError {
+    #[error("peer ECT(0) count regression")]
+    Ect0Regression,
+    #[error("peer ECT(1) count regression")]
+    Ect1Regression,
+    #[error("peer CE count regression")]
+    CeRegression,
+    #[error("ECN bleaching")]
+    Bleaching,
+    #[error("ECN corruption")]
+    Corruption,
 }
 
 impl PacketSpace {
@@ -171,30 +188,30 @@ impl PacketSpace {
         &mut self,
         newly_acked: u64,
         ecn: frame::EcnCounts,
-    ) -> Result<bool, &'static str> {
+    ) -> Result<bool, EcnError> {
         let ect0_increase = ecn
             .ect0
             .checked_sub(self.ecn_feedback.ect0)
-            .ok_or("peer ECT(0) count regression")?;
+            .ok_or(EcnError::Ect0Regression)?;
         let ect1_increase = ecn
             .ect1
             .checked_sub(self.ecn_feedback.ect1)
-            .ok_or("peer ECT(1) count regression")?;
+            .ok_or(EcnError::Ect1Regression)?;
         let ce_increase = ecn
             .ce
             .checked_sub(self.ecn_feedback.ce)
-            .ok_or("peer CE count regression")?;
+            .ok_or(EcnError::CeRegression)?;
         let total_increase = ect0_increase + ect1_increase + ce_increase;
         if total_increase < newly_acked {
-            return Err("ECN bleaching");
+            return Err(EcnError::Bleaching);
         }
         if (ect0_increase + ce_increase) < newly_acked || ect1_increase != 0 {
-            return Err("ECN corruption");
+            return Err(EcnError::Corruption);
         }
         // If total_increase > newly_acked (which happens when ACKs are lost), the counts are
-        // still taken over, so that long-term drift does not occur (RFC 9000 section 13.4.2.1). If =, then the only question is whether
-        // to count CE packets as CE or ECT0. Recording them as CE is more consistent and keeps the
-        // congestion check obvious.
+        // still taken over, so that long-term drift does not occur (RFC 9000 section 13.4.2.1). If
+        // they are equal, then the only question is whether to count CE packets as CE or ECT0.
+        // Recording them as CE is more consistent and keeps the congestion check obvious.
         self.ecn_feedback = ecn;
         Ok(ce_increase != 0)
     }

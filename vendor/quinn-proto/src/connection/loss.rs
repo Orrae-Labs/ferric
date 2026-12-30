@@ -10,6 +10,13 @@ use crate::{
     range_set::ArrayRangeSet,
 };
 
+/// What made us look for lost packets
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LossDetection {
+    Ack,
+    Timer,
+}
+
 impl Connection {
     pub(super) fn on_ack_received(
         &mut self,
@@ -105,7 +112,7 @@ impl Connection {
         }
 
         // Must be called before crypto/pto_count are clobbered
-        self.detect_lost_packets(now, space, true);
+        self.detect_lost_packets(now, space, LossDetection::Ack);
 
         if self.peer_completed_address_validation() {
             self.pto_count = 0;
@@ -190,7 +197,7 @@ impl Connection {
     pub(super) fn on_loss_detection_timeout(&mut self, now: Instant) {
         if let Some((_, pn_space)) = self.loss_time_and_space() {
             // Time threshold loss Detection
-            self.detect_lost_packets(now, pn_space, false);
+            self.detect_lost_packets(now, pn_space, LossDetection::Timer);
             self.set_loss_detection_timer(now);
             return;
         }
@@ -229,7 +236,7 @@ impl Connection {
         self.set_loss_detection_timer(now);
     }
 
-    fn detect_lost_packets(&mut self, now: Instant, pn_space: SpaceId, due_to_ack: bool) {
+    fn detect_lost_packets(&mut self, now: Instant, pn_space: SpaceId, detection: LossDetection) {
         let mut lost_packets = Vec::<u64>::new();
         let mut largest_lost_sent = None;
         let mut lost_mtu_probe = None;
@@ -274,7 +281,7 @@ impl Connection {
                     lost_packets.push(packet);
                     largest_lost_sent = Some(info.time_sent);
                     size_of_lost_packets += u64::from(info.size);
-                    if info.ack_eliciting && due_to_ack {
+                    if info.ack_eliciting && detection == LossDetection::Ack {
                         match persistent_congestion_start {
                             // Two ACK-eliciting packets lost more than congestion_period apart, with no
                             // ACKed packets in between
@@ -285,11 +292,11 @@ impl Connection {
                             None if self
                                 .path
                                 .first_packet_after_rtt_sample
-                                .is_some_and(|x| x < (pn_space, packet)) =>
+                                .is_some_and(|first| first < (pn_space, packet)) =>
                             {
                                 persistent_congestion_start = Some(info.time_sent);
                             }
-                            _ => {}
+                            Some(_) | None => {}
                         }
                     }
                 }
@@ -298,7 +305,7 @@ impl Connection {
                 space.loss_time = Some(
                     space
                         .loss_time
-                        .map_or(next_loss_time, |x| cmp::min(x, next_loss_time)),
+                        .map_or(next_loss_time, |earliest| earliest.min(next_loss_time)),
                 );
                 persistent_congestion_start = None;
             }
