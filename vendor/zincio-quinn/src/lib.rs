@@ -93,9 +93,9 @@ pub struct ZincioRuntime;
 
 impl Runtime for ZincioRuntime {
     #[inline]
-    fn new_timer(&self, i: Instant) -> Pin<Box<dyn AsyncTimer>> {
+    fn new_timer(&self, deadline: Instant) -> Pin<Box<dyn AsyncTimer>> {
         Box::pin(ZincioTimer {
-            inner: ThreadBound::new(Box::pin(zincio::time::sleep_until(i))),
+            sleep: ThreadBound::new(Box::pin(zincio::time::sleep_until(deadline))),
         })
     }
 
@@ -105,8 +105,8 @@ impl Runtime for ZincioRuntime {
     }
 
     #[inline]
-    fn wrap_udp_socket(&self, sock: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
-        Ok(Arc::new(ZincioUdpSocket::new(sock)?))
+    fn wrap_udp_socket(&self, socket: std::net::UdpSocket) -> io::Result<Arc<dyn AsyncUdpSocket>> {
+        Ok(Arc::new(ZincioUdpSocket::new(socket)?))
     }
 
     #[inline]
@@ -116,7 +116,7 @@ impl Runtime for ZincioRuntime {
 }
 
 struct ZincioTimer {
-    inner: ThreadBound<Pin<Box<zincio::time::Sleep>>>,
+    sleep: ThreadBound<Pin<Box<zincio::time::Sleep>>>,
 }
 
 impl fmt::Debug for ZincioTimer {
@@ -128,9 +128,9 @@ impl fmt::Debug for ZincioTimer {
 
 impl AsyncTimer for ZincioTimer {
     #[inline]
-    fn reset(self: Pin<&mut Self>, i: Instant) {
-        if let Some(sleep) = self.get_mut().inner.get_mut() {
-            sleep.as_mut().get_mut().reset(i);
+    fn reset(self: Pin<&mut Self>, deadline: Instant) {
+        if let Some(sleep) = self.get_mut().sleep.get_mut() {
+            sleep.as_mut().get_mut().reset(deadline);
         }
     }
 
@@ -138,7 +138,7 @@ impl AsyncTimer for ZincioTimer {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         // Only the driver of the connection polls its timer, on the thread of the runtime.
         self.get_mut()
-            .inner
+            .sleep
             .get_mut()
             .map_or(Poll::Pending, |sleep| sleep.as_mut().poll(cx))
     }
@@ -153,14 +153,12 @@ struct ZincioUdpSocket {
 
 impl ZincioUdpSocket {
     fn new(socket: std::net::UdpSocket) -> io::Result<Self> {
-        let io = socket.try_clone()?;
-        io.set_nonblocking(true)?;
-        let socket = PollUdpSocket::from_std(socket)?;
-        let state = udp::UdpSocketState::new(&(&io).into())?;
+        let io = PollUdpSocket::from_std(socket.try_clone()?)?;
+        let state = udp::UdpSocketState::new(&(&socket).into())?;
         Ok(Self {
-            io: ThreadBound::new(socket),
+            io: ThreadBound::new(io),
             state,
-            socket: io,
+            socket,
             writers: Arc::default(),
         })
     }
