@@ -55,12 +55,10 @@ impl crypto::Session for TlsSession {
             return None;
         }
         Some(Box::new(HandshakeData {
-            protocol: self.inner.alpn_protocol().map(std::convert::Into::into),
+            protocol: self.inner.alpn_protocol().map(Into::into),
             server_name: match self.inner {
                 Connection::Client(_) => None,
-                Connection::Server(ref session) => {
-                    session.server_name().map(std::convert::Into::into)
-                }
+                Connection::Server(ref session) => session.server_name().map(Into::into),
             },
             negotiated_key_exchange_group: self
                 .inner

@@ -77,7 +77,7 @@ impl TransportConfig {
     /// idle timeout can result in permanently hung futures!
     ///
     /// ```
-    /// # use std::{convert::TryInto, time::Duration};
+    /// # use std::time::Duration;
     /// # use quinn_proto::{TransportConfig, VarInt, VarIntBoundsExceeded};
     /// # fn main() -> Result<(), VarIntBoundsExceeded> {
     /// let mut config = TransportConfig::default();
@@ -651,7 +651,7 @@ impl Default for MtuDiscoveryConfig {
 /// constructed by converting directly from `VarInt`, or using `TryFrom<Duration>`.
 ///
 /// ```
-/// # use std::{convert::TryFrom, time::Duration};
+/// # use std::time::Duration;
 /// # use quinn_proto::{IdleTimeout, VarIntBoundsExceeded, VarInt};
 /// # fn main() -> Result<(), VarIntBoundsExceeded> {
 /// // A `VarInt`-encoded value in milliseconds
@@ -671,7 +671,7 @@ impl From<VarInt> for IdleTimeout {
     }
 }
 
-impl std::convert::TryFrom<Duration> for IdleTimeout {
+impl TryFrom<Duration> for IdleTimeout {
     type Error = VarIntBoundsExceeded;
 
     fn try_from(timeout: Duration) -> Result<Self, Self::Error> {
