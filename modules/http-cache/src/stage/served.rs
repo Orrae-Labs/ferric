@@ -99,18 +99,22 @@ fn served_headers(entry: &LookupEntry, state: ServedState, emit_ls_headers: bool
     headers.remove(&LS_CACHE);
     headers.remove(header::AGE);
     headers.remove(header::SET_COOKIE);
+    let ttl = remaining_seconds(entry);
     let annotation = match state {
         ServedState::Hit => CacheHeaderState::Hit {
             scope: entry.scope,
             age: entry.age,
+            ttl,
         },
         ServedState::StaleWhileRevalidate => CacheHeaderState::StaleWhileRevalidate {
             scope: entry.scope,
             age: entry.age,
+            ttl,
         },
         ServedState::StaleIfError { forward, status } => CacheHeaderState::StaleIfError {
             scope: entry.scope,
             age: entry.age,
+            ttl,
             forward,
             status,
         },
@@ -123,6 +127,12 @@ fn served_headers(entry: &LookupEntry, state: ServedState, emit_ls_headers: bool
     };
     annotate_response_headers(&mut headers, annotation, emit_ls_headers);
     headers
+}
+
+/// The remaining freshness lifetime, which is negative for a stale entry.
+fn remaining_seconds(entry: &LookupEntry) -> i64 {
+    let seconds = |value: Duration| i64::try_from(value.as_secs()).unwrap_or(i64::MAX);
+    seconds(entry.ttl).saturating_sub(seconds(entry.age))
 }
 
 /// Builds the full response for a cached entry, with the stored cookies and the
@@ -301,7 +311,7 @@ mod tests {
         assert_eq!(response.headers().get(header::AGE).unwrap(), "5");
         assert_eq!(
             response.headers().get(CACHE_STATUS_HEADER).unwrap(),
-            "OriginCache; hit, FerricCache; hit; detail=public; age=5"
+            "OriginCache; hit, FerricCache; hit; ttl=55; detail=public"
         );
     }
 

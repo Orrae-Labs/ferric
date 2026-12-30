@@ -74,22 +74,24 @@ pub(super) enum CacheHeaderState<'a> {
     Hit {
         scope: CacheScope,
         age: Duration,
+        /// The seconds until the response expires.
+        ttl: i64,
     },
     StaleWhileRevalidate {
         scope: CacheScope,
         age: Duration,
+        ttl: i64,
     },
     /// The upstream answered with the error `status`.
     StaleIfError {
         scope: CacheScope,
         age: Duration,
+        ttl: i64,
         forward: ForwardReason,
         status: StatusCode,
     },
     /// The upstream confirmed the entry with a 304.
-    Revalidated {
-        forward: ForwardReason,
-    },
+    Revalidated { forward: ForwardReason },
     /// The response of the upstream is sent on.
     Forwarded {
         forward: ForwardReason,
@@ -150,31 +152,30 @@ pub(super) fn annotate_response_headers(
 
 /// The list member of this cache in `Cache-Status` (RFC 9211 section 2).
 ///
+/// `ttl` is negative for a stale response.
+///
 /// A `detail` that is more than a token is a quoted string, because a bare comma
 /// starts the member of another cache.
 fn cache_status_member(state: CacheHeaderState<'_>) -> String {
     match state {
-        CacheHeaderState::Hit { scope, age } => format!(
-            "FerricCache; hit; detail={}; age={}",
-            scope.as_str(),
-            age.as_secs()
-        ),
-        CacheHeaderState::StaleWhileRevalidate { scope, age } => format!(
-            "FerricCache; hit; detail=\"stale-while-revalidate, {}\"; age={}",
-            scope.as_str(),
-            age.as_secs()
+        CacheHeaderState::Hit { scope, ttl, .. } => {
+            format!("FerricCache; hit; ttl={ttl}; detail={}", scope.as_str())
+        }
+        CacheHeaderState::StaleWhileRevalidate { scope, ttl, .. } => format!(
+            "FerricCache; hit; ttl={ttl}; detail=\"stale-while-revalidate, {}\"",
+            scope.as_str()
         ),
         CacheHeaderState::StaleIfError {
             scope,
-            age,
+            ttl,
             forward,
             status,
+            ..
         } => format!(
-            "FerricCache; fwd={}; fwd-status={}; detail=\"stale-if-error, {}\"; age={}",
+            "FerricCache; fwd={}; fwd-status={}; ttl={ttl}; detail=\"stale-if-error, {}\"",
             forward.as_str(),
             status.as_u16(),
-            scope.as_str(),
-            age.as_secs()
+            scope.as_str()
         ),
         CacheHeaderState::Revalidated { forward } => format!(
             "FerricCache; fwd={}; fwd-status=304; detail=revalidated",

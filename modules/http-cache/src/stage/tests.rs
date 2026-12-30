@@ -3205,7 +3205,7 @@ async fn stage_with_pages() -> HttpCacheStage {
 }
 
 // Requirement: RFC 9211 section 2.2 for `fwd` ("The most specific reason known to
-// the cache SHOULD be used"), section 2.3 for `fwd-status`, section 2.5
+// the cache SHOULD be used"), section 2.3 for `fwd-status`, section 2.4 for `ttl`, section 2.5
 // ("stored" is a Boolean) and section 2.8 ("detail" is a String or a Token).
 #[test]
 fn cache_status_is_a_valid_list_with_the_reason() {
@@ -3216,7 +3216,7 @@ fn cache_status_is_a_valid_list_with_the_reason() {
             &[][..],
             200,
             &[][..],
-            "FerricCache; hit; detail=public; age=0",
+            "FerricCache; hit; ttl=300; detail=public",
         ),
         (
             "GET",
@@ -3256,7 +3256,7 @@ fn cache_status_is_a_valid_list_with_the_reason() {
             &[],
             200,
             &[],
-            "FerricCache; hit; detail=\"stale-while-revalidate, public\"; age=9",
+            "FerricCache; hit; ttl=-8; detail=\"stale-while-revalidate, public\"",
         ),
         (
             "GET",
@@ -3280,7 +3280,7 @@ fn cache_status_is_a_valid_list_with_the_reason() {
             &[("cache-control", "no-cache")],
             503,
             &[],
-            "FerricCache; fwd=request; fwd-status=503; detail=\"stale-if-error, public\"; age=0",
+            "FerricCache; fwd=request; fwd-status=503; ttl=300; detail=\"stale-if-error, public\"",
         ),
         (
             "POST",
@@ -3393,7 +3393,7 @@ fn the_cache_status_of_the_upstream_is_kept() {
         let page = upstream_response(http::StatusCode::OK, &stored, "page");
         exchange(&stage, &mut cached_context("/page", &[]), page).await;
         for (request, expected) in [
-            (&[][..], "FerricCache; hit; detail=public; age=0"),
+            (&[][..], "FerricCache; hit; ttl=300; detail=public"),
             (
                 &[("range", "bytes=0-1")][..],
                 "FerricCache; fwd=bypass; stored=?0; detail=request-range",

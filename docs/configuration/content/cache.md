@@ -444,7 +444,7 @@ This caches the response for 60 seconds and allows stale serving for up to 3600 
 When Ferric serves a stale response this way, `Cache-Status` has `stale-while-revalidate` in `detail`:
 
 ```http
-Cache-Status: FerricCache; hit; detail="stale-while-revalidate, public"; age=120
+Cache-Status: FerricCache; hit; ttl=-60; detail="stale-while-revalidate, public"
 ```
 
 Responses with `must-revalidate` or `proxy-revalidate` never serve stale, even inside a `stale-while-revalidate` window. `s-maxage` implies `proxy-revalidate`. Ferric asks the upstream before it uses such an entry again.
@@ -477,7 +477,7 @@ Ferric adds a `FerricCache` member to the `Cache-Status` of each response that p
 | `fwd-status` | The status of the upstream, when the client gets another one: `304` for a confirmed entry, or the error that `stale-if-error` replaced. |
 | `stored`     | `stored` when Ferric stored the response, `stored=?0` when it didn't.                                           |
 | `detail`     | The scope of the stored response, `revalidated`, or the reason why the response was or wasn't stored.          |
-| `age`        | The age of the stored response in seconds.                                                                     |
+| `ttl`        | The seconds until the stored response expires. Negative for a stale one. The `Age` header has its age.          |
 
 | `fwd`       | Reason                                                                                           |
 | ----------- | ------------------------------------------------------------------------------------------------ |
