@@ -8,7 +8,6 @@ use std::{
 /// The I/O handles of `zincio` share the driver of their thread without atomics, so they are not
 /// `Send`. `quinn` wants its sockets and timers to be `Send`, since a connection can be used from
 /// any thread. This type can go to any thread, and gives out the value on the right one only.
-#[derive(Debug)]
 pub(crate) struct ThreadBound<T> {
     owner: ThreadId,
     value: ManuallyDrop<T>,
