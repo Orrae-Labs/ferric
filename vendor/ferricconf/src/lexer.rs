@@ -82,9 +82,18 @@ pub struct Token {
     /// The bytes in the text before this token.
     pub offset: usize,
     pub gap: Gap,
+    /// The backslashes at line ends between this token and the one before it.
+    pub continuations: Vec<Continuation>,
     /// Whether a comma separates this token from the one before it. The lexer skips commas,
     /// but a host after one starts a new pattern.
     pub had_comma: bool,
+}
+
+/// A backslash at the end of a line, which joins it with the next one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Continuation {
+    /// The comment behind the backslash, with its `#`, and its position.
+    pub comment: Option<(String, Span)>,
 }
 
 /// The whitespace between a token and the token or comma before it.
@@ -178,6 +187,8 @@ pub struct Lexer<'a> {
     previous: Option<PreviousToken>,
     /// Whether there was a comma since the last token that is not a comment.
     has_pending_comma: bool,
+    /// The line continuations since the last token.
+    pending_continuations: Vec<Continuation>,
     /// The `escaped_braces` of the string that is read.
     escaped_braces: Vec<usize>,
 }
@@ -193,6 +204,7 @@ impl<'a> Lexer<'a> {
             },
             previous: None,
             has_pending_comma: false,
+            pending_continuations: Vec::new(),
             escaped_braces: Vec::new(),
         }
     }
@@ -205,6 +217,12 @@ impl<'a> Lexer<'a> {
     /// The bytes before the next character.
     pub(crate) fn offset(&self) -> usize {
         self.text.len() - self.cursor.rest.as_str().len()
+    }
+
+    /// The line continuations behind the last token.
+    #[must_use]
+    pub fn take_continuations(&mut self) -> Vec<Continuation> {
+        std::mem::take(&mut self.pending_continuations)
     }
 
     /// Returns `None` at the end of the text.
@@ -251,6 +269,7 @@ impl<'a> Lexer<'a> {
                 span,
                 offset,
                 gap,
+                continuations: std::mem::take(&mut self.pending_continuations),
                 had_comma: !is_comment && std::mem::take(&mut self.has_pending_comma),
             }));
         }
@@ -289,15 +308,16 @@ impl<'a> Lexer<'a> {
             return false;
         }
         cursor.skip_while(|c| c.is_whitespace() && !is_line_end(c));
-        if cursor.peek() == Some('#') {
-            cursor.skip_while(|c| !is_line_end(c));
-        }
+        let span = cursor.position;
+        let comment =
+            (cursor.peek() == Some('#')).then(|| (cursor.take_while(|c| !is_line_end(c)), span));
         let line_end = cursor.advance_if(is_line_end);
         if line_end == Some('\r') {
             cursor.advance_if(|c| c == '\n');
         }
         if line_end.is_some() {
             self.cursor = cursor;
+            self.pending_continuations.push(Continuation { comment });
         }
         line_end.is_some()
     }

@@ -1,16 +1,15 @@
-use std::collections::HashSet;
-
 #[cfg(test)]
 use std::str::FromStr;
 
 use ferricconf::{
     Block, Config, HostBlock, HostLabels, HostPattern, ListedStatement, MatchBlock, Operand,
-    SnippetBlock, Span, Statement, Value,
+    SnippetBlock, Span, Statement, StringPart, Value,
 };
 
 use crate::config::FormatConfig;
 use crate::quoting::should_quote;
 use crate::source_analysis::SourceAnalysis;
+use crate::tree::split_brace_comment;
 
 /// If `source` is provided, line continuations and raw strings (`r"..."`) from
 /// the original input are preserved.
@@ -21,7 +20,7 @@ use crate::source_analysis::SourceAnalysis;
 pub(crate) fn format_config_with_analysis(
     config: &Config,
     config_fmt: &FormatConfig,
-    source: Option<&SourceAnalysis<'_>>,
+    source: Option<&SourceAnalysis>,
 ) -> String {
     let mut output = String::new();
     let mut formatter = Formatter::new(config_fmt, source);
@@ -36,12 +35,12 @@ fn format_config(config: &Config, config_fmt: &FormatConfig) -> String {
 
 struct Formatter<'a> {
     config: &'a FormatConfig,
-    source: Option<&'a SourceAnalysis<'a>>,
+    source: Option<&'a SourceAnalysis>,
     depth: usize,
 }
 
 impl<'a> Formatter<'a> {
-    const fn new(config: &'a FormatConfig, source: Option<&'a SourceAnalysis<'a>>) -> Self {
+    const fn new(config: &'a FormatConfig, source: Option<&'a SourceAnalysis>) -> Self {
         Self {
             config,
             source,
@@ -93,17 +92,10 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_directive(&mut self, d: &ferricconf::Directive, output: &mut String) {
-        let gaps_with_continuations = self.find_directive_continuation_gaps(d);
-
         output.push_str(&d.name);
 
-        for (arg_idx, arg) in d.args.iter().enumerate() {
-            if gaps_with_continuations.contains(&arg_idx) {
-                output.push_str(" \\\n");
-                output.push_str(&self.indent());
-            } else {
-                output.push(' ');
-            }
+        for arg in &d.args {
+            self.format_gap_before(arg.span(), output);
             match arg {
                 // Without quotes, `tls manual {` would be the host `manual`.
                 Value::String(_, span)
@@ -120,19 +112,37 @@ impl<'a> Formatter<'a> {
         }
 
         if let Some(block) = &d.block {
-            output.push(' ');
+            self.format_gap_before(block.span, output);
             self.format_block(block, output);
         }
     }
 
-    /// Finds which argument gaps in a directive had line continuations in the original source.
-    ///
-    /// Returns a set of argument indices: if `arg_idx` is in the set, a `\` should be
-    /// inserted before argument `arg_idx`.
-    fn find_directive_continuation_gaps(&self, d: &ferricconf::Directive) -> HashSet<usize> {
-        self.source
-            .and_then(|source| source.text_from_name(d.span))
-            .map_or_else(HashSet::new, |text| continuation_gaps(text, d.args.len()))
+    /// Separates the token at `span` from the one before it in a directive, with the line
+    /// continuations that the source has there.
+    fn format_gap_before(&self, span: Span, output: &mut String) {
+        output.push(' ');
+        let continuations = self
+            .source
+            .map_or(&[][..], |source| source.continuations_before(span));
+        if continuations.is_empty() {
+            return;
+        }
+        let line_start = format!("\n{}", self.config.indent_at(self.depth + 1));
+        let mut comments = continuations
+            .iter()
+            .filter_map(|joined| joined.comment.as_ref())
+            .map(|(comment, _)| comment)
+            .peekable();
+        // Without a comment, one `\` does what several do.
+        if comments.peek().is_none() {
+            output.push('\\');
+            output.push_str(&line_start);
+        }
+        for comment in comments {
+            output.push_str("\\ ");
+            output.push_str(comment);
+            output.push_str(&line_start);
+        }
     }
 
     fn format_host_block(&mut self, h: &HostBlock, output: &mut String) {
@@ -173,17 +183,29 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_block(&mut self, block: &Block, output: &mut String) {
-        output.push_str("{\n");
+        output.push('{');
+        let statements = if let Some((comment, behind)) = split_brace_comment(block) {
+            output.push(' ');
+            output.push_str(comment);
+            behind
+        } else {
+            &block.statements
+        };
+        output.push('\n');
         self.depth += 1;
-        self.format_statements(&block.statements, output);
+        self.format_statements(statements, output);
         self.depth -= 1;
         output.push_str(&self.indent());
         output.push('}');
     }
 
     fn is_raw(&self, span: Span) -> bool {
-        self.source
-            .is_some_and(|source| source.is_raw(span.line, span.column))
+        self.source.is_some_and(|source| source.is_raw(span))
+    }
+
+    /// Whether the text at `span` keeps the form without quotes that it has in the source.
+    fn stays_bare(&self, span: Span) -> bool {
+        !self.config.normalize_quotes && self.source.is_some_and(|source| !source.has_quotes(span))
     }
 
     fn format_raw_string(text: &str, output: &mut String) {
@@ -201,6 +223,19 @@ impl<'a> Formatter<'a> {
                 if self.config.normalize_quotes && !should_quote(text, self.config.quote_style) =>
             {
                 output.push_str(text);
+            }
+            Value::String(text, span) if self.stays_bare(*span) => output.push_str(text),
+            Value::InterpolatedString(parts, span) if self.stays_bare(*span) => {
+                for part in parts {
+                    match part {
+                        StringPart::Literal(text) => output.push_str(text),
+                        StringPart::Expression(name) => {
+                            output.push_str("{{");
+                            output.push_str(&name.join("."));
+                            output.push_str("}}");
+                        }
+                    }
+                }
             }
             Value::Integer(i, _) => {
                 output.push_str(&i.to_string());
@@ -260,6 +295,7 @@ impl<'a> Formatter<'a> {
             Operand::String(text, span) if self.is_raw(*span) => {
                 Self::format_raw_string(text, output);
             }
+            Operand::String(text, span) if self.stays_bare(*span) => output.push_str(text),
             Operand::Integer(i, _) => {
                 output.push_str(&i.to_string());
             }
@@ -281,95 +317,6 @@ fn assert_idempotent(input: &str, config_fmt: &FormatConfig) {
     let config2 = Config::from_str(&formatted1).unwrap();
     let formatted2 = format_config_with_analysis(&config2, config_fmt, Some(&analysis2));
     assert_eq!(formatted1, formatted2);
-}
-
-/// Finds the argument gaps of a directive that had a line continuation (`\`
-/// at the end of a line, optionally followed by a comment) in `source`.
-///
-/// `source` starts with the name of the directive. The scan stops where its
-/// arguments end: at a block, `;`, `}` or a newline without a continuation.
-/// Returns `i` for a continuation before argument `i`.
-fn continuation_gaps(source: &str, arg_count: usize) -> HashSet<usize> {
-    let mut gaps = HashSet::new();
-    let mut chars = source.chars().peekable();
-    // The directive name and its arguments seen so far.
-    let mut tokens: usize = 0;
-    let mut in_bare_token = false;
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                tokens += 1;
-                in_bare_token = false;
-                skip_string(&mut chars, true);
-            }
-            'r' if !in_bare_token && chars.peek() == Some(&'"') => {
-                chars.next();
-                tokens += 1;
-                skip_string(&mut chars, false);
-            }
-            '#' => {
-                while chars
-                    .next_if(|&next| !matches!(next, '\n' | '\r'))
-                    .is_some()
-                {}
-                in_bare_token = false;
-            }
-            '\\' if !in_bare_token && skip_line_continuation(&mut chars) => {
-                if let Some(arg_idx) = tokens.checked_sub(1).filter(|&i| i < arg_count) {
-                    gaps.insert(arg_idx);
-                }
-            }
-            '\n' | '\r' | ';' | '{' | '}' => break,
-            c if c.is_whitespace() => in_bare_token = false,
-            _ => {
-                if !in_bare_token {
-                    tokens += 1;
-                    in_bare_token = true;
-                }
-            }
-        }
-    }
-    gaps
-}
-
-/// Skips the rest of a string whose opening `"` was consumed. A quoted string
-/// has `\` escapes; a raw string (`r"..."`) ends at the first `"`.
-fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, has_escapes: bool) {
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' if has_escapes => {
-                chars.next();
-            }
-            '"' => return,
-            _ => {}
-        }
-    }
-}
-
-/// After a `\` outside a string, consumes the rest of the line and returns
-/// true when only whitespace and an optional comment follow it. Otherwise
-/// consumes nothing and returns false.
-fn skip_line_continuation(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> bool {
-    let mut lookahead = chars.clone();
-    while lookahead
-        .next_if(|&c| c.is_whitespace() && c != '\n' && c != '\r')
-        .is_some()
-    {}
-    if lookahead.peek() == Some(&'#') {
-        while lookahead.next_if(|&c| c != '\n' && c != '\r').is_some() {}
-    }
-    let at_line_end = match lookahead.next() {
-        Some('\n') | None => true,
-        Some('\r') => {
-            lookahead.next_if_eq(&'\n');
-            true
-        }
-        Some(_) => false,
-    };
-    if at_line_end {
-        *chars = lookahead;
-    }
-    at_line_end
 }
 
 #[cfg(test)]
@@ -812,58 +759,86 @@ example.com:443 {
         let config = Config::from_str(input).unwrap();
         let analysis = crate::source_analysis::analyze_input(input);
         let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
-        // Requirement: the continuation is kept.
-        // FIXME: the continued line loses its indentation.
-        assert_eq!(
-            output,
-            "proxy http://localhost:3000 \\\nhttp://localhost:3001\n"
-        );
+        assert_eq!(output, input);
     }
 
-    #[test]
-    fn test_format_line_continuation_with_comment() {
-        let input = "proxy http://localhost:3000 \\ # first\n    http://localhost:3001\n";
+    /// The output for `input`, which means the same and is formatted.
+    fn format_source(input: &str, options: &[&str]) -> String {
+        let args = std::iter::once("ferric-fmt").chain(options.iter().copied());
+        let format = crate::Cli::parse_from(args).format_config();
         let config = Config::from_str(input).unwrap();
         let analysis = crate::source_analysis::analyze_input(input);
-        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
-        assert!(output.contains('\\'));
+        let output = format_config_with_analysis(&config, &format, Some(&analysis));
+        assert!(crate::tree::reads_back_as(&output, config), "{output}");
+        let output_analysis = crate::source_analysis::analyze_input(&output);
+        assert!(output_analysis.has_comments_of(&analysis), "{output}");
+        assert_idempotent(input, &format);
+        output
     }
 
-    fn gaps(source: &str, arg_count: usize) -> Vec<usize> {
-        let mut gaps: Vec<usize> = continuation_gaps(source, arg_count).into_iter().collect();
-        gaps.sort_unstable();
-        gaps
-    }
-
+    // Requirement: a continued line is indented one level deeper than its directive, and the
+    // comment behind the `\` stays there.
     #[test]
-    fn continuation_gaps_follow_the_arguments() {
-        assert_eq!(
-            gaps("proxy \\\n    http://a.com \\\n    http://b.com\n", 2),
-            [0, 1]
-        );
-        assert_eq!(gaps("proxy a \\ # first\n    b\n", 2), [1]);
-        // A `\` inside a quoted string or a bare word is not a continuation.
-        assert_eq!(gaps("header \"value\\\\\" b\n", 2), Vec::<usize>::new());
-        assert_eq!(gaps("root /var/www\\html\n", 1), Vec::<usize>::new());
-        // A backslash in a value is a part of it.
-        assert_eq!(gaps("index a\\b \\\n    c\n", 2), [1]);
-        assert_eq!(gaps("index \\\\ \\\n    c\n", 2), [1]);
+    fn continued_lines_are_indented() {
+        for (input, output) in [
+            (
+                "a {\nb \\ # 1\nc \\\nd\n}\n",
+                "a {\n    b \\ # 1\n        c \\\n        d\n}\n",
+            ),
+            ("a b \\\n{\nc\n}\n", "a b {\n    c\n}\n"),
+            (
+                "{\na b \\ # 1\n{\nc\n}\n}\n",
+                "{\n    a b \\ # 1\n        {\n        c\n    }\n}\n",
+            ),
+            ("a \\\n\\ # 1\n\\ # 2\nb\n", "a \\ # 1\n    \\ # 2\n    b\n"),
+            ("a \"b\\\\\" \\\n c\\d\n", "a b\\ \\\n    c\\d\n"),
+            (
+                "# \u{e9}\na \u{e9}; b \"X\u{ef}\" \\\n c\n",
+                "# \u{e9}\na \u{e9}\nb X\u{ef} \\\n    c\n",
+            ),
+        ] {
+            assert_eq!(format_source(input, &[]), output, "{input}");
+        }
     }
 
+    // Requirement: a comment behind a `\` that is not between the values of a directive moves
+    // before its statement, or stays behind the last one.
     #[test]
-    fn continuation_gaps_handle_raw_strings_and_non_ascii_text() {
-        // A raw string has no escapes: it ends at the `"` after the `\`.
-        assert_eq!(gaps("rewrite r\"^/a\\\" \"/b\" \\\n    last\n", 3), [2]);
-        assert_eq!(
-            gaps("header \"X-\u{dc}n\u{ef}\" \"v\" \\\n    \"w\"\n", 3),
-            [2]
-        );
-        // The directive starts at a character column after non-ASCII text.
-        let source = "# \u{e9}\u{e9}\nroot \u{e9}; header a \\\n b\n";
-        let config = Config::from_str(source).unwrap();
-        let analysis = crate::source_analysis::analyze_input(source);
-        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
-        assert_eq!(output, "# \u{e9}\u{e9}\nroot \u{e9}\nheader a \\\nb\n");
+    fn no_comment_behind_a_continuation_is_lost() {
+        for (input, output) in [
+            ("a.b, \\ # 1\nc.d {\n}\n", "# 1\na.b, c.d {\n}\n"),
+            (
+                "snippet \\ # 1\na {\nb\n}\n",
+                "# 1\nsnippet a {\n    b\n}\n",
+            ),
+            (
+                "match a {\nb == \\ # 1\n1\n}\n",
+                "# 1\nmatch a {\n    b == 1\n}\n",
+            ),
+            ("a \\ # 1\n# 2\n", "a\n# 1\n# 2\n"),
+            ("a b \\ # 1\n;c\n", "a b\n# 1\nc\n"),
+            ("a b \\ # 1\n", "a b\n# 1\n"),
+            ("{\na b \\ # 1\n}\n", "{\n    a b\n    # 1\n}\n"),
+        ] {
+            assert_eq!(format_source(input, &[]), output, "{input}");
+        }
+    }
+
+    // Requirement: a comment behind a `{` stays there.
+    #[test]
+    fn a_comment_behind_a_brace_stays_there() {
+        let input =
+            "a.b { # 1\n    # 2\n    c { # 3\n    }\n    d { # 4\n        e # 5\n    }\n}\n";
+        assert_eq!(format_source(input, &[]), input);
+        assert_eq!(format_source("{\n# 1\n}\n", &[]), "{\n    # 1\n}\n");
+    }
+
+    // Requirement: `--no-normalize-quotes` changes no quotes.
+    #[test]
+    fn quotes_are_kept_without_normalization() {
+        let input = "a \"b\" b r\"b\" [::1]:80 192.0.2.1 {{c.d}} \"{{c.d}}/e\"\nmatch m {\n    \
+                     a in b\n    a in \"b\"\n}\n";
+        assert_eq!(format_source(input, &["--no-normalize-quotes"]), input);
     }
 
     // Requirement: the time to format a file grows with its length, not with its square, which
@@ -877,17 +852,6 @@ example.com:443 {
             let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
             assert_eq!(output.lines().count(), 200_000, "{part:?}");
         }
-    }
-
-    #[test]
-    fn continuation_gaps_stop_at_the_directive_block() {
-        let source = "proxy \"http://a:1\" {\n    upstream \"x\" \\\n        \"y\"\n}\n";
-        assert_eq!(gaps(source, 1), Vec::<usize>::new());
-        let config = Config::from_str(source).unwrap();
-        let analysis = crate::source_analysis::analyze_input(source);
-        let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
-        assert!(output.starts_with("proxy \"http://a:1\" {\n"), "{output}");
-        assert!(output.contains("upstream x \\\n"), "{output}");
     }
 
     // Requirement: braces that are text stay text, in the form that they have.
@@ -918,7 +882,7 @@ example.com:443 {
             let analysis = crate::source_analysis::analyze_input(&input);
             let output = format_config_with_analysis(&config, &default_config(), Some(&analysis));
             assert_eq!(
-                output, "# a\nroot /x # b\nindex a \\\nb\ncors\n",
+                output, "# a\nroot /x # b\nindex a \\ # c\n    b\ncors\n",
                 "{line_end:?}"
             );
         }

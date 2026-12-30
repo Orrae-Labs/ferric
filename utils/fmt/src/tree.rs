@@ -27,6 +27,24 @@ pub(crate) fn sort_directives(config: &mut Config) {
     }
 }
 
+/// The comment behind the `{` of `block` on its line, and the statements after it.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn split_brace_comment(block: &Block) -> Option<(&str, &[ListedStatement])> {
+    let (first, statements) = block.statements.split_first()?;
+    match &first.statement {
+        Statement::Comment(text, span) if span.line == block.span.line => Some((text, statements)),
+        Statement::Comment(..)
+        | Statement::Directive(_)
+        | Statement::HostBlock(_)
+        | Statement::MatchBlock(_)
+        | Statement::GlobalBlock(_)
+        | Statement::SnippetBlock(_) => None,
+    }
+}
+
 fn sort_block(block: &mut Block) {
     for child in block.statements.iter_mut().filter_map(child_block) {
         sort_block(child);
@@ -35,7 +53,8 @@ fn sort_block(block: &mut Block) {
     let mut section = 0;
     let mut sorted = Vec::with_capacity(block.statements.len());
     let mut comments = Vec::new();
-    for listed in std::mem::take(&mut block.statements) {
+    let behind_brace = usize::from(split_brace_comment(block).is_some());
+    for listed in block.statements.split_off(behind_brace) {
         if matches!(listed.statement, Statement::Comment(..)) {
             comments.push(listed);
             continue;
@@ -133,6 +152,15 @@ mod tests {
             );
             assert_eq!(sorted(&input), output);
         }
+    }
+
+    // Requirement: a comment behind a `{` is about the block, not about its first directive.
+    #[test]
+    fn a_comment_behind_a_brace_does_not_move() {
+        assert_eq!(
+            sorted("a.example { # Site\n    # Root\n    root /b\n    index a\n}\n"),
+            "a.example { # Site\n    index a\n    # Root\n    root /b\n}\n"
+        );
     }
 
     // Requirement: repeated directives keep their order, and comments their directive.

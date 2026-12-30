@@ -38,8 +38,8 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = QuoteStyle::Auto)]
     quote_style: QuoteStyle,
 
-    /// Don't normalize quoting
-    #[arg(long)]
+    /// Keep the quotes of the input
+    #[arg(long, conflicts_with = "quote_style")]
     no_normalize_quotes: bool,
 
     /// Maximum number of consecutive blank lines to preserve
@@ -55,11 +55,11 @@ struct Cli {
     sort_directives: bool,
 
     /// Check if input is already formatted (exit 1 if not)
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["in_place", "output"])]
     check: bool,
 
     /// Edit file in place
-    #[arg(short, long)]
+    #[arg(short, long, requires = "file", conflicts_with = "output")]
     in_place: bool,
 
     /// Write output to file (default: stdout)
@@ -111,7 +111,8 @@ fn main() {
 
     let analysis = source_analysis::analyze_input(&input);
     let formatted = formatter::format_config_with_analysis(&config, &fmt_config, Some(&analysis));
-    if !tree::reads_back_as(&formatted, config) {
+    let has_all_comments = source_analysis::analyze_input(&formatted).has_comments_of(&analysis);
+    if !has_all_comments || !tree::reads_back_as(&formatted, config) {
         eprintln!(
             "ferric-fmt would change what this configuration means, so it wrote nothing. This is \
              a bug in ferric-fmt."
@@ -126,22 +127,16 @@ fn main() {
         process::exit(1);
     }
 
-    if cli.in_place {
-        if let Some(path) = &cli.file {
-            if let Err(e) = std::fs::write(path, &formatted) {
-                eprintln!("Error writing {}: {}", path.display(), e);
-                process::exit(1);
-            }
-        } else {
-            eprintln!("--in-place requires a file argument");
-            process::exit(1);
-        }
-    } else if let Some(path) = &cli.output {
+    let written_file = if cli.in_place { &cli.file } else { &cli.output };
+    if let Some(path) = written_file {
         if let Err(e) = std::fs::write(path, &formatted) {
             eprintln!("Error writing {}: {}", path.display(), e);
             process::exit(1);
         }
-    } else if let Err(e) = io::stdout().write_all(formatted.as_bytes()) {
+    } else if let Err(e) = io::stdout().write_all(formatted.as_bytes())
+        // A reader that has seen enough, such as `head`, is no error.
+        && e.kind() != io::ErrorKind::BrokenPipe
+    {
         eprintln!("Error writing output: {e}");
         process::exit(1);
     }
@@ -186,6 +181,25 @@ fn read_input(file: Option<&Path>) -> Result<String, ReadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Requirement: options that cannot work together are an error, and none is ignored.
+    #[test]
+    fn contradicting_options_are_refused() {
+        for (args, is_valid) in [
+            (&["--check", "-i", "a.conf"][..], false),
+            (&["--check", "-o", "b.conf", "a.conf"], false),
+            (&["-i", "-o", "b.conf", "a.conf"], false),
+            (&["-i"], false),
+            (&["--no-normalize-quotes", "--quote-style", "auto"], false),
+            (&["--check", "--no-normalize-quotes"], true),
+            (&["-i", "a.conf"], true),
+            (&["-o", "b.conf", "a.conf"], true),
+        ] {
+            let args = std::iter::once("ferric-fmt").chain(args.iter().copied());
+            let parsed = Cli::try_parse_from(args.clone());
+            assert_eq!(parsed.is_ok(), is_valid, "{:?}", args.collect::<Vec<_>>());
+        }
+    }
 
     #[test]
     fn read_error_messages_name_the_source() {

@@ -30,7 +30,17 @@ impl FromStr for Config {
         while let Some(token) = lexer.next_token()? {
             tokens.push(token);
         }
-        Parser::new(tokens, lexer.position(), lexer.offset()).parse_config()
+        let end = Token {
+            kind: TokenKind::Eof,
+            lexeme: String::new(),
+            escaped_braces: Vec::new(),
+            span: lexer.position(),
+            offset: lexer.offset(),
+            gap: Gap::NewLine { blank_lines: 0 },
+            continuations: lexer.take_continuations(),
+            had_comma: false,
+        };
+        Parser::new(tokens, end).parse_config()
     }
 }
 
@@ -38,6 +48,9 @@ struct Parser {
     tokens: std::vec::IntoIter<Token>,
     /// Stands for all tokens after the last one.
     end: Token,
+    /// Comments behind a `\` at the end of a line that the statement around them has no place
+    /// for.
+    moved_comments: Vec<Statement>,
     /// How many blocks the next token is in.
     depth: usize,
     /// No host block starts while there are more tokens than this, as an earlier lookahead
@@ -46,19 +59,11 @@ struct Parser {
 }
 
 impl Parser {
-    /// `end` is the position after the last token, and `length` the bytes in the text.
-    fn new(tokens: Vec<Token>, end: Span, length: usize) -> Self {
+    fn new(tokens: Vec<Token>, end: Token) -> Self {
         Self {
             tokens: tokens.into_iter(),
-            end: Token {
-                kind: TokenKind::Eof,
-                lexeme: String::new(),
-                escaped_braces: Vec::new(),
-                span: end,
-                offset: length,
-                gap: Gap::NewLine { blank_lines: 0 },
-                had_comma: false,
-            },
+            end,
+            moved_comments: Vec::new(),
             depth: 0,
             max_tokens_at_host_block: usize::MAX,
         }
@@ -73,13 +78,31 @@ impl Parser {
         self.tokens.as_slice().first().unwrap_or(&self.end)
     }
 
+    fn peek_mut(&mut self) -> &mut Token {
+        self.tokens
+            .as_mut_slice()
+            .first_mut()
+            .unwrap_or(&mut self.end)
+    }
+
     fn take(&mut self) -> Token {
+        self.collect_continuation_comments();
         self.tokens.next().unwrap_or_else(|| self.end.clone())
+    }
+
+    /// Moves the comments behind each `\` before the next token to `moved_comments`.
+    fn collect_continuation_comments(&mut self) {
+        let continuations = std::mem::take(&mut self.peek_mut().continuations);
+        let comments = continuations
+            .into_iter()
+            .filter_map(|joined| joined.comment);
+        self.moved_comments
+            .extend(comments.map(|(text, span)| Statement::Comment(text, span)));
     }
 
     fn take_if(&mut self, is_wanted: impl FnOnce(&Token) -> bool) -> Option<Token> {
         if is_wanted(self.peek()) {
-            self.tokens.next()
+            Some(self.take())
         } else {
             None
         }
@@ -118,12 +141,25 @@ impl Parser {
 
     /// Reads the statements up to the token `end`, which stays.
     fn parse_statements(&mut self, end: TokenKind) -> Result<Vec<ListedStatement>, ParseError> {
+        // These belong to the statement around the block.
+        let outer_comments = std::mem::take(&mut self.moved_comments);
+        let statements = self.parse_listed_statements(end);
+        self.moved_comments = outer_comments;
+        statements
+    }
+
+    fn parse_listed_statements(
+        &mut self,
+        end: TokenKind,
+    ) -> Result<Vec<ListedStatement>, ParseError> {
         let mut statements: Vec<ListedStatement> = Vec::new();
         let mut possible_host = None;
         loop {
             if self.try_skip_semicolons() {
                 possible_host = None;
             }
+            self.collect_continuation_comments();
+            statements.extend(self.moved_comments.drain(..).map(ListedStatement::from));
             if self.check(end) {
                 return Ok(statements);
             }
@@ -140,6 +176,7 @@ impl Parser {
             let is_top_level = end == TokenKind::Eof;
             let mut inner_comments = Vec::new();
             let statement = self.parse_statement(is_top_level, &mut inner_comments)?;
+            inner_comments.append(&mut self.moved_comments);
             if is_host_block(&statement)
                 && let Some(error) = possible_host
             {
@@ -164,7 +201,8 @@ impl Parser {
         }
     }
 
-    /// Comments inside of the statement that it has no place for go to `comments`.
+    /// Comments inside of the statement that it has no place for go to `comments` or
+    /// `moved_comments`.
     fn parse_statement(
         &mut self,
         is_top_level: bool,
@@ -364,6 +402,8 @@ impl Parser {
             if !args.is_empty() && next.gap.is_none() {
                 return Err(ParseErrorKind::ValuesNotSeparated.at(next.span));
             }
+            // `Token::continuations` tells the reader of the tokens where these comments are.
+            self.peek_mut().continuations.clear();
             args.push(self.parse_value()?);
         }
         let next = self.peek();
@@ -375,6 +415,7 @@ impl Parser {
             return Err(ParseErrorKind::BlockOnNextLine { name: name.lexeme }.at(next.span));
         }
         let block = if has_block {
+            self.peek_mut().continuations.clear();
             Some(self.parse_block()?)
         } else {
             None

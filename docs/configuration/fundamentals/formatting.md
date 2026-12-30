@@ -17,10 +17,10 @@ description: "Using ferric-fmt to format, check, and style Ferric configuration 
 - Blank lines: normalization with a configurable maximum.
 - Trailing newline: optional.
 - Directive sorting: optional alphabetical order within blocks.
-- Comments: inline and trailing comments are preserved. A comment on the line of a `{` moves to the next line, and one between hosts or inside a `match` block moves before the block.
+- Comments: inline and trailing comments are preserved. A comment behind a `{` stays there. One between hosts or inside a `match` block moves before the block.
 - Quoting: bare strings when possible, double-quoted when necessary. Text in a `match` block is always in quotes, because a name without them can be a variable. A top-level directive with a block keeps the quotes of its values, because `log access { ... }` is a block for the host `access`.
 - Raw strings: `r"..."` syntax is preserved for strings that were originally raw.
-- Line continuations: `\` at end of line stays at the same position.
+- Line continuations: a `\` at the end of a line in a directive stays at the same position, with the comment behind it. The next line is indented one level deeper than the directive.
 
 Use the formatter to keep style consistent across configuration files.
 
@@ -82,8 +82,8 @@ ferric-fmt --check ferric.conf && echo "Formatted" || echo "Needs formatting"
 | `--max-blank-lines <n>`  | `2`      | Maximum number of consecutive blank lines to preserve  |
 | `--no-trailing-newline`  | none     | Do not add a trailing newline at the end of the file   |
 | `--sort-directives`      | none     | Sort directives alphabetically within blocks           |
-| `--check`                | none     | Check if input is already formatted (exit 1 if not)    |
-| `-i, --in-place`         | none     | Edit file in place                                     |
+| `--check`                | none     | Check if input is already formatted (exit 1 if not). Not with `-i` or `-o` |
+| `-i, --in-place`         | none     | Edit file in place. Needs a file, not with `-o`        |
 | `-o, --output <file>`    | none     | Write output to file instead of stdout                 |
 
 ## Indentation
@@ -161,7 +161,7 @@ example.com {
 
 ## Preserving original quoting
 
-By default, `ferric-fmt` normalizes quoting to the configured quote style. `--no-normalize-quotes` preserves the original quoting:
+By default, `ferric-fmt` normalizes quoting to the configured quote style. `--no-normalize-quotes` keeps the quotes as they are, so it cannot be combined with `--quote-style`:
 
 ```bash
 ferric-fmt --no-normalize-quotes ferric.conf
@@ -199,7 +199,7 @@ example.com {
 }
 ```
 
-Repeated directives keep their order, because the last one counts for many of them. For the same reason, nothing moves across a `use` or `include`: the directives before it and those after it are sorted on their own. A comment on its own line moves with the directive below it, and one at the end of a block stays there. Top-level statements are not sorted.
+Repeated directives keep their order, because the last one counts for many of them. For the same reason, nothing moves across a `use` or `include`: the directives before it and those after it are sorted on their own. A comment behind the `{` of a block stays there. A comment on its own line moves with the directive below it, and one at the end of a block stays there. Top-level statements are not sorted.
 
 ## Blank lines
 
@@ -228,12 +228,12 @@ The formatter leaves the `r"..."` syntax intact. It does not convert quoted stri
 
 ## Line continuations
 
-The formatter keeps the line continuations (`\` at end of line) that were in the input. This helps with long directives:
+The formatter keeps the line continuations (`\` at end of line) of directives that were in the input. It joins the lines of a host list, a condition or a `snippet` name, and moves the comments behind their continuations before the block. This helps with long directives:
 
 ```ferric
 example.com {
     index index.html \
-      index.htm
+        index.htm
 }
 ```
 
@@ -242,7 +242,7 @@ The continuation stays at the same position. A continuation with a trailing comm
 ```ferric
 example.com {
     index index.html \ # first choice
-      index.htm
+        index.htm
 }
 ```
 

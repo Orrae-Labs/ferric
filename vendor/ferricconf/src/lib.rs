@@ -32,7 +32,7 @@ pub use ast::{
     MatchBlock, MatcherExpression, Operand, Operator, SnippetBlock, Statement, StringPart, Value,
 };
 pub use error::{ParseError, ParseErrorKind};
-pub use lexer::{Gap, Lexer, Span, Token, TokenKind};
+pub use lexer::{Continuation, Gap, Lexer, Span, Token, TokenKind};
 pub use parser::MAX_BLOCK_DEPTH;
 
 /// Whether a directive takes the place of others from a file or snippet. It ends at the end of

@@ -928,6 +928,11 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Line continuations after a value with a backslash stay in place**: `ferron-fmt` moved the `\` at the end of a line to a later value if a value before it had a backslash.
 - **Variables whose name ends with a brace**: `ferron-fmt` refused a file with a variable such as `"{{b} }}"` and called it a bug in itself, because it wrote the name without the space after it. It also did not escape a quote or a line break in such a name.
 - **Sorting keeps comments with their directive**: `ferric-fmt --sort-directives` moved every comment on its own line to the top of the block. Such a comment now moves with the directive below it, and one at the end of a block stays there.
+- **No comment is lost**: `ferric-fmt` removed the comment behind a `\` at the end of a line. Between the values of a directive, it stays there now. Elsewhere, it moves before the block. Before it writes anything, `ferric-fmt` checks that all comments are still there.
+- **A comment behind a `{` stays there**: it moved to the next line, and `--sort-directives` then moved it together with the first directive of the block.
+- **Continued lines are indented**: the line after a `\` had the indentation of its directive. It now has one level more.
+- **`--no-normalize-quotes` keeps the quotes**: it put quotes around every text instead. It cannot be combined with `--quote-style` any more.
+- **Contradicting options are errors**: `--check` ignored `-i` and `-o`, `-i` ignored `-o`, and `-i` without a file failed only after it had read the standard input.
 
 #### CLI utilities
 
