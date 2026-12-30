@@ -48,27 +48,24 @@ impl UdpSocketState {
 
         let is_ipv4 = socket.local_addr()?.is_ipv4();
 
-        // macOS does not support IP_RECVTOS on dual-stack sockets :(
-        // older macos versions also don't have the flag and will error out if we don't ignore it
+        // macOS refuses it for a dual-stack socket.
         if (is_ipv4 || !socket.only_v6()?)
             && let Err(error) =
                 set_socket_option(&**socket, libc::IPPROTO_IP, libc::IP_RECVTOS, OPTION_ON)
         {
-            tracing::debug!("Ignoring error setting IP_RECVTOS on socket: {error:?}");
+            tracing::debug!("cannot receive ECN bits over IPv4: {error}");
         }
 
-        // `true` if an option against fragmentation is not supported on the platform.
         let mut may_fragment = false;
         #[cfg(target_os = "linux")]
         {
-            // opportunistically try to enable GRO. See gro::gro_segments().
             if let Err(error) =
                 set_socket_option(&**socket, libc::SOL_UDP, libc::UDP_GRO, OPTION_ON)
             {
-                tracing::debug!("Ignoring error setting UDP_GRO on socket: {error:?}");
+                tracing::debug!("cannot receive several datagrams in one buffer: {error}");
             }
 
-            // Forbid IPv4 fragmentation. Set even for IPv6 to account for IPv6 mapped IPv4 addresses.
+            // An IPv6 socket can also send to IPv4 addresses, as mapped ones.
             may_fragment |= !set_socket_option_supported(
                 &**socket,
                 libc::IPPROTO_IP,
@@ -95,9 +92,6 @@ impl UdpSocketState {
                 libc::IP_DONTFRAG,
                 OPTION_ON,
             )?;
-            // IP_RECVDSTADDR == IP_SENDSRCADDR on FreeBSD
-            // macOS uses only IP_RECVDSTADDR, no IP_SENDSRCADDR on macOS
-            // macOS also supports IP_PKTINFO
             set_socket_option(&**socket, libc::IPPROTO_IP, libc::IP_RECVDSTADDR, OPTION_ON)?;
         }
 
@@ -115,9 +109,9 @@ impl UdpSocketState {
                 libc::IPV6_RECVTCLASS,
                 OPTION_ON,
             )?;
-            // Linux's IP_PMTUDISC_PROBE allows us to operate under interface MTU rather than the
-            // kernel's path MTU guess, but actually disabling fragmentation requires this too. See
-            // __ip6_append_data in ip6_output.c.
+            // On Linux, `IPV6_PMTUDISC_PROBE` lets datagrams be as long as the interface permits,
+            // whatever the kernel thinks of the path. It fragments longer ones without this option;
+            // see `__ip6_append_data` in `net/ipv6/ip6_output.c`.
             may_fragment |= !set_socket_option_supported(
                 &**socket,
                 libc::IPPROTO_IPV6,
@@ -137,22 +131,16 @@ impl UdpSocketState {
 
     /// Sends a [`Transmit`] on the given socket.
     ///
-    /// UDP transmission errors are considered non-fatal because higher-level protocols must
-    /// employ retransmits and timeouts anyway in order to deal with UDP's unreliable nature.
-    /// Thus, logging is most likely the only thing you can do with these errors.
-    ///
-    /// If you would like to handle these errors yourself, use [`UdpSocketState::try_send`]
-    /// instead.
+    /// An error that the system reports counts as a lost datagram, for which protocols over UDP are
+    /// made. It is logged, and [`UdpSocketState::try_send`] returns it instead.
     ///
     /// # Errors
     ///
-    /// This function will only ever return errors of kind [`io::ErrorKind::WouldBlock`].
-    /// All other errors will be logged and converted to `Ok`.
+    /// Returns only an error of the kind [`io::ErrorKind::WouldBlock`].
     pub fn send(&self, socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
         match send(self, &socket.0, transmit) {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(error),
-            // - EMSGSIZE is expected for MTU probes. Future work might be able to avoid
-            //   these by automatically clamping the MTUD upper bound to the interface MTU.
+            // A probe for a greater MTU is expected to fail with EMSGSIZE.
             Err(error) if error.raw_os_error() != Some(libc::EMSGSIZE) => {
                 self.send_error_log.report(&error, transmit);
                 Ok(())
@@ -161,7 +149,7 @@ impl UdpSocketState {
         }
     }
 
-    /// Sends a [`Transmit`] on the given socket without any additional error handling.
+    /// Sends a [`Transmit`] on the given socket, and reports every error.
     ///
     /// # Errors
     ///
@@ -184,29 +172,25 @@ impl UdpSocketState {
         recv(&socket.0, bufs, meta)
     }
 
-    /// The maximum amount of segments which can be transmitted if a platform
-    /// supports Generic Send Offload (GSO).
+    /// How many datagrams one [`Transmit`] may hold, with Generic Segmentation Offload (GSO).
     ///
-    /// This is 1 if the platform doesn't support GSO. Subject to change if errors are detected
-    /// while using GSO.
+    /// This is 1 if the system cannot split datagrams. It becomes 1 when the system refuses to split
+    /// some.
     #[inline]
     pub fn max_gso_segments(&self) -> usize {
         self.max_gso_segments.load(Ordering::Relaxed)
     }
 
-    /// The number of segments to read when GRO is enabled. Used as a factor to
-    /// compute the receive buffer size.
+    /// How many datagrams of the greatest size a buffer to receive in needs room for.
     ///
-    /// Returns 1 if the platform doesn't support GRO.
+    /// This is 1 if the system does not coalesce datagrams (GRO).
     #[inline]
     #[must_use]
     pub const fn gro_segments(&self) -> usize {
         self.gro_segments
     }
 
-    /// Whether transmitted datagrams might get fragmented by the IP layer
-    ///
-    /// Returns `false` on targets which employ e.g. the `IPV6_DONTFRAG` socket option.
+    /// Whether the system can split a datagram that is too long for the path into fragments
     #[inline]
     #[must_use]
     pub const fn may_fragment(&self) -> bool {
@@ -225,9 +209,8 @@ fn source_address(socket: &SockRef<'_>, src_ip: Option<IpAddr>) -> io::Result<Op
 
 fn send(state: &UdpSocketState, socket: &SockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
     let result = send_message(state, socket, transmit);
-    // Some network adapters and drivers do not support GSO. Unfortunately, Linux
-    // offers no easy way for us to detect this short of an EIO or sometimes EINVAL
-    // when we try to actually send datagrams using it.
+    // Some network adapters and drivers do not support GSO, which Linux tells only by EIO or EINVAL
+    // for a datagram that needs it.
     #[cfg(target_os = "linux")]
     if let Err(error) = &result
         && let Some(libc::EIO | libc::EINVAL) = error.raw_os_error()
@@ -633,8 +616,8 @@ unsafe fn decode_recv(hdr: &libc::msghdr, len: usize) -> RecvMeta {
         })
 }
 
+/// How many datagrams `recvmmsg` returns at most. This is a choice, not a limit of the system.
 #[cfg(not(target_os = "macos"))]
-// Chosen somewhat arbitrarily; might benefit from additional tuning.
 pub(crate) const BATCH_SIZE: usize = 32;
 
 #[cfg(target_os = "macos")]
@@ -653,8 +636,7 @@ mod gso {
 
     use super::{probe_socket, set_socket_option};
 
-    // Support for UDP GSO has been added to linux kernel in version 4.18
-    // https://github.com/torvalds/linux/commit/cb586c63e3fc5b227c51fd8c4cb40b34d3750645
+    /// The first version of Linux with `UDP_SEGMENT`
     const SUPPORTED_SINCE: KernelVersion = KernelVersion {
         version: 4,
         major_revision: 18,
@@ -663,8 +645,6 @@ mod gso {
     /// `UDP_MAX_SEGMENTS` of the kernel, from `include/linux/udp.h`
     const UDP_MAX_SEGMENTS: usize = 64;
 
-    /// Checks whether GSO support is available by checking the kernel version followed by setting
-    /// the `UDP_SEGMENT` option on a socket
     pub(super) fn max_gso_segments() -> usize {
         // Any size will do, as the socket sends nothing.
         const GSO_SIZE: libc::c_int = 1500;
@@ -680,16 +660,13 @@ mod gso {
         match set_socket_option(&socket, libc::SOL_UDP, libc::UDP_SEGMENT, GSO_SIZE) {
             Ok(()) => UDP_MAX_SEGMENTS,
             Err(error) => {
-                tracing::debug!(
-                    "failed to set `UDP_SEGMENT` socket option ({error}); setting `max_gso_segments = 1`"
-                );
+                tracing::debug!("the system cannot split datagrams: {error}");
 
                 1
             }
         }
     }
 
-    // Avoid calling `supported_by_current_kernel` for each socket.
     static SUPPORTED_BY_CURRENT_KERNEL: LazyLock<bool> = LazyLock::new(supported_by_current_kernel);
 
     fn supported_by_current_kernel() -> bool {
@@ -732,7 +709,6 @@ mod gso {
         Ok(release.to_string_lossy().into_owned())
     }
 
-    // https://www.linfo.org/kernel_version_numbering.html
     #[derive(Eq, PartialEq, Ord, PartialOrd, Debug)]
     struct KernelVersion {
         version: u8,
@@ -767,7 +743,6 @@ mod gso {
 
         #[test]
         fn parse_kernel_version_release_string() {
-            // These are made up for the test
             assert_eq!(
                 KernelVersion::parse("4.14"),
                 Some(KernelVersion {
@@ -782,7 +757,6 @@ mod gso {
                     major_revision: 18
                 })
             );
-            // These were seen in the wild
             assert_eq!(
                 KernelVersion::parse("4.14.186-27095505"),
                 Some(KernelVersion {
@@ -835,10 +809,7 @@ mod gro {
     }
 }
 
-/// Returns whether the given socket option is supported on the current platform
-///
-/// Yields `Ok(true)` if the option was set successfully, `Ok(false)` if setting
-/// the option raised an `ENOPROTOOPT` or `EOPNOTSUPP` error, and `Err` for any other error.
+/// Sets an option, or returns `false` if the system does not know it.
 fn set_socket_option_supported(
     socket: &impl AsRawFd,
     level: c_int,

@@ -17,9 +17,9 @@ use crate::{
     send_error_log::SendErrorLog,
 };
 
-/// QUIC-friendly UDP socket for Windows
+/// The state of a UDP socket that sends and receives with ECN and other specializations.
 ///
-/// Unlike a standard Windows UDP socket, this allows ECN bits to be read and written.
+/// Unlike a standard UDP socket, this allows ECN bits to be read and written.
 #[derive(Debug)]
 pub struct UdpSocketState {
     send_error_log: SendErrorLog,
@@ -76,21 +76,16 @@ impl UdpSocketState {
 
     /// Sends a [`Transmit`] on the given socket.
     ///
-    /// UDP transmission errors are considered non-fatal because higher-level protocols must
-    /// employ retransmits and timeouts anyway in order to deal with UDP's unreliable nature.
-    /// Thus, logging is most likely the only thing you can do with these errors.
-    ///
-    /// If you would like to handle these errors yourself, use [`UdpSocketState::try_send`]
-    /// instead.
+    /// An error that the system reports counts as a lost datagram, for which protocols over UDP are
+    /// made. It is logged, and [`UdpSocketState::try_send`] returns it instead.
     ///
     /// # Errors
     ///
-    /// This function will only ever return errors of kind [`io::ErrorKind::WouldBlock`].
-    /// All other errors will be logged and converted to `Ok`.
+    /// Returns only an error of the kind [`io::ErrorKind::WouldBlock`].
     pub fn send(&self, socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
         match send(socket, transmit) {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(error),
-            // This is expected for MTU probes.
+            // A probe for a greater MTU is expected to fail with this error.
             Err(error) if error.raw_os_error() != Some(WinSock::WSAEMSGSIZE) => {
                 self.send_error_log.report(&error, transmit);
                 Ok(())
@@ -99,7 +94,7 @@ impl UdpSocketState {
         }
     }
 
-    /// Sends a [`Transmit`] on the given socket without any additional error handling.
+    /// Sends a [`Transmit`] on the given socket, and reports every error.
     ///
     /// # Errors
     ///
@@ -127,7 +122,6 @@ impl UdpSocketState {
             return Ok(0);
         };
 
-        // we cannot use [`socket2::MsgHdrMut`] as we do not have access to inner field which holds the WSAMSG
         let mut ctrl_buf = cmsg::Aligned(MaybeUninit::<[u8; CMSG_LEN]>::uninit());
         let mut source = SockAddrStorage::zeroed();
         let mut data = WinSock::WSABUF {
@@ -174,7 +168,6 @@ impl UdpSocketState {
         // SAFETY: the system wrote an address of `namelen` bytes to the storage.
         let addr = unsafe { SockAddr::new(source, wsa_msg.namelen) };
 
-        // Decode control messages (PKTINFO and ECN)
         let mut ecn_bits = 0;
         let mut dst_ip = None;
         let mut stride = len;
@@ -182,7 +175,6 @@ impl UdpSocketState {
         // SAFETY: the system wrote the control messages to `ctrl_buf`, which still exists.
         for message in unsafe { cmsg::Iter::new(&wsa_msg) } {
             const UDP_COALESCED_INFO: i32 = WinSock::UDP_COALESCED_INFO.cast_signed();
-            // [header (len)][data][padding(len + sizeof(data))] -> [header][data][padding]
             match (message.header.cmsg_level, message.header.cmsg_type) {
                 (WinSock::IPPROTO_IP, WinSock::IP_PKTINFO) => {
                     dst_ip = message.decode::<WinSock::IN_PKTINFO>().map(|info| {
@@ -223,19 +215,16 @@ impl UdpSocketState {
         Ok(1)
     }
 
-    /// The maximum amount of segments which can be transmitted if a platform
-    /// supports Generic Send Offload (GSO).
+    /// How many datagrams one [`Transmit`] may hold, with Generic Segmentation Offload (GSO).
     ///
-    /// This is 1 if the platform doesn't support GSO. Subject to change if errors are detected
-    /// while using GSO.
+    /// This is 1 if the system cannot split datagrams.
     #[inline]
     #[must_use]
     pub fn max_gso_segments(&self) -> usize {
         *MAX_GSO_SEGMENTS
     }
 
-    /// The number of segments to read when GRO is enabled. Used as a factor to
-    /// compute the receive buffer size.
+    /// How many datagrams of the greatest size a buffer to receive in needs room for.
     ///
     /// Windows coalesces no datagrams unless it is asked to, but it fails to receive a datagram
     /// that is longer than the buffer. So the buffer must have room for the longest one.
@@ -245,7 +234,9 @@ impl UdpSocketState {
         MAX_COALESCED_DATAGRAMS
     }
 
-    /// Whether transmitted datagrams might get fragmented by the IP layer
+    /// Whether the system can split a datagram that is too long for the path into fragments
+    ///
+    /// Never, as [`new`](Self::new) fails without the option that forbids it.
     #[inline]
     #[must_use]
     pub const fn may_fragment(&self) -> bool {
@@ -263,8 +254,6 @@ fn raw_socket(socket: &impl AsRawSocket) -> WinSock::SOCKET {
     reason = "system call through windows-sys, which has no safe wrapper"
 )]
 fn send(socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
-    // we cannot use [`socket2::sendmsg()`] and [`socket2::MsgHdr`] as we do not have access
-    // to the inner field which holds the WSAMSG
     let mut ctrl_buf = cmsg::Aligned([0; CMSG_LEN]);
     let destination = SockAddr::from(transmit.destination);
 
@@ -304,8 +293,7 @@ fn send(socket: &UdpSockRef<'_>, transmit: &Transmit<'_>) -> io::Result<()> {
     }
 }
 
-/// Writes the control messages (ECN and PKTINFO) for `transmit` to `ctrl`, and points `msg` to
-/// them.
+/// Writes the control messages for `transmit` to `ctrl`, and points `msg` to them.
 #[expect(
     unsafe_code,
     reason = "`cmsg` works on the pointers in a native header"
@@ -349,7 +337,7 @@ fn encode_cmsgs(
 
     // ECN is a C integer https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn
     let ecn = c_int::from(transmit.ecn.map_or(0, |codepoint| codepoint as u8));
-    // True for IPv4 or IPv4-Mapped IPv6
+    // Windows takes the option of IPv4 also for a mapped address.
     if transmit.destination.ip().to_canonical().is_ipv4() {
         encoder.push(WinSock::IPPROTO_IP, WinSock::IP_ECN, ecn)?;
     } else {
@@ -403,7 +391,7 @@ const MAX_COALESCED_DATAGRAMS: usize = 64;
 /// How many segments Windows takes at once, as found by trying on Windows 11 x64.
 const MAX_SENT_SEGMENTS: usize = 512;
 
-// Enough to store max(IP_PKTINFO + IP_ECN, IPV6_PKTINFO + IPV6_ECN) + max(UDP_SEND_MSG_SIZE, UDP_COALESCED_INFO) bytes (header + data) and some extra margin
+/// The room for the control messages of a datagram, which the assertion below checks.
 const CMSG_LEN: usize = 128;
 const OPTION_ON: u32 = 1;
 

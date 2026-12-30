@@ -1,11 +1,6 @@
-//! Uniform interface to send and receive UDP packets with advanced features useful for QUIC
+//! Sending and receiving UDP datagrams with the features of the system that QUIC needs.
 //!
-//! This crate exposes kernel UDP stack features available on most modern systems which are required
-//! for an efficient and conformant QUIC implementation. As of this writing, these are not available
-//! in std or major async runtimes, and their niche character and complexity are a barrier to adding
-//! them. Hence, a dedicated crate.
-//!
-//! Exposed features include:
+//! `std` and the async runtimes offer none of them. They are:
 //!
 //! - Segmentation offload for bulk send and receive operations, reducing CPU load.
 //! - Reporting the exact destination address of received packets and specifying explicit source
@@ -17,10 +12,9 @@
 //! - Disabled IP-layer fragmentation, which allows the true physical MTU to be detected and reduces
 //!   risk of QUIC packet loss.
 //!
-//! Some features are unavailable in some environments. This can be due to an outdated operating
-//! system or drivers. Some operating systems may not implement desired features at all, or may not
-//! yet be supported by the crate. When support is unavailable, functionality will gracefully
-//! degrade.
+//! Linux, FreeBSD, macOS and Windows are supported. macOS and FreeBSD have no segmentation offload
+//! here, and an old kernel or a driver can lack other features. [`UdpSocketState`] finds that out
+//! and does without them.
 //!
 //! [RFC 8981]: https://www.rfc-editor.org/rfc/rfc8981.html
 //! [Explicit Congestion Notification]: https://www.rfc-editor.org/rfc/rfc3168.html
@@ -65,7 +59,7 @@ mod imp;
 
 pub use imp::UdpSocketState;
 
-/// Number of UDP packets to send/receive at a time
+/// The most buffers that one call of [`UdpSocketState::recv`] fills
 pub const BATCH_SIZE: usize = imp::BATCH_SIZE;
 
 /// Metadata for a single buffer filled with bytes received from the network
@@ -77,18 +71,16 @@ pub const BATCH_SIZE: usize = imp::BATCH_SIZE;
 pub struct RecvMeta {
     /// The source address of the datagram(s) contained in the buffer
     pub addr: SocketAddr,
-    /// The number of bytes the associated buffer has
+    /// The number of bytes received in the associated buffer
     ///
     /// This is 0 for a datagram that is empty, or that could not be received, for example because
     /// it is longer than the buffer.
     pub len: usize,
     /// The size of a single datagram in the associated buffer
     ///
-    /// When GRO (Generic Receive Offload) is used this indicates the size of a single
-    /// datagram inside the buffer. If the buffer is larger, that is if [`len`] is greater
-    /// then this value, then the individual datagrams contained have their boundaries at
-    /// `stride` increments from the start. The last datagram could be smaller than
-    /// `stride`.
+    /// With GRO (Generic Receive Offload), the buffer can hold several datagrams, and [`len`] is
+    /// then greater than this value. Each datagram begins at a multiple of `stride`, and the last
+    /// one can be shorter.
     ///
     /// [`len`]: RecvMeta::len
     pub stride: usize,
@@ -116,25 +108,23 @@ impl Default for RecvMeta {
 /// An outgoing packet
 #[derive(Debug, Clone)]
 pub struct Transmit<'a> {
-    /// The socket this datagram should be sent to
+    /// The address to send to
     pub destination: SocketAddr,
     /// Explicit congestion notification bits to set on the packet
     pub ecn: Option<EcnCodepoint>,
     /// Contents of the datagram
     pub contents: &'a [u8],
-    /// The segment size if this transmission contains multiple datagrams.
-    /// This is `None` if the transmit only contains a single datagram
+    /// The size of each datagram but the last if `contents` has several, or `None` for one
     pub segment_size: Option<usize>,
-    /// Optional source IP address for the datagram
+    /// The address to send from, or `None` for the choice of the system
     pub src_ip: Option<IpAddr>,
 }
 
 /// The size of the datagrams in `transmit`, if the system must split it into several.
 ///
-/// Some network drivers don't like being told to do GSO even if there is effectively only a single
-/// segment. This case is actually quite common when splitting up a prepared GSO batch again after
-/// GSO has been disabled because the last datagram in a GSO batch is allowed to be smaller than the
-/// segment size.
+/// Some network drivers refuse to split a single datagram, which occurs often: once segmentation is
+/// turned off, a batch is sent one by one, and its last datagram can be smaller than the segment
+/// size.
 #[cfg(any(target_os = "linux", windows))]
 fn gso_segment_size(transmit: &Transmit<'_>) -> Option<usize> {
     transmit
@@ -144,9 +134,8 @@ fn gso_segment_size(transmit: &Transmit<'_>) -> Option<usize> {
 
 /// A borrowed UDP socket
 ///
-/// On Unix, constructible via `From<T: AsFd>`. On Windows, constructible via `From<T:
-/// AsSocket>`.
-// Wrapper around socket2 to avoid making it a public dependency and incurring stability risk
+/// It is made with `From` out of a reference to anything that is `AsFd` on Unix, or `AsSocket` on
+/// Windows.
 pub struct UdpSockRef<'a>(socket2::SockRef<'a>);
 
 #[cfg(unix)]
@@ -173,16 +162,16 @@ where
 #[repr(u8)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum EcnCodepoint {
-    /// The ECT(0) codepoint, indicating that an endpoint is ECN-capable
+    /// ECT(0): the endpoints of the transport are capable of ECN
     Ect0 = 0b10,
-    /// The ECT(1) codepoint, indicating that an endpoint is ECN-capable
+    /// ECT(1): as ECT(0), with a meaning that the transport chooses
     Ect1 = 0b01,
-    /// The CE codepoint, signalling that congestion was experienced
+    /// CE: a router on the path experienced congestion
     Ce = 0b11,
 }
 
 impl EcnCodepoint {
-    /// Create new object from the given bits
+    /// The codepoint in the two lowest bits of `bits`, or `None` without ECN
     #[must_use]
     pub const fn from_bits(bits: u8) -> Option<Self> {
         match bits & 0b11 {

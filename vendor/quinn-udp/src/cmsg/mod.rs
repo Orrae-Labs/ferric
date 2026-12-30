@@ -112,8 +112,6 @@ impl<'a, M: MsgHdr> Encoder<'a, M> {
     }
 }
 
-// Statically guarantees that the encoding operation is "finished" before the control buffer is read
-// by `sendmsg` like API.
 impl<M: MsgHdr> Drop for Encoder<'_, M> {
     fn drop(&mut self) {
         self.hdr.set_control_len(self.len);
@@ -211,8 +209,8 @@ pub(crate) trait MsgHdr {
 
     /// Sets the number of bytes of control messages in the buffer.
     ///
-    /// Note that this is a destructive operation and should only be done as a finalisation
-    /// step.
+    /// This is the last step of writing: [`control_len`](Self::control_len) no longer tells the
+    /// size of the buffer after it.
     fn set_control_len(&mut self, len: usize);
 
     fn control_len(&self) -> usize;
