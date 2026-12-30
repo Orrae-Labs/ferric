@@ -465,10 +465,13 @@ impl Controller for Bbr {
         &mut self,
         _now: Instant,
         _sent: Instant,
-        _is_persistent_congestion: bool,
+        is_persistent_congestion: bool,
         lost_bytes: u64,
     ) {
         self.loss_state.lost_bytes += lost_bytes;
+        if is_persistent_congestion {
+            self.cwnd = self.min_cwnd;
+        }
     }
 
     fn on_mtu_update(&mut self, new_mtu: u16) {
@@ -480,7 +483,7 @@ impl Controller for Bbr {
 
     fn window(&self) -> u64 {
         if self.mode == Mode::ProbeRtt {
-            return self.get_probe_rtt_cwnd();
+            return self.cwnd.min(self.get_probe_rtt_cwnd());
         } else if self.recovery_state.in_recovery() && self.mode != Mode::Startup {
             return self.cwnd.min(self.recovery_window);
         }
@@ -638,3 +641,61 @@ const K_MAX_INITIAL_CONGESTION_WINDOW: u64 = 200;
 
 const PROBE_RTT_BASED_ON_BDP: bool = true;
 const DRAIN_TO_TARGET: bool = true;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bbr() -> Bbr {
+        Bbr::new(Arc::new(BbrConfig::default()), 1200)
+    }
+
+    /// A peer that acknowledges very fast and then does nothing for a day, on a path that seems to
+    /// be long, gets a large window but does not make the calculations overflow.
+    #[test]
+    fn extreme_bandwidth() {
+        const PACKET: u64 = 65_535;
+        let mut bbr = bbr();
+        let mut now = Instant::now();
+        let mut rtt = RttEstimator::new(Duration::from_hours(1));
+        rtt.update(Duration::ZERO, Duration::from_hours(1));
+        for number in 1..100 {
+            now += Duration::from_nanos(1);
+            bbr.on_sent(now, PACKET, number);
+            bbr.on_ack(now, now, PACKET, false, &rtt);
+            bbr.on_end_acks(now, PACKET, false, Some(number));
+        }
+        assert_eq!(
+            bbr.max_bandwidth.get_estimate(),
+            PACKET * 1_000_000_000,
+            "one packet in a nanosecond"
+        );
+        now += Duration::from_hours(24);
+        bbr.on_sent(now, PACKET, 100);
+        bbr.on_ack(now, now, PACKET, false, &rtt);
+        bbr.on_end_acks(now, PACKET, false, Some(100));
+        assert!(bbr.window() >= bbr.min_cwnd);
+    }
+
+    /// RFC 9002 section 7.6.2: persistent congestion takes the window to its minimum.
+    #[test]
+    fn persistent_congestion() {
+        let now = Instant::now();
+        let mut bbr = bbr();
+        let before = bbr.window();
+        bbr.on_congestion_event(now, now, false, 1200);
+        assert_eq!(bbr.window(), before);
+        bbr.on_congestion_event(now, now, true, 1200);
+        assert_eq!(bbr.window(), bbr.min_cwnd);
+        // It grows again with what is acknowledged
+        let rtt = RttEstimator::new(Duration::from_millis(100));
+        for number in 1..10 {
+            let now = now + number * Duration::from_millis(100);
+            bbr.on_sent(now, 60_000, number.into());
+            bbr.on_ack(now, now, 60_000, false, &rtt);
+            bbr.on_end_acks(now, 0, false, Some(number.into()));
+            assert!(bbr.window() <= bbr.min_cwnd + u64::from(number) * 60_000);
+        }
+        assert!(bbr.window() > bbr.min_cwnd);
+    }
+}
