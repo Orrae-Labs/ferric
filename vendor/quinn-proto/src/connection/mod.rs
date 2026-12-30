@@ -18,8 +18,9 @@ use crate::{
     Dir, Duration, EndpointConfig, Frame, Instant, MAX_CID_SIZE, MAX_STREAM_COUNT,
     MIN_INITIAL_SIZE, Side, StreamId, TIMER_GRANULARITY, TokenStore, Transmit, TransportError,
     TransportErrorCode, VarInt,
+    cast::{as_micros, to_u16},
     cid_generator::ConnectionIdGenerator,
-    cid_queue::CidQueue,
+    cid_queue::{CidQueue, InsertError},
     coding::BufMutExt,
     config::{ServerConfig, TransportConfig},
     crypto::{self, HeaderKey, KeyPair, Keys, PacketKey},
@@ -123,6 +124,10 @@ use timer::{Timer, TimerTable};
 /// with events of the same [`Instant`] may be interleaved in any order with a
 /// call to [`handle_event`](Self::handle_event) at that same instant; however
 /// events or timeouts with different instants must not be interleaved.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a fact of its own; no two of them make up one state"
+)]
 pub struct Connection {
     endpoint_config: Arc<EndpointConfig>,
     config: Arc<TransportConfig>,
@@ -267,11 +272,6 @@ impl Connection {
             crypto: Some(crypto.initial_keys(&init_cid, side)),
             ..PacketSpace::new(now)
         };
-        let state = State::Handshake(state::Handshake {
-            rem_cid_set: side.is_server(),
-            expected_token: Bytes::new(),
-            client_hello: None,
-        });
         let mut rng = StdRng::from_seed(rng_seed);
         let mut this = Self {
             endpoint_config,
@@ -289,7 +289,7 @@ impl Connection {
             allow_mtud,
             local_ip,
             prev_path: None,
-            state,
+            state: State::handshake(side.is_server()),
             side: connection_side,
             zero_rtt_enabled: false,
             zero_rtt_crypto: None,
@@ -319,22 +319,11 @@ impl Connection {
             next_crypto: None,
             accepted_0rtt: false,
             permit_idle_reset: true,
-            idle_timeout: match config.max_idle_timeout {
-                None | Some(VarInt(0)) => None,
-                Some(dur) => Some(Duration::from_millis(dur.0)),
-            },
+            idle_timeout: negotiate_max_idle_timeout(config.max_idle_timeout, None),
             timers: TimerTable::default(),
             authentication_failures: 0,
             error: None,
-            #[cfg(test)]
-            packet_number_filter: if config.deterministic_packet_numbers {
-                PacketNumberFilter::disabled()
-            } else {
-                PacketNumberFilter::new(&mut rng)
-            },
-            #[cfg(not(test))]
-            packet_number_filter: PacketNumberFilter::new(&mut rng),
-
+            packet_number_filter: packet_number_filter(&config, &mut rng),
             path_responses: PathResponses::default(),
             close: false,
 
@@ -425,6 +414,10 @@ impl Connection {
     }
 
     /// Provide control over streams
+    ///
+    /// # Panics
+    ///
+    /// If only this side can send on the stream `id`.
     #[must_use]
     pub fn recv_stream(&mut self, id: StreamId) -> RecvStream<'_> {
         assert!(id.dir() == Dir::Bi || id.initiator() != self.side.side());
@@ -436,6 +429,10 @@ impl Connection {
     }
 
     /// Provide control over streams
+    ///
+    /// # Panics
+    ///
+    /// If only the peer can send on the stream `id`.
     #[must_use]
     pub fn send_stream(&mut self, id: StreamId) -> SendStream<'_> {
         assert!(id.dir() == Dir::Bi || id.initiator() == self.side.side());
@@ -456,7 +453,15 @@ impl Connection {
     ///
     /// `max_datagrams` specifies how many datagrams can be returned inside a
     /// single Transmit using GSO. This must be at least 1.
+    ///
+    /// # Panics
+    ///
+    /// If `max_datagrams` is 0.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one loop fills the datagrams, and all of its steps share the state of the open packet, datagram and batch"
+    )]
     pub fn poll_transmit(
         &mut self,
         now: Instant,
@@ -504,7 +509,7 @@ impl Connection {
                 }
                 true
             }
-            _ => false,
+            State::Handshake(_) | State::Established => false,
         };
 
         // Check whether we need to send an ACK_FREQUENCY frame
@@ -533,8 +538,7 @@ impl Connection {
         let spaces = [SpaceId::Initial, SpaceId::Handshake, SpaceId::Data];
         // This loop will potentially spend multiple iterations in the same `SpaceId`,
         // so we cannot trivially rewrite it to take advantage of `SpaceId::iter()`.
-        while space_idx < spaces.len() {
-            let space_id = spaces[space_idx];
+        while let Some(&space_id) = spaces.get(space_idx) {
             // Number of bytes available for frames if this is a 1-RTT packet. We're guaranteed to
             // be able to send an individual frame at least this large in the next 1-RTT
             // packet. This could be generalized to support every space, but it's only needed to
@@ -564,11 +568,9 @@ impl Connection {
             // Can we append more data into the current buffer?
             // It is not safe to assume that `buf.len()` is the end of the data,
             // since the last packet might not have been finished.
-            let buf_end = if let Some(builder) = &builder_storage {
+            let buf_end = builder_storage.as_ref().map_or(buf.len(), |builder| {
                 buf.len().max(builder.min_size) + builder.tag_len
-            } else {
-                buf.len()
-            };
+            });
 
             let tag_len = self.local_keys(space_id).1.tag_len();
             if !coalesce || buf_capacity - buf_end < MIN_PACKET_SPACE + tag_len {
@@ -598,11 +600,10 @@ impl Connection {
                 // Tail loss probes must not be blocked by congestion, or a deadlock could arise
                 if ack_eliciting && self.spaces[space_id].loss_probes == 0 {
                     // Assume the current packet will get padded to fill the segment
-                    let untracked_bytes = if let Some(builder) = &builder_storage {
-                        buf_capacity - builder.partial_encode.start
-                    } else {
-                        0
-                    } as u64;
+                    let untracked_bytes = builder_storage
+                        .as_ref()
+                        .map_or(0, |builder| buf_capacity - builder.partial_encode.start)
+                        as u64;
                     debug_assert!(untracked_bytes <= segment_size as u64);
 
                     let bytes_to_send = segment_size as u64 + untracked_bytes;
@@ -670,7 +671,7 @@ impl Connection {
 
                         // Pad the current datagram to GSO segment size so it can be included in the
                         // GSO batch.
-                        builder.pad_to(segment_size as u16);
+                        builder.pad_to(to_u16(segment_size));
                     }
 
                     builder.finish_and_track(now, self, sent_frames.take(), buf);
@@ -798,39 +799,14 @@ impl Connection {
                         now,
                         self.receiving_ecn,
                         &mut SentFrames::default(),
-                        &mut self.spaces[space_id],
+                        &self.spaces[space_id],
                         buf,
                         &mut self.stats,
                         builder.max_size - frame::ConnectionClose::SIZE_BOUND,
                     );
                 }
 
-                if buf.len() + frame::ConnectionClose::SIZE_BOUND <= builder.max_size {
-                    let max_frame_size = builder.max_size - buf.len();
-                    match self.state {
-                        State::Closed(state::Closed { ref reason }) => {
-                            if space_id == SpaceId::Data || reason.is_transport_layer() {
-                                reason.encode(buf, max_frame_size);
-                            } else {
-                                frame::ConnectionClose {
-                                    error_code: TransportErrorCode::APPLICATION_ERROR,
-                                    frame_type: None,
-                                    reason: Bytes::new(),
-                                }
-                                .encode(buf, max_frame_size);
-                            }
-                        }
-                        State::Draining => frame::ConnectionClose {
-                            error_code: TransportErrorCode::NO_ERROR,
-                            frame_type: None,
-                            reason: Bytes::new(),
-                        }
-                        .encode(buf, max_frame_size),
-                        _ => unreachable!(
-                            "tried to make a close packet when the connection wasn't closed"
-                        ),
-                    }
-                }
+                self.write_close(space_id, buf, builder.max_size);
                 if space_id == self.highest_space {
                     // Don't send another close packet
                     self.close = false;
@@ -850,31 +826,9 @@ impl Connection {
                 && num_datagrams == 1
                 && let Some((token, remote)) = self.path_responses.pop_off_path(self.path.remote)
             {
-                // `unwrap` guaranteed to succeed because `builder_storage` was populated just
-                // above.
-                let mut builder = builder_storage.take().unwrap();
-                trace!("PATH_RESPONSE {:08x} (off-path)", token);
-                buf.write(frame::FrameType::PATH_RESPONSE);
-                buf.write(token);
-                self.stats.frame_tx.path_response += 1;
-                builder.pad_to(MIN_INITIAL_SIZE);
-                builder.finish_and_track(
-                    now,
-                    self,
-                    Some(SentFrames {
-                        non_retransmits: true,
-                        ..SentFrames::default()
-                    }),
-                    buf,
-                );
-                self.stats.udp_tx.on_sent(1, buf.len());
-                return Some(Transmit {
-                    destination: remote,
-                    size: buf.len(),
-                    ecn: None,
-                    segment_size: None,
-                    src_ip: self.local_ip,
-                });
+                // The packet was started just above
+                let builder = builder_storage.take()?;
+                return Some(self.send_path_response(now, builder, token, remote, buf));
             }
 
             let sent =
@@ -921,7 +875,7 @@ impl Connection {
             // Loss probes are the only packets for which we might grow `buf_capacity`
             // by less than `segment_size`.
             if pad_datagram_to_mtu && buf_capacity >= datagram_start + segment_size {
-                builder.pad_to(segment_size as u16);
+                builder.pad_to(to_u16(segment_size));
             }
 
             let last_packet_number = builder.exact_number;
@@ -935,49 +889,8 @@ impl Connection {
 
         // Send MTU probe if necessary
         if buf.is_empty() && self.state.is_established() {
-            let space_id = SpaceId::Data;
-            let probe_size = self
-                .path
-                .mtud
-                .poll_transmit(now, self.packet_number_filter.peek(&self.spaces[space_id]))?;
-
-            let buf_capacity = probe_size as usize;
-            buf.reserve(buf_capacity);
-
-            let mut builder = PacketBuilder::new(
-                &PacketStart {
-                    now,
-                    space_id,
-                    dst_cid: self.rem_cids.active(),
-                    buffer_capacity: buf_capacity,
-                    datagram_start: 0,
-                    ack_eliciting: true,
-                },
-                buf,
-                self,
-            )?;
-
-            // We implement MTU probes as ping packets padded up to the probe size
-            buf.write(frame::FrameType::PING);
-            self.stats.frame_tx.ping += 1;
-
-            // If supported by the peer, we want no delays to the probe's ACK
-            if self.peer_supports_ack_frequency() {
-                buf.write(frame::FrameType::IMMEDIATE_ACK);
-                self.stats.frame_tx.immediate_ack += 1;
-            }
-
-            builder.pad_to(probe_size);
-            let sent_frames = SentFrames {
-                non_retransmits: true,
-                ..Default::default()
-            };
-            builder.finish_and_track(now, self, Some(sent_frames), buf);
-
-            self.stats.path.sent_plpmtud_probes += 1;
+            self.write_mtu_probe(now, buf)?;
             num_datagrams = 1;
-
-            trace!(?probe_size, "writing MTUD probe");
         }
 
         if buf.is_empty() {
@@ -1005,6 +918,111 @@ impl Connection {
         })
     }
 
+    /// Writes the frame that tells the peer in this space that the connection is closed
+    fn write_close(&self, space_id: SpaceId, buf: &mut Vec<u8>, max_size: usize) {
+        if buf.len() + frame::ConnectionClose::SIZE_BOUND > max_size {
+            return;
+        }
+        let max_frame_size = max_size - buf.len();
+        let error_code = match &self.state {
+            State::Closed(state::Closed { reason })
+                if space_id == SpaceId::Data || reason.is_transport_layer() =>
+            {
+                reason.encode(buf, max_frame_size);
+                return;
+            }
+            State::Closed(_) => TransportErrorCode::APPLICATION_ERROR,
+            State::Draining => TransportErrorCode::NO_ERROR,
+            // Not reached: these connections have nothing to close or no peer to tell
+            State::Handshake(_) | State::Established | State::Drained => return,
+        };
+        frame::ConnectionClose {
+            error_code,
+            frame_type: None,
+            reason: Bytes::new(),
+        }
+        .encode(buf, max_frame_size);
+    }
+
+    /// Finishes a packet with the answer to a `PATH_CHALLENGE` that came from another path
+    fn send_path_response(
+        &mut self,
+        now: Instant,
+        mut builder: PacketBuilder,
+        token: u64,
+        destination: SocketAddr,
+        buf: &mut Vec<u8>,
+    ) -> Transmit {
+        trace!("PATH_RESPONSE {:08x} (off-path)", token);
+        buf.write(frame::FrameType::PATH_RESPONSE);
+        buf.write(token);
+        self.stats.frame_tx.path_response += 1;
+        builder.pad_to(MIN_INITIAL_SIZE);
+        builder.finish_and_track(
+            now,
+            self,
+            Some(SentFrames {
+                non_retransmits: true,
+                ..SentFrames::default()
+            }),
+            buf,
+        );
+        self.stats.udp_tx.on_sent(1, buf.len());
+        Transmit {
+            destination,
+            size: buf.len(),
+            ecn: None,
+            segment_size: None,
+            src_ip: self.local_ip,
+        }
+    }
+
+    /// Writes an MTU probe into the empty `buf`, or returns `None` if none is due
+    fn write_mtu_probe(&mut self, now: Instant, buf: &mut Vec<u8>) -> Option<()> {
+        let space_id = SpaceId::Data;
+        let probe_size = self
+            .path
+            .mtud
+            .poll_transmit(now, self.packet_number_filter.peek(&self.spaces[space_id]))?;
+
+        let buf_capacity = probe_size as usize;
+        buf.reserve(buf_capacity);
+
+        let mut builder = PacketBuilder::new(
+            &PacketStart {
+                now,
+                space_id,
+                dst_cid: self.rem_cids.active(),
+                buffer_capacity: buf_capacity,
+                datagram_start: 0,
+                ack_eliciting: true,
+            },
+            buf,
+            self,
+        )?;
+
+        // We implement MTU probes as ping packets padded up to the probe size
+        buf.write(frame::FrameType::PING);
+        self.stats.frame_tx.ping += 1;
+
+        // If supported by the peer, we want no delays to the probe's ACK
+        if self.peer_supports_ack_frequency() {
+            buf.write(frame::FrameType::IMMEDIATE_ACK);
+            self.stats.frame_tx.immediate_ack += 1;
+        }
+
+        builder.pad_to(probe_size);
+        let sent_frames = SentFrames {
+            non_retransmits: true,
+            ..SentFrames::default()
+        };
+        builder.finish_and_track(now, self, Some(sent_frames), buf);
+
+        self.stats.path.sent_plpmtud_probes += 1;
+        trace!(?probe_size, "writing MTUD probe");
+        Some(())
+    }
+
     /// Send `PATH_CHALLENGE` for a previous path if necessary
     fn send_path_challenge(&mut self, now: Instant, buf: &mut Vec<u8>) -> Option<Transmit> {
         let (prev_cid, prev_path) = self.prev_path.as_mut()?;
@@ -1012,9 +1030,7 @@ impl Connection {
             return None;
         }
         prev_path.challenge_pending = false;
-        let token = prev_path
-            .challenge
-            .expect("previous path challenge pending without token");
+        let token = prev_path.challenge?;
         let destination = prev_path.remote;
         let dst_cid = *prev_cid;
         debug_assert_eq!(
@@ -1449,7 +1465,7 @@ impl Connection {
         &mut self,
         now: Instant,
         space: SpaceId,
-        ack: frame::Ack,
+        ack: &frame::Ack,
     ) -> Result<(), TransportError> {
         if ack.largest >= self.spaces[space].next_packet_number {
             return Err(TransportError::PROTOCOL_VIOLATION("unsent packet acked"));
@@ -1472,7 +1488,7 @@ impl Connection {
 
         // Avoid DoS from unreasonably huge ack ranges by filtering out just the new acks.
         let mut newly_acked = ArrayRangeSet::new();
-        for range in &ack {
+        for range in ack {
             self.packet_number_filter.check_ack(space, range.clone())?;
             for (&pn, _) in self.spaces[space].sent_packets.range(range) {
                 newly_acked.insert_one(pn);
@@ -1619,20 +1635,11 @@ impl Connection {
         }
     }
 
+    /// Drops the previous keys, or those for 0-RTT, when packets that need them are no longer
+    /// expected
     fn set_key_discard_timer(&mut self, now: Instant, space: SpaceId) {
-        let start = if self.zero_rtt_crypto.is_some() {
-            now
-        } else {
-            self.prev_crypto
-                .as_ref()
-                .expect("no previous keys")
-                .end_packet
-                .as_ref()
-                .expect("update not acknowledged yet")
-                .1
-        };
         self.timers
-            .set(Timer::KeyDiscard, start + self.pto(space) * 3);
+            .set(Timer::KeyDiscard, now + self.pto(space) * 3);
     }
 
     fn on_loss_detection_timeout(&mut self, now: Instant) {
@@ -1643,9 +1650,7 @@ impl Connection {
             return;
         }
 
-        let (_, space) = if let Some(x) = self.pto_time_and_space(now) {
-            x
-        } else {
+        let Some((_, space)) = self.pto_time_and_space(now) else {
             error!("PTO expired while unset");
             return;
         };
@@ -1673,12 +1678,16 @@ impl Connection {
 
     fn detect_lost_packets(&mut self, now: Instant, pn_space: SpaceId, due_to_ack: bool) {
         let mut lost_packets = Vec::<u64>::new();
+        let mut largest_lost_sent = None;
         let mut lost_mtu_probe = None;
         let in_flight_mtu_probe = self.path.mtud.in_flight_mtu_probe();
         let rtt = self.path.rtt.conservative();
         let loss_delay = cmp::max(rtt.mul_f32(self.config.time_threshold), TIMER_GRANULARITY);
 
-        let largest_acked_packet = self.spaces[pn_space].largest_acked_packet.unwrap();
+        // Packets only count as lost once a later one is acknowledged
+        let Some(largest_acked_packet) = self.spaces[pn_space].largest_acked_packet else {
+            return;
+        };
         let packet_threshold = u64::from(self.config.packet_threshold);
         let mut size_of_lost_packets = 0u64;
 
@@ -1711,6 +1720,7 @@ impl Connection {
                     lost_mtu_probe = in_flight_mtu_probe;
                 } else {
                     lost_packets.push(packet);
+                    largest_lost_sent = Some(info.time_sent);
                     size_of_lost_packets += u64::from(info.size);
                     if info.ack_eliciting && due_to_ack {
                         match persistent_congestion_start {
@@ -1745,9 +1755,8 @@ impl Connection {
         }
 
         // OnPacketsLost
-        if let Some(largest_lost) = lost_packets.last().copied() {
+        if let Some(largest_lost_sent) = largest_lost_sent {
             let old_bytes_in_flight = self.path.in_flight.bytes;
-            let largest_lost_sent = self.spaces[pn_space].sent_packets[&largest_lost].time_sent;
             self.stats.path.lost_packets += lost_packets.len() as u64;
             self.stats.path.lost_bytes += size_of_lost_packets;
             trace!(
@@ -1756,7 +1765,9 @@ impl Connection {
             );
 
             for &packet in &lost_packets {
-                let info = self.spaces[pn_space].take(packet).unwrap(); // safe: lost_packets is populated just above
+                let Some(info) = self.spaces[pn_space].take(packet) else {
+                    continue;
+                };
                 self.remove_in_flight(&info);
                 for frame in info.stream_frames {
                     self.streams.retransmit(frame);
@@ -1787,9 +1798,13 @@ impl Connection {
             }
         }
 
-        // Handle a lost MTU probe
         if let Some(packet) = lost_mtu_probe {
-            let info = self.spaces[SpaceId::Data].take(packet).unwrap(); // safe: lost_mtu_probe is omitted from lost_packets, and therefore must not have been removed yet
+            self.on_mtu_probe_lost(packet);
+        }
+    }
+
+    fn on_mtu_probe_lost(&mut self, packet: u64) {
+        if let Some(info) = self.spaces[SpaceId::Data].take(packet) {
             self.remove_in_flight(&info);
             self.path.mtud.on_probe_lost();
             self.stats.path.lost_plpmtud_probes += 1;
@@ -1810,7 +1825,7 @@ impl Connection {
             debug_assert!(!self.peer_completed_address_validation());
             let space = match self.highest_space {
                 SpaceId::Handshake => SpaceId::Handshake,
-                _ => SpaceId::Initial,
+                SpaceId::Initial | SpaceId::Data => SpaceId::Initial,
             };
             return Some((now + duration, space));
         }
@@ -1989,11 +2004,9 @@ impl Connection {
         let len = packet.header_data.len() + packet.payload.len();
         self.path.total_recvd = len as u64;
 
-        match self.state {
-            State::Handshake(ref mut state) => {
-                state.expected_token = packet.header.token.clone();
-            }
-            _ => unreachable!("first packet must be delivered in Handshake state"),
+        // A new connection starts in this state
+        if let State::Handshake(state) = &mut self.state {
+            state.expected_token = packet.header.token.clone();
         }
 
         self.on_packet_authenticated(
@@ -2018,29 +2031,29 @@ impl Connection {
             return;
         };
         if self.side.is_client() {
-            match self.crypto.transport_parameters() {
-                Ok(params) => {
-                    let params = params
-                        .expect("crypto layer didn't supply transport parameters with ticket");
-                    // Certain values must not be cached
-                    let params = TransportParameters {
-                        initial_src_cid: None,
-                        original_dst_cid: None,
-                        preferred_address: None,
-                        retry_src_cid: None,
-                        stateless_reset_token: None,
-                        min_ack_delay: None,
-                        ack_delay_exponent: TransportParameters::default().ack_delay_exponent,
-                        max_ack_delay: TransportParameters::default().max_ack_delay,
-                        ..params
-                    };
-                    self.set_peer_params(params);
+            let params = match self.crypto.transport_parameters() {
+                Ok(Some(params)) => params,
+                Ok(None) => {
+                    error!("session ticket has no transport parameters");
+                    return;
                 }
                 Err(e) => {
                     error!("session ticket has malformed transport parameters: {}", e);
                     return;
                 }
-            }
+            };
+            // Certain values must not be cached
+            self.set_peer_params(&TransportParameters {
+                initial_src_cid: None,
+                original_dst_cid: None,
+                preferred_address: None,
+                retry_src_cid: None,
+                stateless_reset_token: None,
+                min_ack_delay: None,
+                ack_delay_exponent: TransportParameters::default().ack_delay_exponent,
+                max_ack_delay: TransportParameters::default().max_ack_delay,
+                ..params
+            });
         }
         trace!("0-RTT enabled");
         self.zero_rtt_enabled = true;
@@ -2112,7 +2125,9 @@ impl Connection {
                     SpaceId::Handshake => {
                         self.upgrade_crypto(SpaceId::Data, crypto);
                     }
-                    _ => unreachable!("got updated secrets during 1-RTT"),
+                    SpaceId::Data => {
+                        error!("ignoring keys from the TLS layer after the handshake");
+                    }
                 }
             }
             if outgoing.is_empty() {
@@ -2149,11 +2164,7 @@ impl Connection {
         trace!("{:?} keys ready", space);
         if space == SpaceId::Data {
             // Precompute the first key update
-            self.next_crypto = Some(
-                self.crypto
-                    .next_1rtt_keys()
-                    .expect("handshake should be complete"),
-            );
+            self.next_crypto = self.crypto.next_1rtt_keys();
         }
 
         self.spaces[space].crypto = Some(crypto);
@@ -2257,12 +2268,10 @@ impl Connection {
         let was_closed = self.state.is_closed();
         let was_drained = self.state.is_drained();
 
-        let decrypted = match packet {
-            None => Err(None),
-            Some(mut packet) => self
-                .decrypt_packet(now, &mut packet)
-                .map(move |number| (packet, number)),
-        };
+        let decrypted = packet.ok_or(None::<TransportError>).and_then(|mut packet| {
+            let number = self.decrypt_packet(now, &mut packet)?;
+            Ok((packet, number))
+        });
         let result = match decrypted {
             _ if stateless_reset => {
                 debug!("got stateless reset");
@@ -2275,18 +2284,17 @@ impl Connection {
             Err(None) => {
                 debug!("failed to authenticate packet");
                 self.authentication_failures += 1;
-                let integrity_limit = self.spaces[self.highest_space]
-                    .crypto
-                    .as_ref()
-                    .unwrap()
-                    .packet
-                    .local
-                    .integrity_limit();
-                if self.authentication_failures > integrity_limit {
-                    Err(TransportError::AEAD_LIMIT_REACHED("integrity limit violated").into())
-                } else {
+                let is_over_limit =
+                    self.spaces[self.highest_space]
+                        .crypto
+                        .as_ref()
+                        .is_some_and(|keys| {
+                            self.authentication_failures > keys.packet.local.integrity_limit()
+                        });
+                if !is_over_limit {
                     return;
                 }
+                Err(TransportError::AEAD_LIMIT_REACHED("integrity limit violated").into())
             }
             Ok((packet, number)) => {
                 let span = if let Some(pn) = number {
@@ -2318,16 +2326,13 @@ impl Connection {
                 }
 
                 if !self.state.is_closed() {
-                    let spin = match packet.header {
-                        Header::Short { spin, .. } => spin,
-                        _ => false,
-                    };
+                    let spin_bit = matches!(packet.header, Header::Short { spin: true, .. });
                     self.on_packet_authenticated(
                         now,
                         packet.header.space(),
                         ecn,
                         number,
-                        spin,
+                        spin_bit,
                         packet.header.is_1rtt(),
                     );
                 }
@@ -2339,29 +2344,7 @@ impl Connection {
         // State transitions for error cases
         if let Err(conn_err) = result {
             self.error = Some(conn_err.clone());
-            self.state = match conn_err {
-                ConnectionError::ApplicationClosed(reason) => State::closed(reason),
-                ConnectionError::ConnectionClosed(reason) => State::closed(reason),
-                ConnectionError::Reset
-                | ConnectionError::TransportError(TransportError {
-                    code: TransportErrorCode::AEAD_LIMIT_REACHED,
-                    ..
-                }) => State::Drained,
-                ConnectionError::TimedOut => {
-                    unreachable!("timeouts aren't generated by packet processing");
-                }
-                ConnectionError::TransportError(err) => {
-                    debug!("closing connection due to transport error: {}", err);
-                    State::closed(err)
-                }
-                ConnectionError::VersionMismatch => State::Draining,
-                ConnectionError::LocallyClosed => {
-                    unreachable!("LocallyClosed isn't generated by packet processing");
-                }
-                ConnectionError::CidsExhausted => {
-                    unreachable!("CidsExhausted isn't generated by packet processing");
-                }
-            };
+            self.state = State::after_error(conn_err);
         }
 
         if !was_closed && self.state.is_closed() {
@@ -2390,10 +2373,12 @@ impl Connection {
         number: Option<u64>,
         packet: Packet,
     ) -> Result<(), ConnectionError> {
-        let state = match self.state {
+        match self.state {
             State::Established => {
-                match packet.header.space() {
-                    SpaceId::Data => self.process_payload(now, remote, number.unwrap(), packet)?,
+                match (packet.header.space(), number) {
+                    (SpaceId::Data, Some(number)) => {
+                        self.process_payload(now, remote, number, packet)?;
+                    }
                     _ if packet.header.has_frames() => self.process_early_payload(now, packet)?,
                     _ => {
                         trace!("discarding unexpected pre-handshake packet");
@@ -2426,200 +2411,28 @@ impl Connection {
                 return Ok(());
             }
             State::Draining | State::Drained => return Ok(()),
-            State::Handshake(ref mut state) => state,
-        };
+            State::Handshake(_) => {}
+        }
 
         match packet.header {
             Header::Retry {
                 src_cid: rem_cid, ..
-            } => {
-                if self.side.is_server() {
-                    return Err(TransportError::PROTOCOL_VIOLATION("client sent Retry").into());
-                }
-
-                if self.total_authed_packets > 1
-                            || packet.payload.len() <= 16 // token + 16 byte tag
-                            || !self.crypto.is_valid_retry(
-                                &self.rem_cids.active(),
-                                &packet.header_data,
-                                &packet.payload,
-                            )
-                {
-                    trace!("discarding invalid Retry");
-                    // - After the client has received and processed an Initial or Retry
-                    //   packet from the server, it MUST discard any subsequent Retry
-                    //   packets that it receives.
-                    // - A client MUST discard a Retry packet with a zero-length Retry Token
-                    //   field.
-                    // - Clients MUST discard Retry packets that have a Retry Integrity Tag
-                    //   that cannot be validated
-                    return Ok(());
-                }
-
-                trace!("retrying with CID {}", rem_cid);
-                let client_hello = state.client_hello.take().unwrap();
-                self.retry_src_cid = Some(rem_cid);
-                self.rem_cids.update_initial_cid(rem_cid);
-                self.rem_handshake_cid = rem_cid;
-
-                let space = &mut self.spaces[SpaceId::Initial];
-                if let Some(info) = space.take(0) {
-                    self.on_packet_acked(now, info);
-                }
-
-                self.discard_space(now, SpaceId::Initial); // Make sure we clean up after any retransmitted Initials
-                self.spaces[SpaceId::Initial] = PacketSpace {
-                    crypto: Some(self.crypto.initial_keys(&rem_cid, self.side.side())),
-                    next_packet_number: self.spaces[SpaceId::Initial].next_packet_number,
-                    crypto_offset: client_hello.len() as u64,
-                    ..PacketSpace::new(now)
-                };
-                self.spaces[SpaceId::Initial]
-                    .pending
-                    .crypto
-                    .push_back(frame::Crypto {
-                        offset: 0,
-                        data: client_hello,
-                    });
-
-                // Retransmit all 0-RTT data
-                let zero_rtt = mem::take(&mut self.spaces[SpaceId::Data].sent_packets);
-                for info in zero_rtt.into_values() {
-                    self.remove_in_flight(&info);
-                    self.spaces[SpaceId::Data].pending |= info.retransmits;
-                }
-                self.streams.retransmit_all_for_0rtt();
-
-                let token_len = packet.payload.len() - 16;
-                let ConnectionSide::Client { ref mut token, .. } = self.side else {
-                    unreachable!("we already short-circuited if we're server");
-                };
-                *token = packet.payload.freeze().split_to(token_len);
-                self.state = State::Handshake(state::Handshake {
-                    expected_token: Bytes::new(),
-                    rem_cid_set: false,
-                    client_hello: None,
-                });
-                Ok(())
-            }
+            } => self.process_retry(now, rem_cid, packet),
             Header::Long {
                 ty: LongType::Handshake,
                 src_cid: rem_cid,
                 ..
-            } => {
-                if rem_cid != self.rem_handshake_cid {
-                    debug!(
-                        "discarding packet with mismatched remote CID: {} != {}",
-                        self.rem_handshake_cid, rem_cid
-                    );
-                    return Ok(());
-                }
-                self.on_path_validated();
-
-                self.process_early_payload(now, packet)?;
-                if self.state.is_closed() {
-                    return Ok(());
-                }
-
-                if self.crypto.is_handshaking() {
-                    trace!("handshake ongoing");
-                    return Ok(());
-                }
-
-                if self.side.is_client() {
-                    // Client-only because server params were set from the client's Initial
-                    let params =
-                        self.crypto
-                            .transport_parameters()?
-                            .ok_or_else(|| TransportError {
-                                code: TransportErrorCode::crypto(0x6d),
-                                frame: None,
-                                reason: "transport parameters missing".into(),
-                            })?;
-
-                    if self.has_0rtt() {
-                        if self.crypto.early_data_accepted().unwrap() {
-                            self.accepted_0rtt = true;
-                            params.validate_resumption_from(&self.peer_params)?;
-                        } else {
-                            debug_assert!(self.side.is_client());
-                            debug!("0-RTT rejected");
-                            self.accepted_0rtt = false;
-                            self.streams.zero_rtt_rejected();
-
-                            // Discard already-queued frames
-                            self.spaces[SpaceId::Data].pending = Retransmits::default();
-
-                            // Discard 0-RTT packets
-                            let sent_packets =
-                                mem::take(&mut self.spaces[SpaceId::Data].sent_packets);
-                            for packet in sent_packets.into_values() {
-                                self.remove_in_flight(&packet);
-                            }
-                        }
-                    }
-                    if let Some(token) = params.stateless_reset_token {
-                        self.endpoint_events
-                            .push_back(EndpointEventInner::ResetToken(self.path.remote, token));
-                    }
-                    self.handle_peer_params(params)?;
-                    self.issue_first_cids(now);
-                } else {
-                    // Server-only
-                    self.spaces[SpaceId::Data].pending.handshake_done = true;
-                    self.discard_space(now, SpaceId::Handshake);
-                }
-
-                self.events.push_back(Event::Connected);
-                self.state = State::Established;
-                trace!("established");
-                Ok(())
-            }
+            } => self.process_handshake_packet(now, rem_cid, packet),
             Header::Initial(InitialHeader {
                 src_cid: rem_cid, ..
-            }) => {
-                if !state.rem_cid_set {
-                    trace!("switching remote CID to {}", rem_cid);
-                    let mut state = state.clone();
-                    self.rem_cids.update_initial_cid(rem_cid);
-                    self.rem_handshake_cid = rem_cid;
-                    self.orig_rem_cid = rem_cid;
-                    state.rem_cid_set = true;
-                    self.state = State::Handshake(state);
-                } else if rem_cid != self.rem_handshake_cid {
-                    debug!(
-                        "discarding packet with mismatched remote CID: {} != {}",
-                        self.rem_handshake_cid, rem_cid
-                    );
-                    return Ok(());
-                }
-
-                let starting_space = self.highest_space;
-                self.process_early_payload(now, packet)?;
-
-                if self.side.is_server()
-                    && starting_space == SpaceId::Initial
-                    && self.highest_space != SpaceId::Initial
-                {
-                    let params =
-                        self.crypto
-                            .transport_parameters()?
-                            .ok_or_else(|| TransportError {
-                                code: TransportErrorCode::crypto(0x6d),
-                                frame: None,
-                                reason: "transport parameters missing".into(),
-                            })?;
-                    self.handle_peer_params(params)?;
-                    self.issue_first_cids(now);
-                    self.init_0rtt();
-                }
-                Ok(())
-            }
+            }) => self.process_initial_packet(now, rem_cid, packet),
             Header::Long {
                 ty: LongType::ZeroRtt,
                 ..
             } => {
-                self.process_payload(now, remote, number.unwrap(), packet)?;
+                if let Some(number) = number {
+                    self.process_payload(now, remote, number, packet)?;
+                }
                 Ok(())
             }
             Header::VersionNegotiate { .. } => {
@@ -2639,10 +2452,204 @@ impl Connection {
                 debug!("remote doesn't support our version");
                 Err(ConnectionError::VersionMismatch)
             }
-            Header::Short { .. } => unreachable!(
-                "short packets received during handshake are discarded in handle_packet"
-            ),
+            // `handle_packet` discards them during the handshake
+            Header::Short { .. } => Ok(()),
         }
+    }
+
+    /// Starts over with the token of a Retry packet
+    fn process_retry(
+        &mut self,
+        now: Instant,
+        rem_cid: ConnectionId,
+        packet: Packet,
+    ) -> Result<(), ConnectionError> {
+        if self.side.is_server() {
+            return Err(TransportError::PROTOCOL_VIOLATION("client sent Retry").into());
+        }
+
+        if self.total_authed_packets > 1
+                    || packet.payload.len() <= 16 // token + 16 byte tag
+                    || !self.crypto.is_valid_retry(
+                        &self.rem_cids.active(),
+                        &packet.header_data,
+                        &packet.payload,
+                    )
+        {
+            trace!("discarding invalid Retry");
+            // - After the client has received and processed an Initial or Retry
+            //   packet from the server, it MUST discard any subsequent Retry
+            //   packets that it receives.
+            // - A client MUST discard a Retry packet with a zero-length Retry Token
+            //   field.
+            // - Clients MUST discard Retry packets that have a Retry Integrity Tag
+            //   that cannot be validated
+            return Ok(());
+        }
+
+        trace!("retrying with CID {}", rem_cid);
+        let State::Handshake(state) = &mut self.state else {
+            return Ok(());
+        };
+        // The first of these packets took it, and later ones are discarded above
+        let Some(client_hello) = state.client_hello.take() else {
+            return Ok(());
+        };
+        self.retry_src_cid = Some(rem_cid);
+        self.rem_cids.update_initial_cid(rem_cid);
+        self.rem_handshake_cid = rem_cid;
+
+        let space = &mut self.spaces[SpaceId::Initial];
+        if let Some(info) = space.take(0) {
+            self.on_packet_acked(now, info);
+        }
+
+        self.discard_space(now, SpaceId::Initial); // Make sure we clean up after any retransmitted Initials
+        self.spaces[SpaceId::Initial] = PacketSpace {
+            crypto: Some(self.crypto.initial_keys(&rem_cid, self.side.side())),
+            next_packet_number: self.spaces[SpaceId::Initial].next_packet_number,
+            crypto_offset: client_hello.len() as u64,
+            ..PacketSpace::new(now)
+        };
+        self.spaces[SpaceId::Initial]
+            .pending
+            .crypto
+            .push_back(frame::Crypto {
+                offset: 0,
+                data: client_hello,
+            });
+
+        // Retransmit all 0-RTT data
+        let zero_rtt = mem::take(&mut self.spaces[SpaceId::Data].sent_packets);
+        for info in zero_rtt.into_values() {
+            self.remove_in_flight(&info);
+            self.spaces[SpaceId::Data].pending |= info.retransmits;
+        }
+        self.streams.retransmit_all_for_0rtt();
+
+        let token_len = packet.payload.len() - 16;
+        if let ConnectionSide::Client { token, .. } = &mut self.side {
+            *token = packet.payload.freeze().split_to(token_len);
+        }
+        self.state = State::handshake(false);
+        Ok(())
+    }
+
+    /// Processes a Handshake packet while the handshake is not complete
+    fn process_handshake_packet(
+        &mut self,
+        now: Instant,
+        rem_cid: ConnectionId,
+        packet: Packet,
+    ) -> Result<(), ConnectionError> {
+        if rem_cid != self.rem_handshake_cid {
+            debug!(
+                "discarding packet with mismatched remote CID: {} != {}",
+                self.rem_handshake_cid, rem_cid
+            );
+            return Ok(());
+        }
+        self.on_path_validated();
+
+        self.process_early_payload(now, packet)?;
+        if self.state.is_closed() {
+            return Ok(());
+        }
+
+        if self.crypto.is_handshaking() {
+            trace!("handshake ongoing");
+            return Ok(());
+        }
+
+        if self.side.is_client() {
+            // Client-only because server params were set from the client's Initial
+            let params = self.peer_params_from_tls()?;
+
+            if self.has_0rtt() {
+                if self.crypto.early_data_accepted() == Some(true) {
+                    self.accepted_0rtt = true;
+                    params.validate_resumption_from(&self.peer_params)?;
+                } else {
+                    debug_assert!(self.side.is_client());
+                    debug!("0-RTT rejected");
+                    self.accepted_0rtt = false;
+                    self.streams.zero_rtt_rejected();
+
+                    // Discard already-queued frames
+                    self.spaces[SpaceId::Data].pending = Retransmits::default();
+
+                    // Discard 0-RTT packets
+                    let sent_packets = mem::take(&mut self.spaces[SpaceId::Data].sent_packets);
+                    for packet in sent_packets.into_values() {
+                        self.remove_in_flight(&packet);
+                    }
+                }
+            }
+            if let Some(token) = params.stateless_reset_token {
+                self.endpoint_events
+                    .push_back(EndpointEventInner::ResetToken(self.path.remote, token));
+            }
+            self.handle_peer_params(&params)?;
+            self.issue_first_cids(now);
+        } else {
+            // Server-only
+            self.spaces[SpaceId::Data].pending.handshake_done = true;
+            self.discard_space(now, SpaceId::Handshake);
+        }
+
+        self.events.push_back(Event::Connected);
+        self.state = State::Established;
+        trace!("established");
+        Ok(())
+    }
+
+    /// Processes an Initial packet while the handshake is not complete
+    fn process_initial_packet(
+        &mut self,
+        now: Instant,
+        rem_cid: ConnectionId,
+        packet: Packet,
+    ) -> Result<(), ConnectionError> {
+        let State::Handshake(state) = &mut self.state else {
+            return Ok(());
+        };
+        if !state.rem_cid_set {
+            trace!("switching remote CID to {}", rem_cid);
+            state.rem_cid_set = true;
+            self.rem_cids.update_initial_cid(rem_cid);
+            self.rem_handshake_cid = rem_cid;
+            self.orig_rem_cid = rem_cid;
+        } else if rem_cid != self.rem_handshake_cid {
+            debug!(
+                "discarding packet with mismatched remote CID: {} != {}",
+                self.rem_handshake_cid, rem_cid
+            );
+            return Ok(());
+        }
+
+        let starting_space = self.highest_space;
+        self.process_early_payload(now, packet)?;
+
+        if self.side.is_server()
+            && starting_space == SpaceId::Initial
+            && self.highest_space != SpaceId::Initial
+        {
+            let params = self.peer_params_from_tls()?;
+            self.handle_peer_params(&params)?;
+            self.issue_first_cids(now);
+            self.init_0rtt();
+        }
+        Ok(())
+    }
+
+    fn peer_params_from_tls(&self) -> Result<TransportParameters, TransportError> {
+        self.crypto
+            .transport_parameters()?
+            .ok_or_else(|| TransportError {
+                code: TransportErrorCode::crypto(0x6d),
+                frame: None,
+                reason: "transport parameters missing".into(),
+            })
     }
 
     /// Process an Initial or Handshake packet payload
@@ -2656,14 +2663,13 @@ impl Connection {
         let mut ack_eliciting = false;
         for result in frame::Iter::new(packet.payload.freeze())? {
             let frame = result?;
-            let span = match frame {
-                Frame::Padding => continue,
-                _ => Some(trace_span!("frame", ty = %frame.ty())),
-            };
+            if matches!(frame, Frame::Padding) {
+                continue;
+            }
+            let _guard = trace_span!("frame", ty = %frame.ty()).entered();
 
             self.stats.frame_rx.record(&frame);
 
-            let _guard = span.as_ref().map(|x| x.enter());
             ack_eliciting |= frame.is_ack_eliciting();
 
             // Process frames
@@ -2673,14 +2679,31 @@ impl Connection {
                     self.read_crypto(packet.header.space(), &frame, payload_len)?;
                 }
                 Frame::Ack(ack) => {
-                    self.on_ack_received(now, packet.header.space(), ack)?;
+                    self.on_ack_received(now, packet.header.space(), &ack)?;
                 }
                 Frame::Close(reason) => {
                     self.error = Some(reason.into());
                     self.state = State::Draining;
                     return Ok(());
                 }
-                _ => {
+                Frame::ResetStream(_)
+                | Frame::StopSending(_)
+                | Frame::NewToken(_)
+                | Frame::Stream(_)
+                | Frame::MaxData(_)
+                | Frame::MaxStreamData { .. }
+                | Frame::MaxStreams { .. }
+                | Frame::DataBlocked { .. }
+                | Frame::StreamDataBlocked { .. }
+                | Frame::StreamsBlocked { .. }
+                | Frame::NewConnectionId(_)
+                | Frame::RetireConnectionId { .. }
+                | Frame::PathChallenge(_)
+                | Frame::PathResponse(_)
+                | Frame::Datagram(_)
+                | Frame::AckFrequency(_)
+                | Frame::ImmediateAck
+                | Frame::HandshakeDone => {
                     let mut err =
                         TransportError::PROTOCOL_VIOLATION("illegal frame type in handshake");
                     err.frame = Some(frame.ty());
@@ -2714,265 +2737,35 @@ impl Connection {
         let mut ack_eliciting = false;
         for result in frame::Iter::new(payload)? {
             let frame = result?;
-            let span = match frame {
-                Frame::Padding => continue,
-                _ => Some(trace_span!("frame", ty = %frame.ty())),
-            };
+            if matches!(frame, Frame::Padding) {
+                continue;
+            }
+            let _guard = trace_span!("frame", ty = %frame.ty()).entered();
 
             self.stats.frame_rx.record(&frame);
-            // Crypto, Stream and Datagram frames are special cased in order no pollute
-            // the log with payload data
-            match &frame {
-                Frame::Crypto(f) => {
-                    trace!(offset = f.offset, len = f.data.len(), "got crypto frame");
-                }
-                Frame::Stream(f) => {
-                    trace!(id = %f.id, offset = f.offset, len = f.data.len(), fin = f.fin, "got stream frame");
-                }
-                Frame::Datagram(f) => {
-                    trace!(len = f.data.len(), "got datagram frame");
-                }
-                f => {
-                    trace!("got frame {:?}", f);
-                }
-            }
+            trace_frame(&frame);
 
-            let _guard = span.as_ref().map(|x| x.enter());
-            if packet.header.is_0rtt() {
-                match frame {
-                    Frame::Crypto(_) | Frame::Close(Close::Application(_)) => {
-                        return Err(TransportError::PROTOCOL_VIOLATION(
-                            "illegal frame type in 0-RTT",
-                        ));
-                    }
-                    _ => {}
-                }
+            if packet.header.is_0rtt()
+                && matches!(
+                    frame,
+                    Frame::Crypto(_) | Frame::Close(Close::Application(_))
+                )
+            {
+                return Err(TransportError::PROTOCOL_VIOLATION(
+                    "illegal frame type in 0-RTT",
+                ));
             }
             ack_eliciting |= frame.is_ack_eliciting();
 
             // Check whether this could be a probing packet
-            match frame {
-                Frame::Padding
-                | Frame::PathChallenge(_)
-                | Frame::PathResponse(_)
-                | Frame::NewConnectionId(_) => {}
-                _ => {
-                    is_probing_packet = false;
-                }
-            }
-            match frame {
-                Frame::Crypto(frame) => {
-                    self.read_crypto(SpaceId::Data, &frame, payload_len)?;
-                }
-                Frame::Stream(frame) => {
-                    if self.streams.received(frame, payload_len)?.should_transmit() {
-                        self.spaces[SpaceId::Data].pending.max_data = true;
-                    }
-                }
-                Frame::Ack(ack) => {
-                    self.on_ack_received(now, SpaceId::Data, ack)?;
-                }
-                Frame::Padding | Frame::Ping => {}
-                Frame::Close(reason) => {
-                    close = Some(reason);
-                }
-                Frame::PathChallenge(token) => {
-                    self.path_responses.push(number, token, remote);
-                    if remote == self.path.remote {
-                        // PATH_CHALLENGE on active path, possible off-path packet forwarding
-                        // attack. Send a non-probing packet to recover the active path.
-                        if self.peer_supports_ack_frequency() {
-                            self.immediate_ack()
-                        } else {
-                            self.ping()
-                        }
-                    }
-                }
-                Frame::PathResponse(token) => {
-                    if self.path.challenge == Some(token) && remote == self.path.remote {
-                        trace!("new path validated");
-                        self.timers.stop(Timer::PathValidation);
-                        self.path.challenge = None;
-                        self.path.validated = true;
-                        if let Some((_, ref mut prev_path)) = self.prev_path {
-                            prev_path.challenge = None;
-                            prev_path.challenge_pending = false;
-                        }
-                    } else {
-                        debug!(token, "ignoring invalid PATH_RESPONSE");
-                    }
-                }
-                Frame::MaxData(bytes) => {
-                    self.streams.received_max_data(bytes);
-                }
-                Frame::MaxStreamData { id, offset } => {
-                    self.streams.received_max_stream_data(id, offset)?;
-                }
-                Frame::MaxStreams { dir, count } => {
-                    self.streams.received_max_streams(dir, count)?;
-                }
-                Frame::ResetStream(frame) => {
-                    if self.streams.received_reset(frame)?.should_transmit() {
-                        self.spaces[SpaceId::Data].pending.max_data = true;
-                    }
-                }
-                Frame::DataBlocked { offset } => {
-                    debug!(offset, "peer claims to be blocked at connection level");
-                }
-                Frame::StreamDataBlocked { id, offset } => {
-                    if id.initiator() == self.side.side() && id.dir() == Dir::Uni {
-                        debug!("got STREAM_DATA_BLOCKED on send-only {}", id);
-                        return Err(TransportError::STREAM_STATE_ERROR(
-                            "STREAM_DATA_BLOCKED on send-only stream",
-                        ));
-                    }
-                    debug!(
-                        stream = %id,
-                        offset, "peer claims to be blocked at stream level"
-                    );
-                }
-                Frame::StreamsBlocked { dir, limit } => {
-                    if limit > MAX_STREAM_COUNT {
-                        return Err(TransportError::FRAME_ENCODING_ERROR(
-                            "unrepresentable stream limit",
-                        ));
-                    }
-                    debug!(
-                        "peer claims to be blocked opening more than {} {} streams",
-                        limit, dir
-                    );
-                }
-                Frame::StopSending(frame::StopSending { id, error_code }) => {
-                    if id.initiator() != self.side.side() {
-                        if id.dir() == Dir::Uni {
-                            debug!("got STOP_SENDING on recv-only {}", id);
-                            return Err(TransportError::STREAM_STATE_ERROR(
-                                "STOP_SENDING on recv-only stream",
-                            ));
-                        }
-                    } else if self.streams.is_local_unopened(id) {
-                        return Err(TransportError::STREAM_STATE_ERROR(
-                            "STOP_SENDING on unopened stream",
-                        ));
-                    }
-                    self.streams.received_stop_sending(id, error_code);
-                }
-                Frame::RetireConnectionId { sequence } => {
-                    let allow_more_cids = self
-                        .local_cid_state
-                        .on_cid_retirement(sequence, self.peer_params.issue_cids_limit())?;
-                    self.endpoint_events
-                        .push_back(EndpointEventInner::RetireConnectionId(
-                            now,
-                            sequence,
-                            allow_more_cids,
-                        ));
-                }
-                Frame::NewConnectionId(frame) => {
-                    trace!(
-                        sequence = frame.sequence,
-                        id = %frame.id,
-                        retire_prior_to = frame.retire_prior_to,
-                    );
-                    if self.rem_cids.active().is_empty() {
-                        return Err(TransportError::PROTOCOL_VIOLATION(
-                            "NEW_CONNECTION_ID when CIDs aren't in use",
-                        ));
-                    }
-                    if frame.retire_prior_to > frame.sequence {
-                        return Err(TransportError::PROTOCOL_VIOLATION(
-                            "NEW_CONNECTION_ID retiring unissued CIDs",
-                        ));
-                    }
-
-                    use crate::cid_queue::InsertError;
-                    match self.rem_cids.insert(frame) {
-                        Ok(None) => {}
-                        Ok(Some((retired, reset_token))) => {
-                            self.spaces[SpaceId::Data].pending.retire_cids(retired)?;
-                            self.set_reset_token(reset_token);
-                        }
-                        Err(InsertError::ExceedsLimit) => {
-                            return Err(TransportError::CONNECTION_ID_LIMIT_ERROR(""));
-                        }
-                        Err(InsertError::Retired) => {
-                            trace!("discarding already-retired");
-                            // RETIRE_CONNECTION_ID might not have been previously sent if e.g. a
-                            // range of connection IDs larger than the active connection ID limit
-                            // was retired all at once via retire_prior_to.
-                            self.spaces[SpaceId::Data]
-                                .pending
-                                .retire_cids(frame.sequence..frame.sequence.saturating_add(1))?;
-                            continue;
-                        }
-                    }
-
-                    if self.side.is_server() && self.rem_cids.active_seq() == 0 {
-                        // We're a server still using the initial remote CID for the client, so
-                        // let's switch immediately to enable clientside stateless resets.
-                        self.update_rem_cid();
-                    }
-                }
-                Frame::NewToken(NewToken { token }) => {
-                    let ConnectionSide::Client {
-                        token_store,
-                        server_name,
-                        ..
-                    } = &self.side
-                    else {
-                        return Err(TransportError::PROTOCOL_VIOLATION("client sent NEW_TOKEN"));
-                    };
-                    if token.is_empty() {
-                        return Err(TransportError::FRAME_ENCODING_ERROR("empty token"));
-                    }
-                    trace!("got new token");
-                    token_store.insert(server_name, token);
-                }
-                Frame::Datagram(datagram) => {
-                    if self
-                        .datagrams
-                        .received(datagram, self.config.datagram_receive_buffer_size)?
-                    {
-                        self.events.push_back(Event::DatagramReceived);
-                    }
-                }
-                Frame::AckFrequency(ack_frequency) => {
-                    // This frame can only be sent in the Data space
-                    let space = &mut self.spaces[SpaceId::Data];
-
-                    if !self
-                        .ack_frequency
-                        .ack_frequency_received(&ack_frequency, &mut space.pending_acks)?
-                    {
-                        // The AckFrequency frame is stale (we have already received a more recent one)
-                        continue;
-                    }
-
-                    // Our `max_ack_delay` has been updated, so we may need to adjust its associated
-                    // timeout
-                    if let Some(timeout) = space
-                        .pending_acks
-                        .max_ack_delay_timeout(self.ack_frequency.max_ack_delay)
-                    {
-                        self.timers.set(Timer::MaxAckDelay, timeout);
-                    }
-                }
-                Frame::ImmediateAck => {
-                    // This frame can only be sent in the Data space
-                    self.spaces[SpaceId::Data]
-                        .pending_acks
-                        .set_immediate_ack_required();
-                }
-                Frame::HandshakeDone => {
-                    if self.side.is_server() {
-                        return Err(TransportError::PROTOCOL_VIOLATION(
-                            "client sent HANDSHAKE_DONE",
-                        ));
-                    }
-                    if self.spaces[SpaceId::Handshake].crypto.is_some() {
-                        self.discard_space(now, SpaceId::Handshake);
-                    }
-                }
+            is_probing_packet &= matches!(
+                frame,
+                Frame::PathChallenge(_) | Frame::PathResponse(_) | Frame::NewConnectionId(_)
+            );
+            if let Frame::Close(reason) = frame {
+                close = Some(reason);
+            } else {
+                self.process_frame(now, remote, number, payload_len, frame)?;
             }
         }
 
@@ -3003,11 +2796,8 @@ impl Connection {
             && !is_probing_packet
             && number == self.spaces[SpaceId::Data].rx_packet
         {
-            let ConnectionSide::Server { ref server_config } = self.side else {
-                panic!("packets from unknown remote should be dropped by clients");
-            };
             debug_assert!(
-                server_config.migration,
+                self.side.remote_may_migrate(),
                 "migration-initiating packets should have been dropped immediately"
             );
             self.migrate(now, remote);
@@ -3017,6 +2807,274 @@ impl Connection {
         }
 
         Ok(())
+    }
+
+    /// Processes one frame of a 0-RTT or 1-RTT packet
+    fn process_frame(
+        &mut self,
+        now: Instant,
+        remote: SocketAddr,
+        number: u64,
+        payload_len: usize,
+        frame: Frame,
+    ) -> Result<(), TransportError> {
+        match frame {
+            Frame::Crypto(frame) => {
+                self.read_crypto(SpaceId::Data, &frame, payload_len)?;
+            }
+            Frame::Stream(frame) => {
+                if self.streams.received(frame, payload_len)?.should_transmit() {
+                    self.spaces[SpaceId::Data].pending.max_data = true;
+                }
+            }
+            Frame::Ack(ack) => {
+                self.on_ack_received(now, SpaceId::Data, &ack)?;
+            }
+            Frame::Padding | Frame::Ping | Frame::Close(_) => {}
+            Frame::PathChallenge(token) => {
+                self.process_path_challenge(number, token, remote);
+            }
+            Frame::PathResponse(token) => {
+                self.process_path_response(token, remote);
+            }
+            Frame::MaxData(bytes) => {
+                self.streams.received_max_data(bytes);
+            }
+            Frame::MaxStreamData { id, offset } => {
+                self.streams.received_max_stream_data(id, offset)?;
+            }
+            Frame::MaxStreams { dir, count } => {
+                self.streams.received_max_streams(dir, count)?;
+            }
+            Frame::ResetStream(frame) => {
+                if self.streams.received_reset(frame)?.should_transmit() {
+                    self.spaces[SpaceId::Data].pending.max_data = true;
+                }
+            }
+            Frame::DataBlocked { offset } => {
+                debug!(offset, "peer claims to be blocked at connection level");
+            }
+            Frame::StreamDataBlocked { id, offset } => {
+                self.process_stream_data_blocked(id, offset)?;
+            }
+            Frame::StreamsBlocked { dir, limit } => {
+                if limit > MAX_STREAM_COUNT {
+                    return Err(TransportError::FRAME_ENCODING_ERROR(
+                        "unrepresentable stream limit",
+                    ));
+                }
+                debug!(
+                    "peer claims to be blocked opening more than {} {} streams",
+                    limit, dir
+                );
+            }
+            Frame::StopSending(frame) => {
+                self.process_stop_sending(frame)?;
+            }
+            Frame::RetireConnectionId { sequence } => {
+                let allow_more_cids = self
+                    .local_cid_state
+                    .on_cid_retirement(sequence, self.peer_params.issue_cids_limit())?;
+                self.endpoint_events
+                    .push_back(EndpointEventInner::RetireConnectionId(
+                        now,
+                        sequence,
+                        allow_more_cids,
+                    ));
+            }
+            Frame::NewConnectionId(frame) => {
+                self.process_new_connection_id(frame)?;
+            }
+            Frame::NewToken(frame) => {
+                self.process_new_token(frame)?;
+            }
+            Frame::Datagram(datagram) => {
+                if self
+                    .datagrams
+                    .received(datagram, self.config.datagram_receive_buffer_size)?
+                {
+                    self.events.push_back(Event::DatagramReceived);
+                }
+            }
+            Frame::AckFrequency(ack_frequency) => {
+                self.process_ack_frequency(&ack_frequency)?;
+            }
+            Frame::ImmediateAck => {
+                // This frame can only be sent in the Data space
+                self.spaces[SpaceId::Data]
+                    .pending_acks
+                    .set_immediate_ack_required();
+            }
+            Frame::HandshakeDone => {
+                if self.side.is_server() {
+                    return Err(TransportError::PROTOCOL_VIOLATION(
+                        "client sent HANDSHAKE_DONE",
+                    ));
+                }
+                if self.spaces[SpaceId::Handshake].crypto.is_some() {
+                    self.discard_space(now, SpaceId::Handshake);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The peer has more data for a stream than we allow
+    fn process_stream_data_blocked(&self, id: StreamId, offset: u64) -> Result<(), TransportError> {
+        if id.initiator() == self.side.side() && id.dir() == Dir::Uni {
+            debug!("got STREAM_DATA_BLOCKED on send-only {}", id);
+            return Err(TransportError::STREAM_STATE_ERROR(
+                "STREAM_DATA_BLOCKED on send-only stream",
+            ));
+        }
+        debug!(
+            stream = %id,
+            offset, "peer claims to be blocked at stream level"
+        );
+        Ok(())
+    }
+
+    /// The peer does not want more data of a stream
+    fn process_stop_sending(
+        &mut self,
+        frame::StopSending { id, error_code }: frame::StopSending,
+    ) -> Result<(), TransportError> {
+        if id.initiator() != self.side.side() {
+            if id.dir() == Dir::Uni {
+                debug!("got STOP_SENDING on recv-only {}", id);
+                return Err(TransportError::STREAM_STATE_ERROR(
+                    "STOP_SENDING on recv-only stream",
+                ));
+            }
+        } else if self.streams.is_local_unopened(id) {
+            return Err(TransportError::STREAM_STATE_ERROR(
+                "STOP_SENDING on unopened stream",
+            ));
+        }
+        self.streams.received_stop_sending(id, error_code);
+        Ok(())
+    }
+
+    /// The peer offers another connection ID
+    fn process_new_connection_id(&mut self, frame: NewConnectionId) -> Result<(), TransportError> {
+        trace!(
+            sequence = frame.sequence,
+            id = %frame.id,
+            retire_prior_to = frame.retire_prior_to,
+        );
+        if self.rem_cids.active().is_empty() {
+            return Err(TransportError::PROTOCOL_VIOLATION(
+                "NEW_CONNECTION_ID when CIDs aren't in use",
+            ));
+        }
+        if frame.retire_prior_to > frame.sequence {
+            return Err(TransportError::PROTOCOL_VIOLATION(
+                "NEW_CONNECTION_ID retiring unissued CIDs",
+            ));
+        }
+
+        match self.rem_cids.insert(frame) {
+            Ok(None) => {}
+            Ok(Some((retired, reset_token))) => {
+                self.spaces[SpaceId::Data].pending.retire_cids(retired)?;
+                self.set_reset_token(reset_token);
+            }
+            Err(InsertError::ExceedsLimit) => {
+                return Err(TransportError::CONNECTION_ID_LIMIT_ERROR(""));
+            }
+            Err(InsertError::Retired) => {
+                trace!("discarding already-retired");
+                // RETIRE_CONNECTION_ID might not have been previously sent if e.g. a
+                // range of connection IDs larger than the active connection ID limit
+                // was retired all at once via retire_prior_to.
+                self.spaces[SpaceId::Data]
+                    .pending
+                    .retire_cids(frame.sequence..frame.sequence.saturating_add(1))?;
+                return Ok(());
+            }
+        }
+
+        if self.side.is_server() && self.rem_cids.active_seq() == 0 {
+            // We're a server still using the initial remote CID for the client, so
+            // let's switch immediately to enable clientside stateless resets.
+            self.update_rem_cid();
+        }
+        Ok(())
+    }
+
+    /// The server gave a token for the next connection
+    fn process_new_token(&self, NewToken { token }: NewToken) -> Result<(), TransportError> {
+        let ConnectionSide::Client {
+            token_store,
+            server_name,
+            ..
+        } = &self.side
+        else {
+            return Err(TransportError::PROTOCOL_VIOLATION("client sent NEW_TOKEN"));
+        };
+        if token.is_empty() {
+            return Err(TransportError::FRAME_ENCODING_ERROR("empty token"));
+        }
+        trace!("got new token");
+        token_store.insert(server_name, token);
+        Ok(())
+    }
+
+    /// The peer says how often it wants acknowledgments
+    fn process_ack_frequency(
+        &mut self,
+        ack_frequency: &frame::AckFrequency,
+    ) -> Result<(), TransportError> {
+        // This frame can only be sent in the Data space
+        let space = &mut self.spaces[SpaceId::Data];
+
+        if !self
+            .ack_frequency
+            .ack_frequency_received(ack_frequency, &mut space.pending_acks)?
+        {
+            // The AckFrequency frame is stale (we have already received a more recent one)
+            return Ok(());
+        }
+
+        // Our `max_ack_delay` has been updated, so we may need to adjust its associated
+        // timeout
+        if let Some(timeout) = space
+            .pending_acks
+            .max_ack_delay_timeout(self.ack_frequency.max_ack_delay)
+        {
+            self.timers.set(Timer::MaxAckDelay, timeout);
+        }
+        Ok(())
+    }
+
+    /// The peer wants to know whether a path works
+    fn process_path_challenge(&mut self, number: u64, token: u64, remote: SocketAddr) {
+        self.path_responses.push(number, token, remote);
+        if remote == self.path.remote {
+            // PATH_CHALLENGE on active path, possible off-path packet forwarding
+            // attack. Send a non-probing packet to recover the active path.
+            if self.peer_supports_ack_frequency() {
+                self.immediate_ack();
+            } else {
+                self.ping();
+            }
+        }
+    }
+
+    /// The peer answers our `PATH_CHALLENGE`
+    fn process_path_response(&mut self, token: u64, remote: SocketAddr) {
+        if self.path.challenge == Some(token) && remote == self.path.remote {
+            trace!("new path validated");
+            self.timers.stop(Timer::PathValidation);
+            self.path.challenge = None;
+            self.path.validated = true;
+            if let Some((_, ref mut prev_path)) = self.prev_path {
+                prev_path.challenge = None;
+                prev_path.challenge_pending = false;
+            }
+        } else {
+            debug!(token, "ignoring invalid PATH_RESPONSE");
+        }
     }
 
     fn migrate(&mut self, now: Instant, remote: SocketAddr) {
@@ -3161,12 +3219,66 @@ impl Connection {
             );
         }
 
-        // ACK_FREQUENCY
-        if mem::replace(&mut space.pending.ack_frequency, false) {
-            let sequence_number = self.ack_frequency.next_sequence_number();
+        if space_id == SpaceId::Data {
+            self.write_ack_frequency(buf, &mut sent, pn);
+            self.write_path_frames(buf, &mut sent, max_size);
+        }
 
-            // Safe to unwrap because this is always provided when ACK frequency is enabled
-            let config = self.config.ack_frequency_config.as_ref().unwrap();
+        if !is_0rtt {
+            self.write_crypto_frames(space_id, buf, &mut sent, max_size);
+        }
+
+        if space_id == SpaceId::Data {
+            self.streams.write_control_frames(
+                buf,
+                &mut self.spaces[SpaceId::Data].pending,
+                &mut sent.retransmits,
+                &mut self.stats.frame_tx,
+                max_size,
+            );
+            self.write_cid_frames(buf, &mut sent, max_size);
+            self.write_datagrams(buf, &mut sent, max_size);
+            self.write_new_tokens(buf, &mut sent, max_size);
+
+            sent.stream_frames =
+                self.streams
+                    .write_stream_frames(buf, max_size, self.config.send_fairness);
+            self.stats.frame_tx.stream += sent.stream_frames.len() as u64;
+        }
+
+        // Bundle ACK with other frames when there is room for them.
+        // We want to reuse encryption and underlying protocol overhead,
+        // but sending multiple ACKs for a single incoming packet is a waste of peer's resources,
+        // so we have next_bundled_ack_time to control when to send ACKs.
+        let any_frames_sent = buf.len() > pre_payload_len;
+        let space = &mut self.spaces[space_id];
+        if any_frames_sent
+            && sent.largest_acked.is_none()
+            && self.next_bundled_ack_time.is_some_and(|time| time <= now)
+            && space.pending_acks.can_send_with_other_frames()
+        {
+            Self::try_populate_acks(
+                now,
+                self.receiving_ecn,
+                &mut sent,
+                space,
+                buf,
+                &mut self.stats,
+                max_size,
+            );
+        }
+
+        sent
+    }
+
+    /// Tells the peer how often to acknowledge, if that has changed
+    fn write_ack_frequency(&mut self, buf: &mut Vec<u8>, sent: &mut SentFrames, pn: u64) {
+        let space = &mut self.spaces[SpaceId::Data];
+        // ACK_FREQUENCY
+        if mem::replace(&mut space.pending.ack_frequency, false)
+            && let Some(config) = &self.config.ack_frequency_config
+        {
+            let sequence_number = self.ack_frequency.next_sequence_number();
 
             // Ensure the delay is within bounds to avoid a PROTOCOL_VIOLATION error
             let max_ack_delay = self.ack_frequency.candidate_max_ack_delay(
@@ -3190,9 +3302,12 @@ impl Connection {
             self.ack_frequency.ack_frequency_sent(pn, max_ack_delay);
             self.stats.frame_tx.ack_frequency += 1;
         }
+    }
 
+    /// Writes the frames that validate the current path
+    fn write_path_frames(&mut self, buf: &mut Vec<u8>, sent: &mut SentFrames, max_size: usize) {
         // PATH_CHALLENGE
-        if buf.len() + 9 < max_size && space_id == SpaceId::Data {
+        if buf.len() + 9 < max_size {
             // Transmit challenges with every outgoing frame on an unvalidated path
             if let Some(token) = self.path.challenge {
                 // But only send a packet solely for that purpose at most once
@@ -3208,7 +3323,6 @@ impl Connection {
 
         // PATH_RESPONSE
         if buf.len() + 9 < max_size
-            && space_id == SpaceId::Data
             && let Some(token) = self.path_responses.pop_on_path(self.path.remote)
         {
             sent.non_retransmits = true;
@@ -3218,9 +3332,19 @@ impl Connection {
             buf.write(token);
             self.stats.frame_tx.path_response += 1;
         }
+    }
 
+    /// Writes as much of the queued handshake data as fits
+    fn write_crypto_frames(
+        &mut self,
+        space_id: SpaceId,
+        buf: &mut Vec<u8>,
+        sent: &mut SentFrames,
+        max_size: usize,
+    ) {
+        let space = &mut self.spaces[space_id];
         // CRYPTO
-        while buf.len() + frame::Crypto::SIZE_BOUND < max_size && !is_0rtt {
+        while buf.len() + frame::Crypto::SIZE_BOUND < max_size {
             let Some(mut frame) = space.pending.crypto.pop_front() else {
                 break;
             };
@@ -3259,17 +3383,11 @@ impl Connection {
                 space.pending.crypto.push_front(frame);
             }
         }
+    }
 
-        if space_id == SpaceId::Data {
-            self.streams.write_control_frames(
-                buf,
-                &mut space.pending,
-                &mut sent.retransmits,
-                &mut self.stats.frame_tx,
-                max_size,
-            );
-        }
-
+    /// Writes the connection IDs that we issue, and those of the peer that we no longer use
+    fn write_cid_frames(&mut self, buf: &mut Vec<u8>, sent: &mut SentFrames, max_size: usize) {
+        let space = &mut self.spaces[SpaceId::Data];
         // NEW_CONNECTION_ID
         while buf.len() + NewConnectionId::SIZE_BOUND < max_size {
             let Some(issued) = space.pending.new_cids.pop() else {
@@ -3302,10 +3420,13 @@ impl Connection {
             sent.retransmits.get_or_create().retire_cids.push(seq);
             self.stats.frame_tx.retire_connection_id += 1;
         }
+    }
 
+    /// Writes the queued datagrams that fit
+    fn write_datagrams(&mut self, buf: &mut Vec<u8>, sent: &mut SentFrames, max_size: usize) {
         // DATAGRAM
         let mut sent_datagrams = false;
-        while buf.len() + Datagram::SIZE_BOUND < max_size && space_id == SpaceId::Data {
+        while buf.len() + Datagram::SIZE_BOUND < max_size {
             if self.datagrams.write(buf, max_size) {
                 sent_datagrams = true;
                 sent.non_retransmits = true;
@@ -3318,10 +3439,13 @@ impl Connection {
             self.events.push_back(Event::DatagramsUnblocked);
             self.datagrams.send_blocked = false;
         }
+    }
 
+    /// Gives the client tokens for its next connections
+    fn write_new_tokens(&mut self, buf: &mut Vec<u8>, sent: &mut SentFrames, max_size: usize) {
+        let space = &mut self.spaces[SpaceId::Data];
         // NEW_TOKEN
         while let Some(remote_addr) = space.pending.new_tokens.pop() {
-            debug_assert_eq!(space_id, SpaceId::Data);
             let ConnectionSide::Server { server_config } = &self.side else {
                 error!("NEW_TOKEN frames should not be enqueued by clients");
                 break;
@@ -3362,37 +3486,6 @@ impl Connection {
                 .push(remote_addr);
             self.stats.frame_tx.new_token += 1;
         }
-
-        // STREAM
-        if space_id == SpaceId::Data {
-            sent.stream_frames =
-                self.streams
-                    .write_stream_frames(buf, max_size, self.config.send_fairness);
-            self.stats.frame_tx.stream += sent.stream_frames.len() as u64;
-        }
-
-        // Bundle ACK with other frames when there is room for them.
-        // We want to reuse encryption and underlying protocol overhead,
-        // but sending multiple ACKs for a single incoming packet is a waste of peer's resources,
-        // so we have next_bundled_ack_time to control when to send ACKs.
-        let any_frames_sent = buf.len() > pre_payload_len;
-        if any_frames_sent
-            && sent.largest_acked.is_none()
-            && self.next_bundled_ack_time.is_some_and(|time| time <= now)
-            && space.pending_acks.can_send_with_other_frames()
-        {
-            Self::try_populate_acks(
-                now,
-                self.receiving_ecn,
-                &mut sent,
-                space,
-                buf,
-                &mut self.stats,
-                max_size,
-            );
-        }
-
-        sent
     }
 
     /// Tries to write pending ACKs into a buffer if there is enough space.
@@ -3406,7 +3499,7 @@ impl Connection {
         now: Instant,
         receiving_ecn: bool,
         sent: &mut SentFrames,
-        space: &mut PacketSpace,
+        space: &PacketSpace,
         buf: &mut Vec<u8>,
         stats: &mut ConnectionStats,
         max_size: usize,
@@ -3421,7 +3514,7 @@ impl Connection {
             None
         };
 
-        let delay_micros = space.pending_acks.ack_delay(now).as_micros() as u64;
+        let delay_micros = as_micros(space.pending_acks.ack_delay(now));
 
         // TODO: This should come from `TransportConfig` if that gets configurable.
         let ack_delay_exp = TransportParameters::default().ack_delay_exponent;
@@ -3457,7 +3550,7 @@ impl Connection {
     }
 
     /// Handle transport parameters received from the peer
-    fn handle_peer_params(&mut self, params: TransportParameters) -> Result<(), TransportError> {
+    fn handle_peer_params(&mut self, params: &TransportParameters) -> Result<(), TransportError> {
         if Some(self.orig_rem_cid) != params.initial_src_cid
             || (self.side.is_client()
                 && (Some(self.initial_dst_cid) != params.original_dst_cid
@@ -3469,25 +3562,28 @@ impl Connection {
         }
 
         self.set_peer_params(params);
+        if let Some(info) = &params.preferred_address {
+            // The number is legal, since no other new ID can have come before the parameters
+            self.rem_cids
+                .insert(NewConnectionId {
+                    sequence: 1,
+                    id: info.connection_id,
+                    reset_token: info.stateless_reset_token,
+                    retire_prior_to: 0,
+                })
+                .map_err(|_| TransportError::CONNECTION_ID_LIMIT_ERROR(""))?;
+        }
 
         Ok(())
     }
 
-    fn set_peer_params(&mut self, params: TransportParameters) {
-        self.streams.set_params(&params);
+    fn set_peer_params(&mut self, params: &TransportParameters) {
+        self.streams.set_params(params);
         self.idle_timeout =
             negotiate_max_idle_timeout(self.config.max_idle_timeout, Some(params.max_idle_timeout));
         trace!("negotiated max idle timeout {:?}", self.idle_timeout);
-        if let Some(ref info) = params.preferred_address {
-            self.rem_cids.insert(frame::NewConnectionId {
-                sequence: 1,
-                id: info.connection_id,
-                reset_token: info.stateless_reset_token,
-                retire_prior_to: 0,
-            }).expect("preferred address CID is the first received, and hence is guaranteed to be legal");
-        }
-        self.ack_frequency.peer_max_ack_delay = get_max_ack_delay(&params);
-        self.peer_params = params;
+        self.ack_frequency.peer_max_ack_delay = get_max_ack_delay(params);
+        self.peer_params = *params;
         self.path.mtud.on_peer_max_udp_payload_size_received(
             u16::try_from(self.peer_params.max_udp_payload_size.into_inner()).unwrap_or(u16::MAX),
         );
@@ -3532,22 +3628,19 @@ impl Connection {
         // Generate keys for the key phase after the one we're switching to, store them in
         // `next_crypto`, make the contents of `next_crypto` current, and move the current keys into
         // `prev_crypto`.
-        let new = self
-            .crypto
-            .next_1rtt_keys()
-            .expect("only called for `Data` packets");
+        let (Some(new), Some(current), Some(next)) = (
+            self.crypto.next_1rtt_keys(),
+            self.spaces[SpaceId::Data].crypto.as_mut(),
+            self.next_crypto.as_mut(),
+        ) else {
+            error!("no keys to update before the end of the handshake");
+            return;
+        };
         self.key_phase_size = new
             .local
             .confidentiality_limit()
             .saturating_sub(KEY_UPDATE_MARGIN);
-        let old = mem::replace(
-            &mut self.spaces[SpaceId::Data]
-                .crypto
-                .as_mut()
-                .unwrap() // safe because update_keys() can only be triggered by short packets
-                .packet,
-            mem::replace(self.next_crypto.as_mut().unwrap(), new),
-        );
+        let old = mem::replace(&mut current.packet, mem::replace(next, new));
         self.spaces[SpaceId::Data].sent_with_keys = 0;
         self.prev_crypto = Some(PrevCrypto {
             crypto: old,
@@ -3572,13 +3665,13 @@ impl Connection {
     /// Decodes a packet, returning its decrypted payload, so it can be inspected in tests
     #[cfg(test)]
     pub(crate) fn decode_packet(&self, event: &ConnectionEvent) -> Option<Vec<u8>> {
-        let (first_decode, remaining) = match &event.0 {
-            ConnectionEventInner::Datagram(DatagramConnectionEvent {
-                first_decode,
-                remaining,
-                ..
-            }) => (first_decode, remaining),
-            _ => return None,
+        let ConnectionEventInner::Datagram(DatagramConnectionEvent {
+            first_decode,
+            remaining,
+            ..
+        }) = &event.0
+        else {
+            return None;
         };
 
         assert!(
@@ -3668,7 +3761,7 @@ impl Connection {
 
     /// Returns the detected maximum udp payload size for the current path
     #[cfg(test)]
-    pub(crate) fn path_mtu(&self) -> u16 {
+    pub(crate) const fn path_mtu(&self) -> u16 {
         self.path.current_mtu()
     }
 
@@ -3688,14 +3781,11 @@ impl Connection {
 
     /// Update counters to account for a packet becoming acknowledged, lost, or abandoned
     fn remove_in_flight(&mut self, packet: &SentPacket) {
-        // Visit known paths from newest to oldest to find the one `packet` was sent on
-        for path in [&mut self.path]
-            .into_iter()
-            .chain(self.prev_path.as_mut().map(|(_, data)| data))
+        // Look for the path that `packet` was sent on, from newest to oldest
+        if !self.path.remove_in_flight(packet)
+            && let Some((_, path)) = &mut self.prev_path
         {
-            if path.remove_in_flight(packet) {
-                return;
-            }
+            path.remove_in_flight(packet);
         }
     }
 
@@ -3721,25 +3811,22 @@ impl Connection {
     /// rare. If `pn` is specified, may additionally change unpredictably due to variations in
     /// latency and packet loss.
     fn predict_1rtt_overhead(&self, pn: Option<u64>) -> usize {
-        let pn_len = match pn {
-            Some(pn) => PacketNumber::new(
-                pn,
-                self.spaces[SpaceId::Data].largest_acked_packet.unwrap_or(0),
-            )
-            .len(),
-            // Upper bound
-            None => 4,
-        };
+        // Without a number, the upper bound
+        let pn_len = pn.map_or(4, |pn| {
+            let largest_acked = self.spaces[SpaceId::Data].largest_acked_packet;
+            PacketNumber::new(pn, largest_acked.unwrap_or(0)).len()
+        });
 
         // 1 byte for flags
         1 + self.rem_cids.active().len() + pn_len + self.tag_len_1rtt()
     }
 
     fn tag_len_1rtt(&self) -> usize {
-        let key = match self.spaces[SpaceId::Data].crypto.as_ref() {
-            Some(crypto) => Some(&*crypto.packet.local),
-            None => self.zero_rtt_crypto.as_ref().map(|x| &*x.packet),
-        };
+        let key = self.spaces[SpaceId::Data]
+            .crypto
+            .as_ref()
+            .map(|crypto| &*crypto.packet.local)
+            .or_else(|| self.zero_rtt_crypto.as_ref().map(|x| &*x.packet));
         // If neither Data nor 0-RTT keys are available, make a reasonable tag length guess. As of
         // this writing, all QUIC cipher suites use 16-byte tags. We could return `None` instead,
         // but that would needlessly prevent sending datagrams during 0-RTT.
@@ -3764,7 +3851,7 @@ impl fmt::Debug for Connection {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("Connection")
             .field("handshake_cid", &self.handshake_cid)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -3825,6 +3912,19 @@ impl From<SideArgs> for ConnectionSide {
     }
 }
 
+/// Logs a frame, but not the payload that it carries
+fn trace_frame(frame: &Frame) {
+    if let Frame::Crypto(f) = frame {
+        trace!(offset = f.offset, len = f.data.len(), "got crypto frame");
+    } else if let Frame::Stream(f) = frame {
+        trace!(id = %f.id, offset = f.offset, len = f.data.len(), fin = f.fin, "got stream frame");
+    } else if let Frame::Datagram(f) = frame {
+        trace!(len = f.data.len(), "got datagram frame");
+    } else {
+        trace!("got frame {:?}", frame);
+    }
+}
+
 /// What [`Connection::new`] needs to know about one connection
 pub(crate) struct NewConnection {
     pub(crate) version: u32,
@@ -3840,7 +3940,7 @@ pub(crate) struct NewConnection {
 }
 
 /// Parameters to `Connection::new` specific to it being client-side or server-side
-pub enum SideArgs {
+pub(crate) enum SideArgs {
     Client {
         token_store: Arc<dyn TokenStore>,
         server_name: String,
@@ -3939,7 +4039,7 @@ impl From<ConnectionError> for io::Error {
 }
 
 #[derive(Clone)]
-pub enum State {
+pub(crate) enum State {
     Handshake(state::Handshake),
     Established,
     Closed(state::Closed),
@@ -3949,10 +4049,40 @@ pub enum State {
 }
 
 impl State {
+    const fn handshake(rem_cid_set: bool) -> Self {
+        Self::Handshake(state::Handshake {
+            rem_cid_set,
+            expected_token: Bytes::new(),
+            client_hello: None,
+        })
+    }
+
     fn closed<R: Into<Close>>(reason: R) -> Self {
         Self::Closed(state::Closed {
             reason: reason.into(),
         })
+    }
+
+    /// The state of a connection in which a packet of the peer caused `error`
+    fn after_error(error: ConnectionError) -> Self {
+        match error {
+            ConnectionError::ApplicationClosed(reason) => Self::closed(reason),
+            ConnectionError::ConnectionClosed(reason) => Self::closed(reason),
+            ConnectionError::Reset
+            | ConnectionError::TransportError(TransportError {
+                code: TransportErrorCode::AEAD_LIMIT_REACHED,
+                ..
+            })
+            // Not caused by packets, and in each of these the peer is not told
+            | ConnectionError::TimedOut
+            | ConnectionError::LocallyClosed
+            | ConnectionError::CidsExhausted => Self::Drained,
+            ConnectionError::TransportError(err) => {
+                debug!("closing connection due to transport error: {}", err);
+                Self::closed(err)
+            }
+            ConnectionError::VersionMismatch => Self::Draining,
+        }
     }
 
     const fn is_handshake(&self) -> bool {
@@ -3976,7 +4106,7 @@ mod state {
     use super::{Bytes, Close};
 
     #[derive(Clone)]
-    pub struct Handshake {
+    pub(crate) struct Handshake {
         /// Whether the remote CID has been set by the peer yet
         ///
         /// Always set for servers
@@ -3992,7 +4122,7 @@ mod state {
     }
 
     #[derive(Clone)]
-    pub struct Closed {
+    pub(crate) struct Closed {
         pub(super) reason: Close,
     }
 }
@@ -4075,6 +4205,20 @@ impl SentFrames {
 /// According to the negotiation procedure, either the minimum of the timeouts or one specified is used as the negotiated value; see <https://www.rfc-editor.org/rfc/rfc9000#section-10.1-2.>
 ///
 /// Returns the negotiated idle timeout as a `Duration`, or `None` when both endpoints have opted out of idle timeout.
+#[cfg(test)]
+fn packet_number_filter(config: &TransportConfig, rng: &mut StdRng) -> PacketNumberFilter {
+    if config.deterministic_packet_numbers {
+        PacketNumberFilter::disabled()
+    } else {
+        PacketNumberFilter::new(rng)
+    }
+}
+
+#[cfg(not(test))]
+fn packet_number_filter(_config: &TransportConfig, rng: &mut StdRng) -> PacketNumberFilter {
+    PacketNumberFilter::new(rng)
+}
+
 fn negotiate_max_idle_timeout(x: Option<VarInt>, y: Option<VarInt>) -> Option<Duration> {
     match (x, y) {
         (Some(VarInt(0)) | None, Some(VarInt(0)) | None) => None,
