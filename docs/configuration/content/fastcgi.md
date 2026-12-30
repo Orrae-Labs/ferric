@@ -27,7 +27,7 @@ You can repeat `fcgi` and `fcgi_php` directives to configure several backends.
 | `fcgi <url: string> { ... }` | Enables FastCGI, sets the URL, and configures nested directives. |
 | `fcgi { ... }`               | Enables FastCGI and configures nested directives.               |
 
-### Several backends
+## Several backends
 
 A block can have several `fcgi` directives if each one gets requests of its own. All of them need [`pass false`](#pass) and different extensions:
 
