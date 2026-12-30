@@ -861,6 +861,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 limits what is in flight at the start of a connection**: the congestion window of BBR grew without its limit until the speed of the network was known.
 - **HTTP/3 stops probing for more speed in time**: when a client acknowledged many packets at once, BBR could go on sending faster than the network, because it looked at what was left in flight.
 - **HTTP/3 keeps its rate when a wake-up comes late**: the pacer only ever stored one short burst, so a wake-up that the system fired late lost the time it was late by. While acknowledgments arrived steadily this stayed hidden, but when they arrived in groups, as with Wi-Fi or a peer that batches them, the server's rate fell to a fraction. The pacer now carries a late wake-up's time, up to a short bound that a long pause cannot exceed, and holds its rate.
+- **HTTP/3 does not overrate the network after a failed address change**: when a client began to move to a new address and the move was never confirmed, the connection returned to the old address, but a late acknowledgment of a packet sent while probing the new one still reached BBR. Measured against the old path's counter, it looked like a large delivery over a short time and inflated the rate estimate and the sending rate. Such an acknowledgment is now left out of the estimate, while a genuine address rebind still measures as before.
 
 #### HTTP basic authentication
 

@@ -169,9 +169,15 @@ impl Connection {
     // high-latency handshakes
     pub(super) fn on_packet_acked(&mut self, now: Instant, info: SentPacket) {
         self.remove_in_flight(&info);
-        if info.ack_eliciting && self.path.challenge.is_none() {
-            // Only pass ACKs to the congestion controller if we are not validating the current
-            // path, so as to ignore any ACKs from older paths still coming in.
+        if info.ack_eliciting
+            && self.path.challenge.is_none()
+            && info.path_generation == self.path.generation()
+        {
+            // Only pass ACKs to the congestion controller for packets sent on the current path, so
+            // as to ignore ACKs for a path we are validating or for an abandoned one. After a failed
+            // migration the previous path returns with its challenge cleared, so the challenge check
+            // alone would let a late ACK of a packet sent on the abandoned path through, and its
+            // delivery rate, measured against this path's counter, would inflate the estimate.
             self.path.congestion.on_ack(
                 now,
                 info.time_sent,
