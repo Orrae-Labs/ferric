@@ -433,3 +433,25 @@ fn early_data_keys_do_not_stay() {
     let after = pair.server_conn_mut(server_ch).stats().frame_rx.ping;
     assert_eq!(after, before);
 }
+
+/// RFC 9000 section 8.2.1: a path that was validated with a small datagram is validated again
+/// with one of 1200 bytes.
+#[test]
+fn small_path_validation_is_repeated() {
+    let _guard = subscribe();
+    for (size, count) in [(SMALL, 2), (1200, 1)] {
+        let mut pair = Pair::default();
+        let (client_ch, server_ch) = pair.connect();
+        pair.drive();
+        pair.client.addr = some_address(size);
+        let (now, client) = (pair.time, pair.client.addr);
+        let packet = pair
+            .client_conn_mut(client_ch)
+            .encode_packet(now, SpaceId::Data, PING, size);
+        pair.server.inbound.push_back((now, None, packet));
+        pair.drive();
+        let stats = pair.client_conn_mut(client_ch).stats();
+        assert_eq!(stats.frame_rx.path_challenge, count);
+        assert_eq!(pair.server_conn_mut(server_ch).remote_address(), client);
+    }
+}

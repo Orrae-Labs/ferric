@@ -9,6 +9,26 @@ use super::{
 };
 use crate::{Duration, Instant, TIMER_GRANULARITY, TransportConfig, congestion, packet::SpaceId};
 
+/// What we send in `PATH_CHALLENGE` frames to validate a path
+#[derive(Clone, Copy)]
+pub(super) struct Challenge {
+    pub(super) token: u64,
+    /// Whether a packet should be sent for it
+    pub(super) is_pending: bool,
+    /// Whether the amplification limit kept it from being sent in a datagram of full size
+    pub(super) is_small: bool,
+}
+
+impl Challenge {
+    pub(super) const fn new(token: u64) -> Self {
+        Self {
+            token,
+            is_pending: true,
+            is_small: false,
+        }
+    }
+}
+
 /// Description of a particular network path
 pub(super) struct PathData {
     pub(super) remote: SocketAddr,
@@ -19,8 +39,7 @@ pub(super) struct PathData {
     pub(super) congestion: Box<dyn congestion::Controller>,
     /// Pacing state
     pub(super) pacing: Pacer,
-    pub(super) challenge: Option<u64>,
-    pub(super) challenge_pending: bool,
+    pub(super) challenge: Option<Challenge>,
     /// Whether we're certain the peer can both send and receive on this address
     ///
     /// Initially equal to `use_stateless_retry` for servers, and becomes false again on every
@@ -72,7 +91,6 @@ impl PathData {
             ),
             congestion,
             challenge: None,
-            challenge_pending: false,
             validated: false,
             total_sent: 0,
             total_recvd: 0,
@@ -113,7 +131,6 @@ impl PathData {
             sending_ecn: true,
             congestion,
             challenge: None,
-            challenge_pending: false,
             validated: false,
             total_sent: 0,
             total_recvd: 0,
@@ -151,6 +168,11 @@ impl PathData {
         self.total_recvd
             .saturating_mul(3)
             .saturating_sub(self.total_sent)
+    }
+
+    /// Whether a packet should be sent to validate this path
+    pub(super) fn is_challenge_pending(&self) -> bool {
+        self.challenge.is_some_and(|challenge| challenge.is_pending)
     }
 
     /// Returns the path's current MTU

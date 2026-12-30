@@ -1641,7 +1641,7 @@ fn migration() {
     );
 
     // Assert that the client's response to the PATH_CHALLENGE was an IMMEDIATE_ACK, instead of a
-    // second ping
+    // second ping. There are two, because the ping was too small for a PATH_CHALLENGE of full size.
     let client_stats_after_migrate = pair.client_conn_mut(client_ch).stats();
     assert_eq!(
         client_stats_after_migrate.frame_tx.ping - client_stats_after_connect.frame_tx.ping,
@@ -1650,7 +1650,7 @@ fn migration() {
     assert_eq!(
         client_stats_after_migrate.frame_tx.immediate_ack
             - client_stats_after_connect.frame_tx.immediate_ack,
-        1
+        2
     );
 }
 

@@ -63,7 +63,7 @@ use packet_crypto::{PrevCrypto, ZeroRttCrypto};
 
 mod paths;
 pub use paths::RttEstimator;
-use paths::{PathData, PathResponse, PathResponses};
+use paths::{Challenge, PathData, PathResponse, PathResponses};
 
 mod send_buffer;
 
@@ -1043,11 +1043,11 @@ impl Connection {
     /// Send `PATH_CHALLENGE` for a previous path if necessary
     fn send_path_challenge(&mut self, now: Instant, buf: &mut Vec<u8>) -> Option<Transmit> {
         let (prev_cid, prev_path) = self.prev_path.as_mut()?;
-        if !prev_path.challenge_pending {
+        let challenge = prev_path.challenge.as_mut()?;
+        if !mem::take(&mut challenge.is_pending) {
             return None;
         }
-        prev_path.challenge_pending = false;
-        let token = prev_path.challenge?;
+        let token = challenge.token;
         let destination = prev_path.remote;
         let dst_cid = *prev_cid;
         debug_assert_eq!(
@@ -1265,7 +1265,6 @@ impl Connection {
                         self.path = prev;
                     }
                     self.path.challenge = None;
-                    self.path.challenge_pending = false;
                 }
                 Timer::Pacing => trace!("pacing timer expired"),
                 Timer::PushNewCid => {
@@ -2902,7 +2901,7 @@ impl Connection {
                 self.process_path_challenge(number, payload_len, token, remote);
             }
             Frame::PathResponse(token) => {
-                self.process_path_response(token, remote);
+                self.process_path_response(now, token, remote);
             }
             Frame::MaxData(bytes) => {
                 self.streams.received_max_data(bytes);
@@ -3141,15 +3140,24 @@ impl Connection {
     }
 
     /// The peer answers our `PATH_CHALLENGE`
-    fn process_path_response(&mut self, token: u64, remote: SocketAddr) {
-        if self.path.challenge == Some(token) && remote == self.path.remote {
+    fn process_path_response(&mut self, now: Instant, token: u64, remote: SocketAddr) {
+        if let Some(challenge) = self.path.challenge
+            && challenge.token == token
+            && remote == self.path.remote
+        {
+            self.path.validated = true;
+            if challenge.is_small {
+                trace!("validating whether the new path takes datagrams of full size");
+                self.path.challenge = Some(Challenge::new(self.rng.random()));
+                self.timers
+                    .set(Timer::PathValidation, now + 3 * self.pto(SpaceId::Data));
+                return;
+            }
             trace!("new path validated");
             self.timers.stop(Timer::PathValidation);
             self.path.challenge = None;
-            self.path.validated = true;
             if let Some((_, ref mut prev_path)) = self.prev_path {
                 prev_path.challenge = None;
-                prev_path.challenge_pending = false;
             }
         } else {
             debug!(token, "ignoring invalid PATH_RESPONSE");
@@ -3177,16 +3185,14 @@ impl Connection {
                 &self.config,
             )
         };
-        new_path.challenge = Some(self.rng.random());
-        new_path.challenge_pending = true;
+        new_path.challenge = Some(Challenge::new(self.rng.random()));
         let prev_pto = self.pto(SpaceId::Data);
 
         let mut prev = mem::replace(&mut self.path, new_path);
         self.datagrams().drop_oversized();
         // Don't clobber the original path if the previous one hasn't been validated yet
         if prev.challenge.is_none() {
-            prev.challenge = Some(self.rng.random());
-            prev.challenge_pending = true;
+            prev.challenge = Some(Challenge::new(self.rng.random()));
             // We haven't updated the remote CID yet, this captures the remote CID we were using on
             // the previous path.
             self.prev_path = Some((self.rem_cids.active(), prev));
@@ -3388,9 +3394,12 @@ impl Connection {
         // PATH_CHALLENGE
         if buf.len() + 9 < max_size {
             // Transmit challenges with every outgoing frame on an unvalidated path
-            if let Some(token) = self.path.challenge {
+            let is_small = self.path.amplification_budget() < u64::from(MIN_INITIAL_SIZE);
+            if let Some(challenge) = &mut self.path.challenge {
                 // But only send a packet solely for that purpose at most once
-                self.path.challenge_pending = false;
+                challenge.is_pending = false;
+                challenge.is_small |= is_small;
+                let token = challenge.token;
                 sent.non_retransmits = true;
                 sent.requires_padding = true;
                 trace!("PATH_CHALLENGE {:08x}", token);
@@ -3878,11 +3887,11 @@ impl Connection {
     /// See also `self.space(SpaceId::Data).can_send()`
     fn can_send_1rtt(&self, max_size: usize) -> bool {
         self.streams.can_send_stream_data()
-            || self.path.challenge_pending
+            || self.path.is_challenge_pending()
             || self
                 .prev_path
                 .as_ref()
-                .is_some_and(|(_, x)| x.challenge_pending)
+                .is_some_and(|(_, x)| x.is_challenge_pending())
             || !self.path_responses.is_empty()
             || self.datagrams.outgoing.can_send_1rtt(max_size)
     }
