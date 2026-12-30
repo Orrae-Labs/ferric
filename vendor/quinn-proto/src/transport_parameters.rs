@@ -477,7 +477,7 @@ impl TransportParameters {
                 TransportParameterId::ReservedTransportParameter => r.advance(len),
                 $(TransportParameterId::$id => {
                     let value = r.get::<VarInt>()?;
-                    if len != value.size() || got.$name { return Err(Error::Malformed); }
+                    if got.$name { return Err(Error::Malformed); }
                     params.$name = value;
                     got.$name = true;
                 })*
@@ -956,6 +956,29 @@ mod test {
         buf.write_var(TransportParameterId::MinAckDelayDraft07 as u64);
         buf.write_var(1);
         buf.write(VarInt::from_u32(2));
+        assert_eq!(
+            TransportParameters::read(Side::Server, &mut buf.as_slice()),
+            Err(Error::Malformed)
+        );
+    }
+
+    /// RFC 9000 section 16: only the type of a frame needs the shortest encoding
+    #[test]
+    fn read_longer_encoding() {
+        let mut buf = Vec::new();
+        buf.write_var(TransportParameterId::InitialMaxData as u64);
+        buf.write_var(4);
+        buf.extend_from_slice(&[0x80, 0, 0, 5]);
+        let params = TransportParameters::read(Side::Server, &mut buf.as_slice()).unwrap();
+        assert_eq!(params.initial_max_data, VarInt::from_u32(5));
+    }
+
+    #[test]
+    fn read_wrong_length() {
+        let mut buf = Vec::new();
+        buf.write_var(TransportParameterId::InitialMaxData as u64);
+        buf.write_var(4);
+        buf.extend_from_slice(&[5, 0, 0, 0]);
         assert_eq!(
             TransportParameters::read(Side::Server, &mut buf.as_slice()),
             Err(Error::Malformed)

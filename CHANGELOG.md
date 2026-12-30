@@ -841,6 +841,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A repeated reset of a QUIC stream does not end the connection**: when an acknowledgment got lost, the peer sent its reset of a stream again. If other streams had used the receive window in the meantime, the server counted the data of the stream a second time and closed the connection.
 - **A reset HTTP/3 stream returns its window once**: when a client reset a stream whose data was not read, and the server then stopped the stream, the unread bytes were added to the receive window of the connection twice.
 - **Repeated QUIC transport parameters are refused**: two of the parameters could be sent twice without an error (RFC 9000 section 7.4).
+- **HTTP/3 accepts every encoding of a number in the transport parameters**: a client that wrote a number with more bytes than necessary could not connect, although RFC 9000 section 16 allows it.
 
 #### HTTP basic authentication
 
