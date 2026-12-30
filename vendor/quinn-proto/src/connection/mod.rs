@@ -198,6 +198,8 @@ pub struct Connection {
     timers: TimerTable,
     /// Number of packets received which could not be authenticated
     authentication_failures: u64,
+    /// Authenticated 1-RTT packets that wait for the end of the handshake
+    early_1rtt: Vec<EarlyPacket>,
     /// Why the connection was lost, if it has been
     error: Option<ConnectionError>,
     /// Identifies Data-space packet numbers to skip. Not used in earlier spaces.
@@ -322,6 +324,7 @@ impl Connection {
             idle_timeout: negotiate_max_idle_timeout(config.max_idle_timeout, None),
             timers: TimerTable::default(),
             authentication_failures: 0,
+            early_1rtt: Vec::new(),
             error: None,
             packet_number_filter: packet_number_filter(&config, &mut rng),
             path_responses: PathResponses::default(),
@@ -2428,23 +2431,78 @@ impl Connection {
                 if self.discards(&packet.header, number) {
                     return;
                 }
-
-                if !self.state.is_closed() {
-                    let spin_bit = matches!(packet.header, Header::Short { spin: true, .. });
-                    self.on_packet_authenticated(
-                        now,
-                        packet.header.space(),
+                if self.state.is_handshake() && packet.header.is_short() {
+                    self.keep_early_packet(EarlyPacket {
+                        remote,
                         ecn,
                         number,
-                        spin_bit,
-                        packet.header.is_1rtt(),
-                    );
+                        packet,
+                    });
+                    return;
                 }
 
-                self.process_decrypted_packet(now, remote, number, packet)
+                self.process_authenticated_packet(now, remote, ecn, number, packet)
             }
         };
         self.finish_packet(now, remote, result, before);
+
+        if !self.state.is_handshake() {
+            self.process_early_packets(now);
+        }
+    }
+
+    fn process_authenticated_packet(
+        &mut self,
+        now: Instant,
+        remote: SocketAddr,
+        ecn: Option<EcnCodepoint>,
+        number: Option<u64>,
+        packet: Packet,
+    ) -> Result<(), ConnectionError> {
+        if !self.state.is_closed() {
+            let spin_bit = matches!(packet.header, Header::Short { spin: true, .. });
+            self.on_packet_authenticated(
+                now,
+                packet.header.space(),
+                ecn,
+                number,
+                spin_bit,
+                packet.header.is_1rtt(),
+            );
+        }
+        self.process_decrypted_packet(now, remote, number, packet)
+    }
+
+    /// Keeps a 1-RTT packet that overtook the last handshake packet of the client
+    ///
+    /// A server has the keys for it, but may use its content only after the handshake (RFC 9001
+    /// section 5.7).
+    fn keep_early_packet(&mut self, packet: EarlyPacket) {
+        if self.early_1rtt.len() < MAX_EARLY_1RTT_PACKETS {
+            trace!("keeping short packet during handshake");
+            self.early_1rtt.push(packet);
+        } else {
+            trace!("dropping short packet during handshake");
+        }
+    }
+
+    fn process_early_packets(&mut self, now: Instant) {
+        for early in mem::take(&mut self.early_1rtt) {
+            if self.state.is_closed() {
+                return;
+            }
+            let _guard = trace_span!("recv", space = ?SpaceId::Data, pn = early.number).entered();
+            trace!("processing packet kept during handshake");
+            let before = StateBefore::of(&self.state);
+            let result = self.process_authenticated_packet(
+                now,
+                early.remote,
+                early.ecn,
+                early.number,
+                early.packet,
+            );
+            self.finish_packet(now, early.remote, result, before);
+        }
     }
 
     /// Changes the state of the connection according to the `result` of a packet
@@ -2497,11 +2555,7 @@ impl Connection {
             debug!("discarding possible duplicate packet");
             return true;
         }
-        if self.state.is_handshake() && header.is_short() {
-            // TODO: SHOULD buffer these to improve reordering tolerance.
-            trace!("dropping short packet during handshake");
-            return true;
-        }
+
         if let Header::Initial(InitialHeader { token, .. }) = header
             && self.side.is_client()
             && !token.is_empty()
@@ -4413,6 +4467,17 @@ const fn ack_delay(delay: u64, exponent: u64) -> Duration {
 const fn get_max_ack_delay(params: &TransportParameters) -> Duration {
     Duration::from_micros(params.max_ack_delay.0 * 1000)
 }
+
+/// An authenticated 1-RTT packet that arrived before the end of the handshake
+struct EarlyPacket {
+    remote: SocketAddr,
+    ecn: Option<EcnCodepoint>,
+    number: Option<u64>,
+    packet: Packet,
+}
+
+/// How many [`EarlyPacket`]s a connection keeps
+const MAX_EARLY_1RTT_PACKETS: usize = 16;
 
 // Prevents overflow and improves behavior in extreme circumstances
 const MAX_BACKOFF_EXPONENT: u32 = 16;

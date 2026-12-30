@@ -2084,13 +2084,25 @@ fn handshake_1rtt_handling() {
     pair.client_send(client_ch, s).write(MSG).unwrap();
     pair.client_send(client_ch, s).finish().unwrap();
     pair.client.drive(pair.time, pair.server.addr);
+    let early = pair.client.outbound.len();
 
-    // Add the handshake flight back on.
+    // Add the handshake flight back on, and deliver only the 1-RTT data first.
     pair.client.finish_delay();
+    pair.drive_client();
+    let rest = pair.server.inbound.split_off(early);
+    let received = pair.server_conn_mut(server_ch).stats().udp_rx.datagrams;
+    pair.drive_server();
+    // The client is not authenticated yet, so its data must not be used (RFC 9001 section 5.7)
+    let server = pair.server_conn_mut(server_ch);
+    assert_eq!(server.stats().udp_rx.datagrams, received + early as u64);
+    assert!(server.is_handshaking());
+    assert_matches!(pair.server_streams(server_ch).accept(Dir::Uni), None);
 
+    pair.server.inbound.extend(rest);
     pair.drive();
 
-    assert!(pair.client_conn_mut(client_ch).stats().path.lost_packets != 0);
+    // Nothing had to be sent again
+    assert_eq!(pair.client_conn_mut(client_ch).stats().path.lost_packets, 0);
     let mut recv = pair.server_recv(server_ch, s);
     let mut chunks = recv.read().unwrap();
     assert_matches!(
