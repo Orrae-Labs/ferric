@@ -895,6 +895,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A handshake error names the ACME error of its own hostname**: all hostnames of an on-demand host block shared one error, and it stayed after a later order succeeded. The "Possible cause" of a failed TLS handshake is now that of the requested hostname, until it has a certificate.
 - **No failed handshakes while Ferric installs an ACME certificate**: a TLS handshake that arrived at the moment when Ferric replaced a certificate, or added a hostname or a challenge, got no certificate.
 - **A huge `Retry-After` from a CA does not stop ACME**: a number of seconds that the clock cannot hold ended the background task, and Ferric issued and renewed no certificates until the next reload.
+- **A reload waits for on-demand certificate requests**: the ACME task of the old configuration counted as ended while it still handled on-demand requests, and nothing stopped one that hung.
 
 #### Configuration formatter
 

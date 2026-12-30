@@ -526,7 +526,7 @@ const MAX_CONCURRENT_ORDERS: usize = 4;
 /// Runs the ACME provisioning loop for both eager and on-demand configs.
 ///
 /// Once `drain` is cancelled (on reload), it starts no new orders and returns
-/// after the one in progress.
+/// after those in progress, also those of on-demand requests.
 async fn run_acme_background_task(
     configs: Arc<RwLock<Vec<crate::config::AcmeConfig>>>,
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
@@ -567,30 +567,42 @@ async fn run_acme_background_task(
 
     let accepted = AcceptedConfigs::default();
 
-    // Don't spawn on-demand request loop task when config struct is empty
-    if !on_demand_configs.is_empty() {
-        tokio::spawn(run_on_demand_request_loop(
-            on_demand_rx,
-            requests,
-            OnDemandContext {
-                on_demand_configs,
-                shared,
-                accepted: accepted.clone(),
-                cache_writes: tokio::sync::Mutex::new(()),
-                drain: drain.clone(),
-                event_sink: event_sink.clone(),
-            },
-        ));
-    }
+    let on_demand = async {
+        if on_demand_configs.is_empty() {
+            return;
+        }
+        let context = OnDemandContext {
+            on_demand_configs,
+            shared,
+            accepted: accepted.clone(),
+            cache_writes: tokio::sync::Mutex::new(()),
+            drain: drain.clone(),
+            event_sink: event_sink.clone(),
+        };
+        run_on_demand_request_loop(on_demand_rx, requests, context).await;
+    };
+    let provisioning = run_provisioning_loop(
+        &configs,
+        &accepted,
+        &challenge_cache_dirs,
+        &drain,
+        &event_sink,
+    );
+    tokio::join!(on_demand, provisioning);
+}
 
-    // Sleep for 2ms to ensure configurations are loaded
-    tokio::time::sleep(tokio::time::Duration::from_millis(2)).await;
-
+/// Provisions the certificates of all configs in cycles, until `drain` is
+/// cancelled. A cycle takes over the `accepted` configs of on-demand requests.
+async fn run_provisioning_loop(
+    configs: &RwLock<Vec<crate::config::AcmeConfig>>,
+    accepted: &AcceptedConfigs,
+    challenge_cache_dirs: &parking_lot::RwLock<Vec<std::path::PathBuf>>,
+    drain: &CancellationToken,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
+) {
     let mut old_config_count = 0;
 
-    // Main provisioning loop
     loop {
-        // Provision certificates for all eager configs
         {
             let mut configs_guard = configs.write().await;
             configs_guard.append(&mut accepted.lock());
@@ -598,7 +610,7 @@ async fn run_acme_background_task(
                 old_config_count = configs_guard.len();
 
                 emit_log(
-                    &event_sink,
+                    event_sink,
                     LogLevel::Debug,
                     "ACME provisioning cycle started",
                     &format!(
@@ -624,7 +636,7 @@ async fn run_acme_background_task(
                 if drain.is_cancelled() {
                     return;
                 }
-                provision_and_report(config, &event_sink).await;
+                provision_and_report(config, event_sink).await;
             })
             .await;
             drop(configs_guard);
@@ -1672,5 +1684,45 @@ mod tests {
         .await
         .unwrap();
         task.abort();
+    }
+
+    // Requirement: the background task ends after the on-demand requests that it
+    // already handles, so that a reload waits for them and can cancel them.
+    #[tokio::test]
+    async fn a_drain_waits_for_running_on_demand_requests() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let block = on_demand_block("*.example.com", 443);
+        let on_demand_config = on_demand_config(block.clone(), &format!("http://{address}/ask"));
+        let shared = on_demand_context(vec![]).shared;
+        let (tx, rx) = async_channel::bounded(1);
+        tx.try_send(OnDemandRequest {
+            sni_hostname: "host.example.com".to_string(),
+            block,
+        })
+        .unwrap();
+        let drain = CancellationToken::new();
+        let task = tokio::spawn(run_acme_background_task(
+            Arc::new(RwLock::new(Vec::new())),
+            rx,
+            vec![on_demand_config],
+            shared,
+            Arc::default(),
+            drain.clone(),
+            Arc::new(CompositeEventSink::new(vec![])),
+        ));
+
+        let (request, _) = listener.accept().await.unwrap();
+        drain.cancel();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!task.is_finished());
+
+        // The approval request fails without an answer.
+        drop(request);
+        drop(listener);
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
