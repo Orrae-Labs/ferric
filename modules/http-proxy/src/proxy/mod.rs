@@ -49,6 +49,11 @@ pub(crate) use self::connect::{ProxiedConnection, build_proxy_protocol_header};
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
+pub(crate) use self::request::upgrade_protocols;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) use self::tls::UpstreamTls;
 
 const LOG_TARGET: &str = "ferric-http-proxy";

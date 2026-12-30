@@ -77,6 +77,11 @@ impl ferric_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
             }
         };
 
+        if ctx.req.as_ref().is_some_and(asks_for_no_tunnel) {
+            ctx.res = Some(HttpResponse::BuiltinError(501, None));
+            return Ok(StageOutcome::Stop);
+        }
+
         if let Some(response) = ctx.req.as_mut().and_then(answer_as_last_recipient) {
             ctx.res = Some(response);
             return Ok(StageOutcome::Stop);
@@ -169,6 +174,17 @@ impl ferric_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
     ) -> Result<(), ferric_core::pipeline::PipelineError> {
         Ok(())
     }
+}
+
+/// Whether a request is an extended CONNECT for a protocol that Ferric does not pass
+/// on, such as another version of HTTP. RFC 9220 section 3 recommends 501 for it. An
+/// HTTP/1.1 client only offers its protocols, and gets an ordinary response.
+fn asks_for_no_tunnel(request: &HttpRequest) -> bool {
+    request
+        .extensions()
+        .get::<zincio_http::Protocol>()
+        .is_some()
+        && crate::proxy::upgrade_protocols(request.headers()).is_none()
 }
 
 /// The response to a request whose `Max-Forwards` does not allow it to be sent

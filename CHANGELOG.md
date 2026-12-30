@@ -478,6 +478,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A flapping upstream doesn't flood the log**: the single changes of its circuit were logged in spite of the documentation.
 - **Hosts that share a backend each get their own `max_fails`**: a host with a low `max_fails` could keep the circuit of a host with a higher one from opening.
 - **`body_match` with `method HEAD` is a configuration error**: Ferric ignored `body_match`, because a response to `HEAD` has no body, so the check passed without a look at the text.
+- **Extended CONNECT for another version of HTTP gets `501`**: if an HTTP/2 or HTTP/3 client asked for a tunnel with the protocol `h2c`, `h2` or `HTTP`, Ferric sent its request to the backend as a `GET`. It now answers `501`, and the backend gets nothing.
 
 #### Forward proxy
 

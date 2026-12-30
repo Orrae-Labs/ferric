@@ -1119,3 +1119,29 @@ fn a_tunnel_stays_open_beside_other_requests() {
         backend.take_asked();
     }
 }
+
+// Requirement: an extended CONNECT for a protocol that Ferric does not pass on gets 501
+// (RFC 9220 section 3), and the backend gets no request. `:protocol` belongs to CONNECT
+// only (RFC 8441 section 4).
+#[test]
+fn a_tunnel_of_another_http_version_is_refused() {
+    let lab = Lab::new();
+    let http2 = TunnelBackend::start(None, true);
+    let http3 =
+        super::http3_backend::Backend::start(&lab, super::http3_backend::Options::default());
+    let identity = lab.ca.client("edge");
+    let http3_proxy = super::upstream(&http3.url(), &lab.ca, &identity, "");
+    for proxy in [
+        format!("upstream \"http://{}\"\nhttp2_only", http2.address),
+        format!("upstream \"http://{}\"", http2.address),
+        format!("http3_only\n{http3_proxy}"),
+    ] {
+        let (port, _edge) = http2_edge(&lab, &proxy);
+        for protocol in ["h2c", "HTTP", "h2"] {
+            let (response, _stream) = block_on(open(port, protocol, "/"));
+            assert_eq!(response.status(), 501, "{protocol} {proxy}");
+        }
+    }
+    assert_eq!(http2.take_asked().len(), 0);
+    assert!(http3.seen().is_empty());
+}

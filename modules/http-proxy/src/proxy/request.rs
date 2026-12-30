@@ -101,7 +101,11 @@ fn strip_aliases(headers: &mut http::HeaderMap, config: &ProxyConfig) {
 ///
 /// Requests on a connection that a backend switched to HTTP/2 would pass
 /// through a tunnel, where Ferric applies no rules to them.
-pub(super) fn upgrade_protocols(headers: &http::HeaderMap) -> Option<HeaderValue> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn upgrade_protocols(headers: &http::HeaderMap) -> Option<HeaderValue> {
     let is_token = |name: &[u8]| HeaderName::from_bytes(name).is_ok();
     let protocols = elements_of_lines(headers.get_all(http::header::UPGRADE))
         .into_iter()

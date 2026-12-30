@@ -685,6 +685,7 @@ Upgrades, such as WebSocket, work between all versions that the client and the b
 | HTTP/3   | Extended CONNECT (RFC 9220), if [`h3_enable_connect_protocol`](/docs/configuration/server/host#http2-and-http3-tuning) is set | As for HTTP/2 | Extended CONNECT |
 
 - An HTTP/2 or HTTP/3 backend has to announce extended CONNECT. Each attempt waits for that at most the `connection_timeout`, or 10 seconds with `connection_timeout false`. If an HTTP/2 backend does not announce it, Ferric opens an HTTP/1.1 connection for the upgrade, provided that the upstream uses `https://` and `http2`. With `http2_only` or `http3_only`, or with `http2` and an `http://` upstream, the client gets `502`, and the log says that the backend does not support upgrades. This does not count as a failure of the backend.
+- Ferric does not pass on upgrades to another version of HTTP, such as `h2c`. An extended CONNECT for one gets `501`.
 - Only the reverse proxy opens such a tunnel. If another module answers an extended CONNECT with a success, such as with a static file, the client gets `501`, and Ferric logs a warning.
 - An HTTP/2 or HTTP/3 backend does not get the `Sec-WebSocket-Key` of the client. Ferric computes the `Sec-WebSocket-Accept` for an HTTP/1.1 client, and answers `400` if the client sent no valid key.
 - For an HTTP/2 or HTTP/3 client, Ferric does the WebSocket handshake with an HTTP/1.1 backend itself. The `101` of the backend needs `Upgrade: websocket`, `Connection: Upgrade` and the right `Sec-WebSocket-Accept`. Otherwise the client gets `502`.
