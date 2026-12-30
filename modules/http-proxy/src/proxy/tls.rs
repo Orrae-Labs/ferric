@@ -1,12 +1,12 @@
 use std::sync::{Arc, OnceLock};
 
+use ferric_observability::log_output::with_causes;
 use ferric_tls::builder::client_config_builder;
 use ferric_tls::client::{ResumingClient, unverified_client_config_builder};
 use rustls::{ClientConfig, RootCertStore};
 
 use crate::config::tls_files::{TlsFileStore, TlsFiles};
 use crate::recent::RecentCache;
-use crate::types::error::with_causes;
 use crate::types::upstream::{CaBundle, MtlsCredentials, ServerVerification, UpstreamProtocol};
 
 /// All settings of a TLS client. Connections share sessions only if these are

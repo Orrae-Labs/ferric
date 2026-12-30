@@ -13,10 +13,10 @@ use tokio::time::timeout_at;
 
 use ferric_core::cast::usize_to_f64;
 use ferric_core::config::ServerConfigurationBlock;
+use ferric_observability::log_output::with_causes;
 
 use crate::proxy::UpstreamTls;
 use crate::types::dns_cache::DnsCaches;
-use crate::types::error::with_causes;
 use crate::types::health::{
     HealthCheckStateMap, HealthTransition, ProbeVerdict, UpstreamHealthCheckConfig,
 };
