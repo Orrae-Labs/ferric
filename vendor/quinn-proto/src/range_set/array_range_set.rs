@@ -57,94 +57,94 @@ impl ArrayRangeSet {
     }
 
     #[cfg(test)]
-    pub(crate) fn contains(&self, x: u64) -> bool {
+    pub(crate) fn contains(&self, value: u64) -> bool {
         for range in &self.0 {
-            if range.start > x {
-                // We only get here if there was no prior range that contained x
+            if range.start > value {
+                // We only get here if there was no prior range that contained value
                 return false;
-            } else if range.contains(&x) {
+            } else if range.contains(&value) {
                 return true;
             }
         }
         false
     }
 
-    pub(crate) fn insert_one(&mut self, x: u64) -> bool {
-        self.insert(x..x + 1)
+    pub(crate) fn insert_one(&mut self, value: u64) -> bool {
+        self.insert(value..value + 1)
     }
 
-    pub(crate) fn insert(&mut self, x: Range<u64>) -> bool {
+    pub(crate) fn insert(&mut self, added: Range<u64>) -> bool {
         let mut result = false;
 
-        if x.is_empty() {
-            // Don't try to deal with ranges where x.end <= x.start
+        if added.is_empty() {
+            // Don't try to deal with ranges where added.end <= added.start
             return false;
         }
 
-        let mut idx = 0;
-        while let Some(range) = self.0.get_mut(idx) {
-            if range.start > x.end {
+        let mut index = 0;
+        while let Some(range) = self.0.get_mut(index) {
+            if range.start > added.end {
                 // The range is fully before this range and therefore not extensible.
                 // Add a new range to the left
-                self.0.insert(idx, x);
+                self.0.insert(index, added);
                 return true;
-            } else if range.start > x.start {
+            } else if range.start > added.start {
                 // The new range starts before this range but overlaps.
                 // Extend the current range to the left
                 // Note that we don't have to merge a potential left range, since
                 // this case would have been captured by merging the right range
                 // in the previous loop iteration
                 result = true;
-                range.start = x.start;
+                range.start = added.start;
             }
 
             // At this point we have handled all parts of the new range which
             // are in front of the current range. Now we handle everything from
             // the start of the current range
 
-            if x.end <= range.end {
+            if added.end <= range.end {
                 // Fully contained
                 return result;
-            } else if x.start <= range.end {
+            } else if added.start <= range.end {
                 // Extend the current range to the end of the new range.
                 // Since it's not contained it must be bigger
                 let start = range.start;
-                let mut end = x.end;
+                let mut end = added.end;
 
                 // Merge all follow-up ranges which overlap
-                while let Some(next) = self.0.get(idx + 1)
+                while let Some(next) = self.0.get(index + 1)
                     && end >= next.start
                 {
                     end = end.max(next.end);
-                    self.0.remove(idx + 1);
+                    self.0.remove(index + 1);
                 }
-                self.replace(idx, start..end);
+                self.replace(index, start..end);
 
                 return true;
             }
 
-            idx += 1;
+            index += 1;
         }
 
         // Insert a range at the end
-        self.0.push(x);
+        self.0.push(added);
         true
     }
 
-    pub(crate) fn remove(&mut self, x: Range<u64>) -> bool {
+    pub(crate) fn remove(&mut self, removed: Range<u64>) -> bool {
         let mut result = false;
 
-        if x.is_empty() {
-            // Don't try to deal with ranges where x.end <= x.start
+        if removed.is_empty() {
+            // Don't try to deal with ranges where removed.end <= removed.start
             return false;
         }
 
         let mut idx = 0;
         while let Some(range) = self.0.get(idx).cloned() {
-            if x.end <= range.start {
+            if removed.end <= range.start {
                 // The range is fully before this range
                 return result;
-            } else if x.start >= range.end {
+            } else if removed.start >= range.end {
                 // The range is fully after this range
                 idx += 1;
                 continue;
@@ -153,8 +153,8 @@ impl ArrayRangeSet {
             // The range overlaps with this range
             result = true;
 
-            let left = range.start..x.start;
-            let right = x.end..range.end;
+            let left = range.start..removed.start;
+            let right = removed.end..range.end;
             if left.is_empty() && right.is_empty() {
                 self.0.remove(idx);
             } else if left.is_empty() {
@@ -193,10 +193,10 @@ impl ArrayRangeSet {
 
     #[cfg(test)]
     pub(crate) fn min(&self) -> Option<u64> {
-        self.iter().next().map(|x| x.start)
+        self.iter().next().map(|range| range.start)
     }
 
     pub(crate) fn max(&self) -> Option<u64> {
-        self.iter().next_back().map(|x| x.end - 1)
+        self.iter().next_back().map(|range| range.end - 1)
     }
 }

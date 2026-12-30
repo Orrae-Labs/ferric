@@ -45,22 +45,21 @@ pub enum ConnectionError {
 }
 
 impl From<Close> for ConnectionError {
-    fn from(x: Close) -> Self {
-        match x {
+    fn from(close: Close) -> Self {
+        match close {
             Close::Connection(reason) => Self::ConnectionClosed(reason),
             Close::Application(reason) => Self::ApplicationClosed(reason),
         }
     }
 }
 
-// For compatibility with API consumers
 impl From<ConnectionError> for io::Error {
-    fn from(x: ConnectionError) -> Self {
+    fn from(error: ConnectionError) -> Self {
         use ConnectionError::{
             ApplicationClosed, CidsExhausted, ConnectionClosed, LocallyClosed, Reset, TimedOut,
             TransportError, VersionMismatch,
         };
-        let kind = match x {
+        let kind = match error {
             TimedOut => io::ErrorKind::TimedOut,
             Reset => io::ErrorKind::ConnectionReset,
             ApplicationClosed(_) | ConnectionClosed(_) => io::ErrorKind::ConnectionAborted,
@@ -68,6 +67,6 @@ impl From<ConnectionError> for io::Error {
                 io::ErrorKind::Other
             }
         };
-        Self::new(kind, x)
+        Self::new(kind, error)
     }
 }

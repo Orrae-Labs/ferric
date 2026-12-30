@@ -241,8 +241,8 @@ impl StreamsState {
     }
 
     /// Handle increase to connection-level flow control limit
-    pub(crate) fn received_max_data(&mut self, n: VarInt) {
-        self.max_data = self.max_data.max(n.into());
+    pub(crate) fn received_max_data(&mut self, offset: VarInt) {
+        self.max_data = self.max_data.max(offset.into());
     }
 
     pub(crate) fn received_max_stream_data(

@@ -73,8 +73,8 @@ impl RandomConnectionIdGenerator {
     }
 
     /// Set the lifetime of CIDs created by this generator
-    pub const fn set_lifetime(&mut self, d: Duration) -> &mut Self {
-        self.lifetime = Some(d);
+    pub const fn set_lifetime(&mut self, lifetime: Duration) -> &mut Self {
+        self.lifetime = Some(lifetime);
         self
     }
 }
@@ -127,8 +127,8 @@ impl HashedConnectionIdGenerator {
     }
 
     /// Set the lifetime of CIDs created by this generator
-    pub const fn set_lifetime(&mut self, d: Duration) -> &mut Self {
-        self.lifetime = Some(d);
+    pub const fn set_lifetime(&mut self, lifetime: Duration) -> &mut Self {
+        self.lifetime = Some(lifetime);
         self
     }
 }

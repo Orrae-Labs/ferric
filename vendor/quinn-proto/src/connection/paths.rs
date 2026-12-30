@@ -287,7 +287,10 @@ impl PathResponses {
         /// Arbitrary permissive limit to prevent abuse
         const MAX_PATH_RESPONSES: usize = 16;
         let PathResponse { packet, remote, .. } = response;
-        let existing = self.pending.iter_mut().find(|x| x.remote == remote);
+        let existing = self
+            .pending
+            .iter_mut()
+            .find(|response| response.remote == remote);
         if let Some(existing) = existing {
             // Update a queued response
             if existing.packet <= packet {

@@ -202,12 +202,12 @@ impl CidState {
     }
 
     #[cfg(test)]
-    pub(crate) fn assign_retire_seq(&mut self, v: u64) -> u64 {
+    pub(crate) fn assign_retire_seq(&mut self, retire_prior_to: u64) -> u64 {
         // Cannot retire more CIDs than what have been issued
-        debug_assert!(v <= *self.active_seq.iter().max().unwrap() + 1);
-        let n = v.checked_sub(self.retire_seq).unwrap();
-        self.retire_seq = v;
-        n
+        debug_assert!(retire_prior_to <= *self.active_seq.iter().max().unwrap() + 1);
+        let retired = retire_prior_to.checked_sub(self.retire_seq).unwrap();
+        self.retire_seq = retire_prior_to;
+        retired
     }
 }
 

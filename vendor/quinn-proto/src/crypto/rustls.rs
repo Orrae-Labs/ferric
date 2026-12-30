@@ -18,8 +18,8 @@ use crate::{
 };
 
 impl From<Side> for rustls::Side {
-    fn from(s: Side) -> Self {
-        match s {
+    fn from(side: Side) -> Self {
+        match side {
             Side::Client => Self::Client,
             Side::Server => Self::Server,
         }
@@ -69,13 +69,16 @@ impl crypto::Session for TlsSession {
 
     /// For the rustls `TlsSession`, the `Any` type is `Vec<rustls::pki_types::CertificateDer>`
     fn peer_identity(&self) -> Option<Box<dyn Any>> {
-        self.inner.peer_certificates().map(|v| -> Box<dyn Any> {
-            Box::new(
-                v.iter()
-                    .map(|v| v.clone().into_owned())
-                    .collect::<Vec<CertificateDer<'static>>>(),
-            )
-        })
+        self.inner
+            .peer_certificates()
+            .map(|certificates| -> Box<dyn Any> {
+                Box::new(
+                    certificates
+                        .iter()
+                        .map(|certificate| certificate.clone().into_owned())
+                        .collect::<Vec<CertificateDer<'static>>>(),
+                )
+            })
     }
 
     fn early_crypto(&self) -> Option<(Box<dyn HeaderKey>, Box<dyn crypto::PacketKey>)> {

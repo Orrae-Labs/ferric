@@ -119,19 +119,19 @@ impl<T: Buf> BufExt for T {
 }
 
 pub(crate) trait BufMutExt {
-    fn write<T: Codec>(&mut self, x: T);
-    /// Writes `x` as a [`VarInt`], or its largest value if `x` is larger
+    fn write<T: Codec>(&mut self, value: T);
+    /// Writes `value` as a [`VarInt`], or its largest value if it is larger
     ///
     /// Only the limits of flow control can become that large, and a lower limit is always right.
-    fn write_var(&mut self, x: u64);
+    fn write_var(&mut self, value: u64);
 }
 
 impl<T: BufMut> BufMutExt for T {
-    fn write<U: Codec>(&mut self, x: U) {
-        x.encode(self);
+    fn write<U: Codec>(&mut self, value: U) {
+        value.encode(self);
     }
 
-    fn write_var(&mut self, x: u64) {
-        VarInt::from_u64(x).unwrap_or(VarInt::MAX).encode(self);
+    fn write_var(&mut self, value: u64) {
+        VarInt::from_u64(value).unwrap_or(VarInt::MAX).encode(self);
     }
 }

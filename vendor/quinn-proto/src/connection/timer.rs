@@ -65,10 +65,10 @@ impl TimerTable {
     }
 
     pub(super) fn next_timeout(&self) -> Option<Instant> {
-        self.data.iter().filter_map(|&x| x).min()
+        self.data.iter().filter_map(|&time| time).min()
     }
 
     pub(super) fn is_expired(&self, timer: Timer, after: Instant) -> bool {
-        self.get(timer).is_some_and(|x| x <= after)
+        self.get(timer).is_some_and(|time| time <= after)
     }
 }

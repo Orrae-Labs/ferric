@@ -34,9 +34,9 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl From<Code> for Error {
-    fn from(x: Code) -> Self {
+    fn from(code: Code) -> Self {
         Self {
-            code: x,
+            code,
             frame: None,
             reason: String::new(),
         }

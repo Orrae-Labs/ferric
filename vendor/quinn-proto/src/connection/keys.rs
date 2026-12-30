@@ -167,7 +167,7 @@ impl Connection {
             .crypto
             .as_ref()
             .map(|crypto| &*crypto.packet.local)
-            .or_else(|| self.zero_rtt_crypto.as_ref().map(|x| &*x.packet));
+            .or_else(|| self.zero_rtt_crypto.as_ref().map(|keys| &*keys.packet));
         // If neither Data nor 0-RTT keys are available, make a reasonable tag length guess. As of
         // this writing, all QUIC cipher suites use 16-byte tags. We could return `None` instead,
         // but that would needlessly prevent sending datagrams during 0-RTT.

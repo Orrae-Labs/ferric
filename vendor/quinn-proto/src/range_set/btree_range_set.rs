@@ -17,13 +17,13 @@ impl RangeSet {
         Self::default()
     }
 
-    pub fn contains(&self, x: u64) -> bool {
-        self.pred(x).is_some_and(|(_, end)| end > x)
+    pub fn contains(&self, value: u64) -> bool {
+        self.pred(value).is_some_and(|(_, end)| end > value)
     }
 
-    pub fn insert_one(&mut self, x: u64) -> bool {
-        if let Some((start, end)) = self.pred(x) {
-            match end.cmp(&x) {
+    pub fn insert_one(&mut self, value: u64) -> bool {
+        if let Some((start, end)) = self.pred(value) {
+            match end.cmp(&value) {
                 // Wholly contained
                 Ordering::Greater => {
                     return false;
@@ -31,8 +31,8 @@ impl RangeSet {
                 Ordering::Equal => {
                     // Extend existing
                     self.0.remove(&start);
-                    let mut new_end = x + 1;
-                    if let Some((next_start, next_end)) = self.succ(x)
+                    let mut new_end = value + 1;
+                    if let Some((next_start, next_end)) = self.succ(value)
                         && next_start == new_end
                     {
                         self.0.remove(&next_start);
@@ -44,75 +44,75 @@ impl RangeSet {
                 Ordering::Less => {}
             }
         }
-        let mut new_end = x + 1;
-        if let Some((next_start, next_end)) = self.succ(x)
+        let mut new_end = value + 1;
+        if let Some((next_start, next_end)) = self.succ(value)
             && next_start == new_end
         {
             self.0.remove(&next_start);
             new_end = next_end;
         }
-        self.0.insert(x, new_end);
+        self.0.insert(value, new_end);
         true
     }
 
-    pub fn insert(&mut self, mut x: Range<u64>) -> bool {
-        if x.is_empty() {
+    pub fn insert(&mut self, mut added: Range<u64>) -> bool {
+        if added.is_empty() {
             return false;
         }
-        if let Some((start, end)) = self.pred(x.start) {
-            if end >= x.end {
+        if let Some((start, end)) = self.pred(added.start) {
+            if end >= added.end {
                 // Wholly contained
                 return false;
-            } else if end >= x.start {
+            } else if end >= added.start {
                 // Extend overlapping predecessor
                 self.0.remove(&start);
-                x.start = start;
+                added.start = start;
             }
         }
-        while let Some((next_start, next_end)) = self.succ(x.start) {
-            if next_start > x.end {
+        while let Some((next_start, next_end)) = self.succ(added.start) {
+            if next_start > added.end {
                 break;
             }
             // Overlaps with successor
             self.0.remove(&next_start);
-            x.end = cmp::max(next_end, x.end);
+            added.end = cmp::max(next_end, added.end);
         }
-        self.0.insert(x.start, x.end);
+        self.0.insert(added.start, added.end);
         true
     }
 
-    /// Find closest range to `x` that begins at or before it
-    fn pred(&self, x: u64) -> Option<(u64, u64)> {
+    /// Find closest range to `value` that begins at or before it
+    fn pred(&self, value: u64) -> Option<(u64, u64)> {
         self.0
-            .range((Included(0), Included(x)))
+            .range((Included(0), Included(value)))
             .next_back()
-            .map(|(&x, &y)| (x, y))
+            .map(|(&start, &end)| (start, end))
     }
 
-    /// Find the closest range to `x` that begins after it
-    fn succ(&self, x: u64) -> Option<(u64, u64)> {
+    /// Find the closest range to `value` that begins after it
+    fn succ(&self, value: u64) -> Option<(u64, u64)> {
         self.0
-            .range((Excluded(x), Included(u64::MAX)))
+            .range((Excluded(value), Included(u64::MAX)))
             .next()
-            .map(|(&x, &y)| (x, y))
+            .map(|(&start, &end)| (start, end))
     }
 
-    pub fn remove(&mut self, x: Range<u64>) -> bool {
-        if x.is_empty() {
+    pub fn remove(&mut self, removed: Range<u64>) -> bool {
+        if removed.is_empty() {
             return false;
         }
 
-        let before = match self.pred(x.start) {
-            Some((start, end)) if end > x.start => {
+        let before = match self.pred(removed.start) {
+            Some((start, end)) if end > removed.start => {
                 self.0.remove(&start);
-                if start < x.start {
-                    self.0.insert(start, x.start);
+                if start < removed.start {
+                    self.0.insert(start, removed.start);
                 }
-                if end > x.end {
-                    self.0.insert(x.end, end);
+                if end > removed.end {
+                    self.0.insert(removed.end, end);
                 }
                 // Short-circuit if we cannot possibly overlap with another range
-                if end >= x.end {
+                if end >= removed.end {
                     return true;
                 }
                 true
@@ -120,14 +120,14 @@ impl RangeSet {
             Some(_) | None => false,
         };
         let mut after = false;
-        while let Some((start, end)) = self.succ(x.start) {
-            if start >= x.end {
+        while let Some((start, end)) = self.succ(removed.start) {
+            if start >= removed.end {
                 break;
             }
             after = true;
             self.0.remove(&start);
-            if end > x.end {
-                self.0.insert(x.end, end);
+            if end > removed.end {
+                self.0.insert(removed.end, end);
                 break;
             }
         }

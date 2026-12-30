@@ -41,11 +41,11 @@ impl Connection {
         self.reset_idle_timeout(now, space_id);
         self.permit_idle_reset = true;
         self.receiving_ecn |= ecn.is_some();
-        if let Some(x) = ecn {
+        if let Some(codepoint) = ecn {
             let space = &mut self.spaces[space_id];
-            space.ecn_counters += x;
+            space.ecn_counters += codepoint;
 
-            if x.is_ce() {
+            if codepoint.is_ce() {
                 space.pending_acks.set_immediate_ack_required();
             }
         }
@@ -80,13 +80,13 @@ impl Connection {
             self.timers.stop(Timer::Idle);
             return;
         }
-        let dt = cmp::max(timeout, 3 * self.pto(space));
-        self.timers.set(Timer::Idle, now + dt);
+        let duration = cmp::max(timeout, 3 * self.pto(space));
+        self.timers.set(Timer::Idle, now + duration);
     }
 
     pub(super) fn reset_keep_alive(&mut self, now: Instant) {
         let interval = match self.config.keep_alive_interval {
-            Some(x) if self.state.is_established() => x,
+            Some(interval) if self.state.is_established() => interval,
             _ => return,
         };
         self.timers.set(Timer::KeepAlive, now + interval);
@@ -359,7 +359,7 @@ impl Connection {
             debug!("discarding unexpected packet without protection");
             return true;
         }
-        let is_duplicate = |n| self.spaces[header.space()].dedup.insert(n);
+        let is_duplicate = |number| self.spaces[header.space()].dedup.insert(number);
         if number.is_some_and(is_duplicate) {
             debug!("discarding possible duplicate packet");
             return true;
@@ -463,13 +463,14 @@ impl Connection {
                     trace!("discarding late or forged Version Negotiation");
                     return Ok(());
                 }
-                let supported = packet
-                    .payload
-                    .chunks(4)
-                    .any(|x| match <[u8; 4]>::try_from(x) {
-                        Ok(version) => self.version == u32::from_be_bytes(version),
-                        Err(_) => false,
-                    });
+                let supported =
+                    packet
+                        .payload
+                        .chunks(4)
+                        .any(|version| match <[u8; 4]>::try_from(version) {
+                            Ok(version) => self.version == u32::from_be_bytes(version),
+                            Err(_) => false,
+                        });
                 if supported {
                     return Ok(());
                 }

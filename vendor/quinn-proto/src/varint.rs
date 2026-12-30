@@ -19,18 +19,18 @@ impl VarInt {
 
     /// Construct a `VarInt` infallibly
     #[must_use]
-    pub const fn from_u32(x: u32) -> Self {
-        Self(x as u64)
+    pub const fn from_u32(value: u32) -> Self {
+        Self(value as u64)
     }
 
-    /// Succeeds iff `x` < 2^62
+    /// Succeeds iff `value` < 2^62
     ///
     /// # Errors
     ///
-    /// If `x` is 2^62 or more.
-    pub const fn from_u64(x: u64) -> Result<Self, VarIntBoundsExceeded> {
-        if x < 2u64.pow(62) {
-            Ok(Self(x))
+    /// If `value` is 2^62 or more.
+    pub const fn from_u64(value: u64) -> Result<Self, VarIntBoundsExceeded> {
+        if value <= Self::MAX.0 {
+            Ok(Self(value))
         } else {
             Err(VarIntBoundsExceeded)
         }
@@ -44,12 +44,12 @@ impl VarInt {
 
     /// Compute the number of bytes needed to encode this value
     pub(crate) const fn size(self) -> usize {
-        let x = self.0;
-        if x < 2u64.pow(6) {
+        let value = self.0;
+        if value < 2u64.pow(6) {
             1
-        } else if x < 2u64.pow(14) {
+        } else if value < 2u64.pow(14) {
             2
-        } else if x < 2u64.pow(30) {
+        } else if value < 2u64.pow(30) {
             4
         } else {
             8
@@ -58,50 +58,50 @@ impl VarInt {
 }
 
 impl From<VarInt> for u64 {
-    fn from(x: VarInt) -> Self {
-        x.0
+    fn from(value: VarInt) -> Self {
+        value.0
     }
 }
 
 impl From<u8> for VarInt {
-    fn from(x: u8) -> Self {
-        Self(x.into())
+    fn from(value: u8) -> Self {
+        Self(value.into())
     }
 }
 
 impl From<u16> for VarInt {
-    fn from(x: u16) -> Self {
-        Self(x.into())
+    fn from(value: u16) -> Self {
+        Self(value.into())
     }
 }
 
 impl From<u32> for VarInt {
-    fn from(x: u32) -> Self {
-        Self(x.into())
+    fn from(value: u32) -> Self {
+        Self(value.into())
     }
 }
 
-impl std::convert::TryFrom<u64> for VarInt {
+impl TryFrom<u64> for VarInt {
     type Error = VarIntBoundsExceeded;
-    /// Succeeds iff `x` < 2^62
-    fn try_from(x: u64) -> Result<Self, VarIntBoundsExceeded> {
-        Self::from_u64(x)
+    /// Succeeds iff `value` < 2^62
+    fn try_from(value: u64) -> Result<Self, VarIntBoundsExceeded> {
+        Self::from_u64(value)
     }
 }
 
-impl std::convert::TryFrom<u128> for VarInt {
+impl TryFrom<u128> for VarInt {
     type Error = VarIntBoundsExceeded;
-    /// Succeeds iff `x` < 2^62
-    fn try_from(x: u128) -> Result<Self, VarIntBoundsExceeded> {
-        Self::from_u64(x.try_into().map_err(|_| VarIntBoundsExceeded)?)
+    /// Succeeds iff `value` < 2^62
+    fn try_from(value: u128) -> Result<Self, VarIntBoundsExceeded> {
+        Self::from_u64(value.try_into().map_err(|_| VarIntBoundsExceeded)?)
     }
 }
 
-impl std::convert::TryFrom<usize> for VarInt {
+impl TryFrom<usize> for VarInt {
     type Error = VarIntBoundsExceeded;
-    /// Succeeds iff `x` < 2^62
-    fn try_from(x: usize) -> Result<Self, VarIntBoundsExceeded> {
-        Self::try_from(x as u64)
+    /// Succeeds iff `value` < 2^62
+    fn try_from(value: usize) -> Result<Self, VarIntBoundsExceeded> {
+        Self::try_from(value as u64)
     }
 }
 
@@ -123,33 +123,32 @@ impl fmt::Display for VarInt {
 pub struct VarIntBoundsExceeded;
 
 impl Codec for VarInt {
-    fn decode<B: Buf>(r: &mut B) -> coding::Result<Self> {
-        if !r.has_remaining() {
+    fn decode<B: Buf>(buf: &mut B) -> coding::Result<Self> {
+        if !buf.has_remaining() {
             return Err(UnexpectedEnd);
         }
-        let first = r.get_u8();
+        let first = buf.get_u8();
         // The two highest bits tell how many bytes follow
         let (tag, high) = (first >> 6, u64::from(first & 0b0011_1111));
         let more = (1 << tag) - 1;
-        if r.remaining() < more {
+        if buf.remaining() < more {
             return Err(UnexpectedEnd);
         }
-        Ok(Self((high << (8 * more)) | r.get_uint(more)))
+        Ok(Self((high << (8 * more)) | buf.get_uint(more)))
     }
 
-    fn encode<B: BufMut>(&self, w: &mut B) {
+    fn encode<B: BufMut>(&self, buf: &mut B) {
         debug_assert!(*self <= Self::MAX);
-        let x = self.0;
-        let bytes @ [.., b3, b2, b1, b0] = x.to_be_bytes();
+        let bytes @ [.., b3, b2, b1, b0] = self.0.to_be_bytes();
         // The two highest bits of the first byte tell how many bytes follow
         match self.size() {
-            1 => w.put_u8(b0),
-            2 => w.put_slice(&[0b0100_0000 | b1, b0]),
-            4 => w.put_slice(&[0b1000_0000 | b3, b2, b1, b0]),
+            1 => buf.put_u8(b0),
+            2 => buf.put_slice(&[0b0100_0000 | b1, b0]),
+            4 => buf.put_slice(&[0b1000_0000 | b3, b2, b1, b0]),
             _ => {
                 let [first, rest @ ..] = bytes;
-                w.put_u8(0b1100_0000 | first);
-                w.put_slice(&rest);
+                buf.put_u8(0b1100_0000 | first);
+                buf.put_slice(&rest);
             }
         }
     }

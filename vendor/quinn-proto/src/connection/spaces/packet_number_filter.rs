@@ -52,11 +52,11 @@ impl PacketNumberFilter {
     }
 
     pub(in crate::connection) const fn peek(&self, space: &PacketSpace) -> u64 {
-        let n = space.next_packet_number;
-        if n != self.next_skipped_packet_number {
-            return n;
+        let number = space.next_packet_number;
+        if number != self.next_skipped_packet_number {
+            return number;
         }
-        n + 1
+        number + 1
     }
 
     pub(in crate::connection) fn allocate(
@@ -64,12 +64,12 @@ impl PacketNumberFilter {
         rng: &mut (impl Rng + ?Sized),
         space: &mut PacketSpace,
     ) -> u64 {
-        let n = space.get_tx_number();
-        if n != self.next_skipped_packet_number {
-            return n;
+        let number = space.get_tx_number();
+        if number != self.next_skipped_packet_number {
+            return number;
         }
 
-        trace!("skipping pn {n}");
+        trace!("skipping pn {number}");
         // Skip this packet number, and choose the next one to skip
         self.prev_skipped_packet_number = Some(self.next_skipped_packet_number);
         let next_exponent = self.exponent.saturating_add(1);
@@ -88,7 +88,7 @@ impl PacketNumberFilter {
         if space_id == SpaceId::Data
             && self
                 .prev_skipped_packet_number
-                .is_some_and(|x| range.contains(&x))
+                .is_some_and(|skipped| range.contains(&skipped))
         {
             return Err(TransportError::PROTOCOL_VIOLATION("unsent packet acked"));
         }

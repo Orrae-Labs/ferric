@@ -152,10 +152,10 @@ impl PacketSpace {
     pub(super) fn get_tx_number(&mut self) -> u64 {
         // TODO: Handle packet number overflow gracefully
         assert!(self.next_packet_number < 2u64.pow(62));
-        let x = self.next_packet_number;
+        let number = self.next_packet_number;
         self.next_packet_number += 1;
         self.sent_with_keys += 1;
-        x
+        number
     }
 
     pub(super) fn can_send(&self, streams: &StreamsState) -> SendableFrames {
@@ -218,13 +218,13 @@ impl PacketSpace {
         // packets but don't send ACK-eliciting data for long periods use we must eventually start
         // forgetting about them, although it might also be reasonable to just kill the connection
         // due to weird peer behavior.
-        const MAX_UNACKED_NON_ACK_ELICTING_TAIL: u64 = 1_000;
+        const MAX_UNACKED_NON_ACK_ELICITING_TAIL: u64 = 1_000;
 
         let mut forgotten = None;
         if packet.ack_eliciting {
             self.unacked_non_ack_eliciting_tail = 0;
             self.largest_ack_eliciting_sent = number;
-        } else if self.unacked_non_ack_eliciting_tail > MAX_UNACKED_NON_ACK_ELICTING_TAIL {
+        } else if self.unacked_non_ack_eliciting_tail > MAX_UNACKED_NON_ACK_ELICITING_TAIL {
             let oldest_after_ack_eliciting = self
                 .sent_packets
                 .range((
@@ -257,7 +257,7 @@ impl PacketSpace {
         // The number of non-congestion-controlled (i.e. size == 0) packets in flight at a time
         // should be small, since otherwise congestion control wouldn't be effective. Therefore,
         // this shouldn't need to visit many packets before finishing one way or another.
-        self.sent_packets.values().any(|x| x.size != 0)
+        self.sent_packets.values().any(|packet| packet.size != 0)
     }
 }
 

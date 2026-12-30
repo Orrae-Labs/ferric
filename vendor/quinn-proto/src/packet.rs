@@ -48,11 +48,11 @@ impl PartialDecode {
         let mut buf = io::Cursor::new(bytes);
         let plain_header =
             ProtectedHeader::decode(&mut buf, cid_parser, supported_versions, grease_quic_bit)?;
-        let dgram_len = buf.get_ref().len();
-        let packet_len = plain_header.payload_len().map_or(dgram_len, |len| {
+        let datagram_len = buf.get_ref().len();
+        let packet_len = plain_header.payload_len().map_or(datagram_len, |len| {
             to_usize(buf.position().saturating_add(len))
         });
-        match dgram_len.cmp(&packet_len) {
+        match datagram_len.cmp(&packet_len) {
             Ordering::Equal => Ok((Self { plain_header, buf }, None)),
             Ordering::Less => Err(PacketDecodeError::InvalidHeader(
                 "packet too short to contain payload length",
@@ -183,7 +183,7 @@ impl PartialDecode {
                 let key_phase = buf
                     .get_ref()
                     .first()
-                    .is_some_and(|x| x & KEY_PHASE_BIT != 0);
+                    .is_some_and(|first| first & KEY_PHASE_BIT != 0);
                 Header::Short {
                     spin,
                     key_phase,
@@ -255,7 +255,9 @@ impl Packet {
             | Header::Retry { .. }
             | Header::VersionNegotiate { .. } => LONG_RESERVED_BITS,
         };
-        self.header_data.first().is_some_and(|x| x & mask == 0)
+        self.header_data
+            .first()
+            .is_some_and(|first| first & mask == 0)
     }
 }
 
@@ -266,11 +268,11 @@ pub(crate) struct InitialPacket {
 }
 
 impl From<InitialPacket> for Packet {
-    fn from(x: InitialPacket) -> Self {
+    fn from(packet: InitialPacket) -> Self {
         Self {
-            header: Header::Initial(x.header),
-            header_data: x.header_data,
-            payload: x.payload,
+            header: Header::Initial(packet.header),
+            header_data: packet.header_data,
+            payload: packet.payload,
         }
     }
 }
@@ -305,9 +307,9 @@ pub(crate) enum Header {
 }
 
 impl Header {
-    pub(crate) fn encode(&self, w: &mut Vec<u8>) -> PartialEncode {
+    pub(crate) fn encode(&self, buf: &mut Vec<u8>) -> PartialEncode {
         use Header::{Initial, Long, Retry, Short, VersionNegotiate};
-        let start = w.len();
+        let start = buf.len();
         match *self {
             Initial(InitialHeader {
                 ref dst_cid,
@@ -316,17 +318,17 @@ impl Header {
                 number,
                 version,
             }) => {
-                w.write(u8::from(LongHeaderType::Initial) | number.tag());
-                w.write(version);
-                dst_cid.encode_long(w);
-                src_cid.encode_long(w);
-                w.write_var(token.len() as u64);
-                w.put_slice(token);
-                w.write::<u16>(0); // Placeholder for payload length; see `set_payload_length`
-                number.encode(w);
+                buf.write(u8::from(LongHeaderType::Initial) | number.tag());
+                buf.write(version);
+                dst_cid.encode_long(buf);
+                src_cid.encode_long(buf);
+                buf.write_var(token.len() as u64);
+                buf.put_slice(token);
+                buf.write::<u16>(0); // Placeholder for payload length; see `set_payload_length`
+                number.encode(buf);
                 PartialEncode {
                     start,
-                    header_len: w.len() - start,
+                    header_len: buf.len() - start,
                     pn: Some((number.len(), true)),
                 }
             }
@@ -337,15 +339,15 @@ impl Header {
                 number,
                 version,
             } => {
-                w.write(u8::from(LongHeaderType::Standard(ty)) | number.tag());
-                w.write(version);
-                dst_cid.encode_long(w);
-                src_cid.encode_long(w);
-                w.write::<u16>(0); // Placeholder for payload length; see `set_payload_length`
-                number.encode(w);
+                buf.write(u8::from(LongHeaderType::Standard(ty)) | number.tag());
+                buf.write(version);
+                dst_cid.encode_long(buf);
+                src_cid.encode_long(buf);
+                buf.write::<u16>(0); // Placeholder for payload length; see `set_payload_length`
+                number.encode(buf);
                 PartialEncode {
                     start,
-                    header_len: w.len() - start,
+                    header_len: buf.len() - start,
                     pn: Some((number.len(), true)),
                 }
             }
@@ -354,13 +356,13 @@ impl Header {
                 ref src_cid,
                 version,
             } => {
-                w.write(u8::from(LongHeaderType::Retry));
-                w.write(version);
-                dst_cid.encode_long(w);
-                src_cid.encode_long(w);
+                buf.write(u8::from(LongHeaderType::Retry));
+                buf.write(version);
+                dst_cid.encode_long(buf);
+                src_cid.encode_long(buf);
                 PartialEncode {
                     start,
-                    header_len: w.len() - start,
+                    header_len: buf.len() - start,
                     pn: None,
                 }
             }
@@ -370,17 +372,17 @@ impl Header {
                 ref dst_cid,
                 number,
             } => {
-                w.write(
+                buf.write(
                     FIXED_BIT
                         | if key_phase { KEY_PHASE_BIT } else { 0 }
                         | if spin { SPIN_BIT } else { 0 }
                         | number.tag(),
                 );
-                w.put_slice(dst_cid);
-                number.encode(w);
+                buf.put_slice(dst_cid);
+                number.encode(buf);
                 PartialEncode {
                     start,
-                    header_len: w.len() - start,
+                    header_len: buf.len() - start,
                     pn: Some((number.len(), false)),
                 }
             }
@@ -389,13 +391,13 @@ impl Header {
                 ref dst_cid,
                 ref src_cid,
             } => {
-                w.write(0x80u8 | random);
-                w.write::<u32>(0);
-                dst_cid.encode_long(w);
-                src_cid.encode_long(w);
+                buf.write(0x80u8 | random);
+                buf.write::<u32>(0);
+                dst_cid.encode_long(buf);
+                src_cid.encode_long(buf);
                 PartialEncode {
                     start,
-                    header_len: w.len() - start,
+                    header_len: buf.len() - start,
                     pn: None,
                 }
             }
@@ -563,7 +565,7 @@ pub enum ProtectedHeader {
 impl ProtectedHeader {
     const fn as_initial(&self) -> Option<&ProtectedInitialHeader> {
         match self {
-            Self::Initial(x) => Some(x),
+            Self::Initial(header) => Some(header),
             Self::Long { .. }
             | Self::Retry { .. }
             | Self::Short { .. }
@@ -699,7 +701,7 @@ pub(crate) struct InitialHeader {
     pub(crate) version: u32,
 }
 
-// An encoded packet number
+/// A packet number as it is on the wire, without the bits that the peer knows
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) enum PacketNumber {
     U8(u8),
@@ -709,12 +711,12 @@ pub(crate) enum PacketNumber {
 }
 
 impl PacketNumber {
-    pub(crate) const fn new(n: u64, largest_acked: u64) -> Self {
+    pub(crate) const fn new(number: u64, largest_acked: u64) -> Self {
         // The peer can tell numbers apart that are within half of the range of the encoding. More
         // than 2^31 packets without an acknowledgement do not occur; if they did, the peer could
         // not decrypt the packet.
-        let range = (n - largest_acked).saturating_mul(2);
-        let [.., b3, b2, b1, b0] = n.to_be_bytes();
+        let range = (number - largest_acked).saturating_mul(2);
+        let [.., b3, b2, b1, b0] = number.to_be_bytes();
         if range < 1 << 8 {
             Self::U8(b0)
         } else if range < 1 << 16 {
@@ -736,27 +738,27 @@ impl PacketNumber {
         }
     }
 
-    pub(crate) fn encode<W: BufMut>(self, w: &mut W) {
+    pub(crate) fn encode<W: BufMut>(self, buf: &mut W) {
         use PacketNumber::{U8, U16, U24, U32};
         match self {
-            U8(x) => w.write(x),
-            U16(x) => w.write(x),
-            U24(x) => w.put_uint(u64::from(x), 3),
-            U32(x) => w.write(x),
+            U8(truncated) => buf.write(truncated),
+            U16(truncated) => buf.write(truncated),
+            U24(truncated) => buf.put_uint(u64::from(truncated), 3),
+            U32(truncated) => buf.write(truncated),
         }
     }
 
     /// Decodes the packet number after a header whose first byte is `tag`
-    pub(crate) fn decode<R: Buf>(tag: u8, r: &mut R) -> Result<Self, PacketDecodeError> {
+    pub(crate) fn decode<R: Buf>(tag: u8, buf: &mut R) -> Result<Self, PacketDecodeError> {
         use PacketNumber::{U8, U16, U24, U32};
         Ok(match tag & 0b11 {
-            0b00 => U8(r.get()?),
-            0b01 => U16(r.get()?),
+            0b00 => U8(buf.get()?),
+            0b01 => U16(buf.get()?),
             0b10 => {
-                let high = u32::from(r.get::<u8>()?);
-                U24((high << 16) | u32::from(r.get::<u16>()?))
+                let high = u32::from(buf.get::<u8>()?);
+                U24((high << 16) | u32::from(buf.get::<u16>()?))
             }
-            _ => U32(r.get()?),
+            _ => U32(buf.get()?),
         })
     }
 
@@ -774,16 +776,16 @@ impl PacketNumber {
         // From Appendix A
         use PacketNumber::{U8, U16, U24, U32};
         let truncated = match self {
-            U8(x) => u64::from(x),
-            U16(x) => u64::from(x),
-            U24(x) | U32(x) => u64::from(x),
+            U8(number) => u64::from(number),
+            U16(number) => u64::from(number),
+            U24(number) | U32(number) => u64::from(number),
         };
-        let nbits = self.len() * 8;
-        let win = 1 << nbits;
-        let hwin = win / 2;
-        let mask = win - 1;
-        // The incoming packet number should be greater than expected - hwin and less than or equal
-        // to expected + hwin
+        let bits = self.len() * 8;
+        let window = 1 << bits;
+        let half_window = window / 2;
+        let mask = window - 1;
+        // The incoming packet number should be greater than expected - half_window and less than or equal
+        // to expected + half_window
         //
         // This means we can't just strip the trailing bits from expected and add the truncated
         // because that might yield a value outside the window.
@@ -791,10 +793,13 @@ impl PacketNumber {
         // The following code calculates a candidate value and makes sure it's within the packet
         // number window.
         let candidate = (expected & !mask) | truncated;
-        if expected.checked_sub(hwin).is_some_and(|x| candidate <= x) {
-            candidate + win
-        } else if candidate > expected + hwin && candidate > win {
-            candidate - win
+        if expected
+            .checked_sub(half_window)
+            .is_some_and(|number| candidate <= number)
+        {
+            candidate + window
+        } else if candidate > expected + half_window && candidate > window {
+            candidate - window
         } else {
             candidate
         }
@@ -841,13 +846,13 @@ pub enum LongHeaderType {
 }
 
 impl LongHeaderType {
-    fn from_byte(b: u8) -> Self {
+    fn from_byte(first: u8) -> Self {
         use {
             LongHeaderType::{Initial, Retry, Standard},
             LongType::{Handshake, ZeroRtt},
         };
-        debug_assert!(b & LONG_HEADER_FORM != 0, "not a long packet");
-        match (b & 0x30) >> 4 {
+        debug_assert!(first & LONG_HEADER_FORM != 0, "not a long packet");
+        match (first & 0x30) >> 4 {
             0x0 => Initial,
             0x1 => Standard(ZeroRtt),
             0x2 => Standard(Handshake),

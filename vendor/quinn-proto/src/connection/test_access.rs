@@ -141,11 +141,11 @@ impl Connection {
     }
 
     /// Instruct the peer to replace previously issued CIDs by sending a `NEW_CONNECTION_ID` frame
-    /// with updated `retire_prior_to` field set to `v`
-    pub(crate) fn rotate_local_cid(&mut self, v: u64, now: Instant) {
-        let n = self.local_cid_state.assign_retire_seq(v);
+    /// with updated `retire_prior_to` field set to that value
+    pub(crate) fn rotate_local_cid(&mut self, retire_prior_to: u64, now: Instant) {
+        let count = self.local_cid_state.assign_retire_seq(retire_prior_to);
         self.endpoint_events
-            .push_back(EndpointEventInner::NeedIdentifiers(now, n));
+            .push_back(EndpointEventInner::NeedIdentifiers(now, count));
     }
 
     /// Check the current active remote CID sequence

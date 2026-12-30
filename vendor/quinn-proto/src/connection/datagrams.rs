@@ -224,8 +224,7 @@ impl DatagramState {
     }
 
     pub(super) fn recv(&mut self) -> Option<Bytes> {
-        let x = self.incoming.pop_front()?.data;
-        Some(x)
+        self.incoming.pop_front().map(|datagram| datagram.data)
     }
 }
 
@@ -258,7 +257,9 @@ impl DatagramBuffer {
     }
 
     pub(super) fn can_send_1rtt(&self, max_size: usize) -> bool {
-        self.queue.front().is_some_and(|x| x.size(true) <= max_size)
+        self.queue
+            .front()
+            .is_some_and(|datagram| datagram.size(true) <= max_size)
     }
 
     pub(super) fn is_empty(&self) -> bool {

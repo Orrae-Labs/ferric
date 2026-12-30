@@ -239,26 +239,26 @@ impl StreamId {
 }
 
 impl From<StreamId> for VarInt {
-    fn from(x: StreamId) -> Self {
-        Self(x.0)
+    fn from(id: StreamId) -> Self {
+        Self(id.0)
     }
 }
 
 impl From<VarInt> for StreamId {
-    fn from(v: VarInt) -> Self {
-        Self(v.0)
+    fn from(value: VarInt) -> Self {
+        Self(value.0)
     }
 }
 
 impl From<StreamId> for u64 {
-    fn from(x: StreamId) -> Self {
-        x.0
+    fn from(id: StreamId) -> Self {
+        id.0
     }
 }
 
 impl coding::Codec for StreamId {
     fn decode<B: bytes::Buf>(buf: &mut B) -> coding::Result<Self> {
-        VarInt::decode(buf).map(|x| Self(x.into_inner()))
+        VarInt::decode(buf).map(|value| Self(value.into_inner()))
     }
     fn encode<B: bytes::BufMut>(&self, buf: &mut B) {
         VarInt::from(*self).encode(buf);

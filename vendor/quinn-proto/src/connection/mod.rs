@@ -384,8 +384,8 @@ impl Connection {
     /// - a call was made to `handle_timeout`
     #[must_use]
     pub fn poll(&mut self) -> Option<Event> {
-        if let Some(x) = self.events.pop_front() {
-            return Some(x);
+        if let Some(event) = self.events.pop_front() {
+            return Some(event);
         }
 
         if let Some(event) = self.streams.poll() {
@@ -510,7 +510,11 @@ impl Connection {
                     self.spaces[SpaceId::Data].pending.new_cids.push(frame);
                 });
                 // Update Timer::PushNewCid
-                if self.timers.get(Timer::PushNewCid).is_none_or(|x| x <= now) {
+                if self
+                    .timers
+                    .get(Timer::PushNewCid)
+                    .is_none_or(|time| time <= now)
+                {
                     self.reset_cid_retirement();
                 }
             }

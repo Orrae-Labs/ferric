@@ -320,9 +320,9 @@ enum TokenType {
 }
 
 impl TokenType {
-    fn from_byte(n: u8) -> Option<Self> {
+    fn from_byte(byte: u8) -> Option<Self> {
         use TokenType::{Retry, Validation};
-        [Retry, Validation].into_iter().find(|ty| *ty as u8 == n)
+        [Retry, Validation].into_iter().find(|ty| *ty as u8 == byte)
     }
 }
 
@@ -339,13 +339,13 @@ fn decode_addr<B: Buf>(buf: &mut B) -> Option<SocketAddr> {
 
 fn encode_ip(buf: &mut Vec<u8>, ip: IpAddr) {
     match ip {
-        IpAddr::V4(x) => {
+        IpAddr::V4(ip) => {
             buf.put_u8(0);
-            buf.put_slice(&x.octets());
+            buf.put_slice(&ip.octets());
         }
-        IpAddr::V6(x) => {
+        IpAddr::V6(ip) => {
             buf.put_u8(1);
-            buf.put_slice(&x.octets());
+            buf.put_slice(&ip.octets());
         }
     }
 }
@@ -403,8 +403,8 @@ impl PartialEq for ResetToken {
 impl Eq for ResetToken {}
 
 impl From<[u8; RESET_TOKEN_SIZE]> for ResetToken {
-    fn from(x: [u8; RESET_TOKEN_SIZE]) -> Self {
-        Self(x)
+    fn from(token: [u8; RESET_TOKEN_SIZE]) -> Self {
+        Self(token)
     }
 }
 

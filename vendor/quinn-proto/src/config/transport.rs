@@ -91,7 +91,7 @@ impl TransportConfig {
     /// # }
     /// ```
     pub fn max_idle_timeout(&mut self, value: Option<IdleTimeout>) -> &mut Self {
-        self.max_idle_timeout = value.map(|t| t.0);
+        self.max_idle_timeout = value.map(|timeout| timeout.0);
         self
     }
 

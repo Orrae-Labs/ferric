@@ -57,13 +57,13 @@ impl Streams<'_> {
             return None;
         }
 
-        let x = self.state.next_reported_remote[dir];
-        self.state.next_reported_remote[dir] = x + 1;
+        let index = self.state.next_reported_remote[dir];
+        self.state.next_reported_remote[dir] = index + 1;
         if dir == Dir::Bi {
             self.state.send_streams += 1;
         }
 
-        Some(StreamId::new(!self.state.side, dir, x))
+        Some(StreamId::new(!self.state.side, dir, index))
     }
 
     /// The number of streams that may have unacknowledged data.
@@ -159,13 +159,13 @@ impl RecvStream<'_> {
         let hash_map::Entry::Occupied(entry) = self.state.recv.entry(self.id) else {
             return Err(ClosedStream { _private: () });
         };
-        let Some(s) = entry.get().as_ref().and_then(|s| s.as_open_recv()) else {
+        let Some(stream) = entry.get().as_ref().and_then(|s| s.as_open_recv()) else {
             return Ok(None);
         };
-        if s.stopped {
+        if stream.stopped {
             return Err(ClosedStream { _private: () });
         }
-        let Some(code) = s.reset_code() else {
+        let Some(code) = stream.reset_code() else {
             return Ok(None);
         };
 
@@ -438,8 +438,8 @@ pub struct ClosedStream {
 }
 
 impl From<ClosedStream> for io::Error {
-    fn from(x: ClosedStream) -> Self {
-        Self::new(io::ErrorKind::NotConnected, x)
+    fn from(error: ClosedStream) -> Self {
+        Self::new(io::ErrorKind::NotConnected, error)
     }
 }
 

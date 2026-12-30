@@ -124,20 +124,20 @@ impl Connection {
         }
 
         // Subtract 1 to account for the CID we supplied while handshaking
-        let mut n = self.peer_params.issue_cids_limit() - 1;
+        let mut count = self.peer_params.issue_cids_limit() - 1;
         if let ConnectionSide::Server { server_config } = &self.side
             && server_config.has_preferred_address()
         {
             // We also sent a CID in the transport parameters
-            n -= 1;
+            count -= 1;
         }
         self.endpoint_events
-            .push_back(EndpointEventInner::NeedIdentifiers(now, n));
+            .push_back(EndpointEventInner::NeedIdentifiers(now, count));
     }
 
     pub(super) fn reset_cid_retirement(&mut self) {
-        if let Some(t) = self.local_cid_state.next_timeout() {
-            self.timers.set(Timer::PushNewCid, t);
+        if let Some(time) = self.local_cid_state.next_timeout() {
+            self.timers.set(Timer::PushNewCid, time);
         }
     }
 }

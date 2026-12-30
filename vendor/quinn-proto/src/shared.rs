@@ -168,9 +168,9 @@ pub enum EcnCodepoint {
 impl EcnCodepoint {
     /// Create new object from the given bits
     #[must_use]
-    pub const fn from_bits(x: u8) -> Option<Self> {
+    pub const fn from_bits(bits: u8) -> Option<Self> {
         use EcnCodepoint::{Ce, Ect0, Ect1};
-        Some(match x & 0b11 {
+        Some(match bits & 0b11 {
             0b10 => Ect0,
             0b01 => Ect1,
             0b11 => Ce,

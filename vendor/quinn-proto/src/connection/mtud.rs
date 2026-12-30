@@ -546,7 +546,9 @@ impl BlackHoleDetector {
 
     #[cfg(test)]
     fn largest_non_probe_lost(&self) -> Option<u64> {
-        self.current_loss_burst.as_ref().map(|x| x.latest_non_probe)
+        self.current_loss_burst
+            .as_ref()
+            .map(|burst| burst.latest_non_probe)
     }
 }
 

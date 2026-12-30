@@ -66,8 +66,8 @@ macro_rules! frame_types {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 match self.0 {
                     $($val => f.write_str(stringify!($name)),)*
-                    x if STREAM_TYS.contains(&x) => f.write_str("STREAM"),
-                    x if DATAGRAM_TYS.contains(&x) => f.write_str("DATAGRAM"),
+                    ty if STREAM_TYS.contains(&ty) => f.write_str("STREAM"),
+                    ty if DATAGRAM_TYS.contains(&ty) => f.write_str("DATAGRAM"),
                     _ => write!(f, "<unknown {:02x}>", self.0),
                 }
             }
@@ -185,12 +185,12 @@ impl Frame {
             StopSending { .. } => FrameType::STOP_SENDING,
             RetireConnectionId { .. } => FrameType::RETIRE_CONNECTION_ID,
             Ack(_) => FrameType::ACK,
-            Stream(ref x) => {
+            Stream(ref stream) => {
                 let mut ty = *STREAM_TYS.start();
-                if x.fin {
+                if stream.fin {
                     ty |= 0x01;
                 }
-                if x.offset != 0 {
+                if stream.offset != 0 {
                     ty |= 0x04;
                 }
                 FrameType(ty)
@@ -251,8 +251,8 @@ pub(crate) enum Close {
 impl Close {
     pub(crate) fn encode<W: BufMut>(&self, out: &mut W, max_len: usize) {
         match *self {
-            Self::Connection(ref x) => x.encode(out, max_len),
-            Self::Application(ref x) => x.encode(out, max_len),
+            Self::Connection(ref close) => close.encode(out, max_len),
+            Self::Application(ref close) => close.encode(out, max_len),
         }
     }
 
@@ -262,18 +262,18 @@ impl Close {
 }
 
 impl From<TransportError> for Close {
-    fn from(x: TransportError) -> Self {
-        Self::Connection(x.into())
+    fn from(error: TransportError) -> Self {
+        Self::Connection(error.into())
     }
 }
 impl From<ConnectionClose> for Close {
-    fn from(x: ConnectionClose) -> Self {
-        Self::Connection(x)
+    fn from(close: ConnectionClose) -> Self {
+        Self::Connection(close)
     }
 }
 impl From<ApplicationClose> for Close {
-    fn from(x: ApplicationClose) -> Self {
-        Self::Application(x)
+    fn from(close: ApplicationClose) -> Self {
+        Self::Application(close)
     }
 }
 
@@ -300,11 +300,11 @@ impl fmt::Display for ConnectionClose {
 }
 
 impl From<TransportError> for ConnectionClose {
-    fn from(x: TransportError) -> Self {
+    fn from(error: TransportError) -> Self {
         Self {
-            error_code: x.code,
-            frame_type: x.frame,
-            reason: x.reason.into(),
+            error_code: error.code,
+            frame_type: error.frame,
+            reason: error.reason.into(),
         }
     }
 }
@@ -317,7 +317,7 @@ impl ConnectionClose {
     pub(crate) fn encode<W: BufMut>(&self, out: &mut W, max_len: usize) {
         out.write(FrameType::CONNECTION_CLOSE); // 1 byte
         out.write(self.error_code); // <= 8 bytes
-        let ty = self.frame_type.map_or(0, |x| x.0);
+        let ty = self.frame_type.map_or(0, |ty| ty.0);
         out.write_var(ty); // <= 8 bytes
         let max_len = max_len.saturating_sub(
             1 + VarInt(self.error_code.into()).size()
@@ -442,8 +442,8 @@ impl Ack {
             buf.write_var(size - 1);
             prev = block.start;
         }
-        if let Some(x) = ecn {
-            x.encode(buf);
+        if let Some(counts) = ecn {
+            counts.encode(buf);
         }
     }
 }
@@ -625,8 +625,8 @@ impl Iter {
             FrameType::CONNECTION_CLOSE => Frame::Close(Close::Connection(ConnectionClose {
                 error_code: self.bytes.get()?,
                 frame_type: {
-                    let x = self.bytes.get_var()?;
-                    if x == 0 { None } else { Some(FrameType(x)) }
+                    let ty = self.bytes.get_var()?;
+                    if ty == 0 { None } else { Some(FrameType(ty)) }
                 },
                 reason: self.take_len()?,
             })),
@@ -723,11 +723,11 @@ impl Iter {
         let largest = self.bytes.get_var()?;
         let delay = self.bytes.get_var()?;
         let extra_blocks = self.bytes.get_var()?;
-        let n = scan_ack_blocks(&self.bytes, largest, extra_blocks)?;
+        let len = scan_ack_blocks(&self.bytes, largest, extra_blocks)?;
         Ok(Frame::Ack(Ack {
             delay,
             largest,
-            additional: self.bytes.split_to(n),
+            additional: self.bytes.split_to(len),
             ecn: if with_ecn {
                 Some(EcnCounts {
                     ect0: self.bytes.get_var()?,
@@ -775,13 +775,13 @@ impl Iterator for Iter {
             return None;
         }
         match self.try_next() {
-            Ok(x) => Some(Ok(x)),
-            Err(e) => {
+            Ok(frame) => Some(Ok(frame)),
+            Err(error) => {
                 // Corrupt frame, skip it and everything that follows
                 self.bytes.clear();
                 Some(Err(InvalidFrame {
                     ty: self.last_ty,
-                    reason: e.reason(),
+                    reason: error.reason(),
                 }))
             }
         }
@@ -796,18 +796,19 @@ pub(crate) struct InvalidFrame {
 
 impl From<InvalidFrame> for TransportError {
     fn from(err: InvalidFrame) -> Self {
-        let mut te = Self::FRAME_ENCODING_ERROR(err.reason);
-        te.frame = err.ty;
-        te
+        Self {
+            frame: err.ty,
+            ..Self::FRAME_ENCODING_ERROR(err.reason)
+        }
     }
 }
 
-/// Validate exactly `n` ACK ranges in `buf` and return the number of bytes they cover
-fn scan_ack_blocks(mut buf: &[u8], largest: u64, n: u64) -> Result<usize, IterErr> {
+/// Validate exactly `count` ACK ranges in `buf` and return the number of bytes they cover
+fn scan_ack_blocks(mut buf: &[u8], largest: u64, count: u64) -> Result<usize, IterErr> {
     let total_len = buf.remaining();
     let first_block = buf.get_var()?;
     let mut smallest = largest.checked_sub(first_block).ok_or(IterErr::Malformed)?;
-    for _ in 0..n {
+    for _ in 0..count {
         let gap = buf.get_var()?;
         smallest = smallest.checked_sub(gap + 2).ok_or(IterErr::Malformed)?;
         let block = buf.get_var()?;

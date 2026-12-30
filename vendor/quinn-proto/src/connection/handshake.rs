@@ -505,11 +505,14 @@ impl Connection {
     }
 }
 
-pub(super) fn negotiate_max_idle_timeout(x: Option<VarInt>, y: Option<VarInt>) -> Option<Duration> {
-    match (x, y) {
+pub(super) fn negotiate_max_idle_timeout(
+    local: Option<VarInt>,
+    peer: Option<VarInt>,
+) -> Option<Duration> {
+    match (local, peer) {
         (Some(VarInt(0)) | None, Some(VarInt(0)) | None) => None,
-        (Some(VarInt(0)) | None, Some(y)) => Some(Duration::from_millis(y.0)),
-        (Some(x), Some(VarInt(0)) | None) => Some(Duration::from_millis(x.0)),
-        (Some(x), Some(y)) => Some(Duration::from_millis(cmp::min(x, y).0)),
+        (Some(VarInt(0)) | None, Some(peer)) => Some(Duration::from_millis(peer.0)),
+        (Some(local), Some(VarInt(0)) | None) => Some(Duration::from_millis(local.0)),
+        (Some(local), Some(peer)) => Some(Duration::from_millis(cmp::min(local, peer).0)),
     }
 }
