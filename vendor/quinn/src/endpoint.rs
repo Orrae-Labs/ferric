@@ -81,8 +81,7 @@ impl Endpoint {
             tracing::debug!(%e, "unable to make socket dual-stack");
         }
         socket.bind(&addr.into())?;
-        let runtime =
-            default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
+        let runtime = current_runtime()?;
         Self::new_with_abstract_socket(
             EndpointConfig::default(),
             None,
@@ -109,8 +108,7 @@ impl Endpoint {
     /// If the socket cannot be bound or set up, or outside of an async runtime.
     pub fn server(config: ServerConfig, addr: SocketAddr) -> io::Result<Self> {
         let socket = std::net::UdpSocket::bind(addr)?;
-        let runtime =
-            default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
+        let runtime = current_runtime()?;
         Self::new_with_abstract_socket(
             EndpointConfig::default(),
             Some(config),
@@ -234,7 +232,7 @@ impl Endpoint {
         server_name: &str,
     ) -> Result<Connecting, ConnectError> {
         let mut endpoint = self.inner.state.lock();
-        if endpoint.driver_lost || endpoint.receiver.connections.close.is_some() {
+        if !endpoint.receiver.connections.can_start() {
             return Err(ConnectError::EndpointStopping);
         }
         if addr.is_ipv6() && !endpoint.ipv6 {
@@ -255,7 +253,7 @@ impl Endpoint {
         Ok(endpoint
             .receiver
             .connections
-            .insert(ch, conn, socket, false, &self.runtime))
+            .insert(ch, conn, socket, &self.runtime))
     }
 
     /// Switch to a new UDP socket
@@ -290,7 +288,7 @@ impl Endpoint {
         inner.ipv6 = addr.is_ipv6();
 
         // Update connection socket references
-        for sender in inner.receiver.connections.senders.values() {
+        for sender in inner.receiver.connections.senders() {
             notify(sender, ConnectionEvent::Rebind(inner.socket.clone()));
         }
         if let Some(driver) = inner.driver.take() {
@@ -342,7 +340,7 @@ impl Endpoint {
         let reason = Bytes::copy_from_slice(reason);
         let mut endpoint = self.inner.state.lock();
         endpoint.receiver.connections.close = Some((error_code, reason.clone()));
-        for sender in endpoint.receiver.connections.senders.values() {
+        for sender in endpoint.receiver.connections.senders() {
             notify(
                 sender,
                 ConnectionEvent::Close {
@@ -380,6 +378,10 @@ impl Endpoint {
             .await;
         }
     }
+}
+
+fn current_runtime() -> io::Result<Arc<dyn Runtime>> {
+    default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))
 }
 
 /// Statistics on [Endpoint] activity
@@ -448,12 +450,10 @@ impl Future for EndpointDriver {
 impl Drop for EndpointDriver {
     fn drop(&mut self) {
         let mut endpoint = self.0.state.lock();
-        endpoint.driver_lost = true;
+        // Without its channel, each connection learns that the endpoint has ended.
+        let senders = endpoint.receiver.connections.senders.take();
         self.0.shared.incoming.notify_waiters();
-        // Drop all outgoing channels, signaling the termination of the endpoint to the associated
-        // connections.
-        endpoint.receiver.connections.senders.clear();
-        drop(endpoint);
+        drop((endpoint, senders));
         self.0.shared.idle.notify_waiters();
     }
 }
@@ -481,11 +481,10 @@ impl EndpointInner {
                 state.stats.accepted_handshakes += 1;
                 let socket = state.socket.clone();
                 let runtime = state.runtime.clone();
-                let driver_lost = state.driver_lost;
                 Ok(state
                     .receiver
                     .connections
-                    .insert(handle, conn, socket, driver_lost, &runtime))
+                    .insert(handle, conn, socket, &runtime))
             }
             Err(error) => {
                 let socket = state.socket.clone();
@@ -530,7 +529,6 @@ pub(crate) struct State {
     driver: Option<Waker>,
     ipv6: bool,
     events: mpsc::UnboundedReceiver<(ConnectionHandle, EndpointEvent)>,
-    driver_lost: bool,
     runtime: Arc<dyn Runtime>,
     stats: EndpointStats,
 }
@@ -590,7 +588,7 @@ impl State {
             };
 
             if event.is_drained() {
-                self.receiver.connections.senders.remove(&ch);
+                self.receiver.connections.remove(ch);
                 if self.receiver.connections.is_empty() {
                     shared.idle.notify_waiters();
                 }
@@ -650,8 +648,8 @@ const fn proto_ecn(ecn: udp::EcnCodepoint) -> proto::EcnCodepoint {
 
 #[derive(Debug)]
 struct ConnectionSet {
-    /// Senders for communicating with the endpoint's connections
-    senders: FxHashMap<ConnectionHandle, mpsc::UnboundedSender<ConnectionEvent>>,
+    /// The channels to the connections; `None` once nothing drives the endpoint any more
+    senders: Option<FxHashMap<ConnectionHandle, mpsc::UnboundedSender<ConnectionEvent>>>,
     /// Stored to give out clones to new `ConnectionInners`
     sender: mpsc::UnboundedSender<(ConnectionHandle, EndpointEvent)>,
     /// Set if the endpoint has been manually closed
@@ -659,12 +657,20 @@ struct ConnectionSet {
 }
 
 impl ConnectionSet {
+    /// Whether the endpoint takes new connections
+    const fn can_start(&self) -> bool {
+        self.senders.is_some() && self.close.is_none()
+    }
+
+    fn senders(&self) -> impl Iterator<Item = &mpsc::UnboundedSender<ConnectionEvent>> {
+        self.senders.iter().flat_map(FxHashMap::values)
+    }
+
     fn insert(
         &mut self,
         handle: ConnectionHandle,
         conn: proto::Connection,
         socket: Arc<dyn AsyncUdpSocket>,
-        driver_lost: bool,
         runtime: &Arc<dyn Runtime>,
     ) -> Connecting {
         let (send, recv) = mpsc::unbounded_channel();
@@ -678,21 +684,27 @@ impl ConnectionSet {
             );
         }
         // Without a driver, the closed channel ends the connection before it sends anything.
-        if !driver_lost {
-            self.senders.insert(handle, send);
+        if let Some(senders) = &mut self.senders {
+            senders.insert(handle, send);
         }
         Connecting::new(handle, conn, self.sender.clone(), recv, socket, runtime)
     }
 
     /// Passes `event` to the connection of `handle`
     fn notify(&self, handle: ConnectionHandle, event: ConnectionEvent) {
-        if let Some(sender) = self.senders.get(&handle) {
+        if let Some(sender) = self.senders.as_ref().and_then(|all| all.get(&handle)) {
             notify(sender, event);
         }
     }
 
+    fn remove(&mut self, handle: ConnectionHandle) {
+        if let Some(senders) = &mut self.senders {
+            senders.remove(&handle);
+        }
+    }
+
     fn is_empty(&self) -> bool {
-        self.senders.is_empty()
+        self.senders.as_ref().is_none_or(FxHashMap::is_empty)
     }
 }
 
@@ -728,7 +740,7 @@ impl Future for Accept<'_> {
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
         let mut endpoint = this.endpoint.inner.state.lock();
-        if endpoint.driver_lost {
+        if endpoint.receiver.connections.senders.is_none() {
             return Poll::Ready(None);
         }
         if let Some(incoming) = endpoint.receiver.incoming.pop_front() {
@@ -778,7 +790,6 @@ impl EndpointRef {
                 ipv6,
                 events,
                 driver: None,
-                driver_lost: false,
                 receiver,
                 runtime,
                 stats: EndpointStats::default(),
@@ -846,7 +857,7 @@ impl RecvState {
         ];
         Self {
             connections: ConnectionSet {
-                senders: FxHashMap::default(),
+                senders: Some(FxHashMap::default()),
                 sender,
                 close: None,
             },
