@@ -9,7 +9,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "A compatibility layer for using `quinn` with the `zincio` async runtime"
+description = "Runs `quinn` on the `zincio` async runtime"
 keywords = [
     "async",
     "quinn",

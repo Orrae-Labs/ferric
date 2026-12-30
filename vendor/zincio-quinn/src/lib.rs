@@ -1,54 +1,36 @@
-//! A compatibility layer for using [`quinn`] with the `zincio` async runtime.
+//! Runs [`quinn`] on the `zincio` async runtime.
 //!
-//! This crate provides the necessary runtime adapters to run QUIC-based
-//! applications built on `quinn` on top of `zincio`. It implements the
-//! traits required by `quinn`'s runtime abstraction:
+//! ```
+//! use std::{
+//!     io,
+//!     net::{Ipv4Addr, UdpSocket},
+//!     sync::Arc,
+//! };
 //!
-//! - [`ZincioRuntime`]: A runtime that implements [`quinn::Runtime`] using
-//!   `zincio`'s task spawning, timer, and I/O primitives.
-//!
-//! # Overview
-//!
-//! [`ZincioRuntime`] satisfies all three abstract interfaces that `quinn`
-//! requires from a runtime:
-//!
-//! | `quinn` trait | Implementation |
-//! |---|---|
-//! | [`quinn::Runtime`] | [`ZincioRuntime`] struct |
-//! | [`quinn::AsyncTimer`] | Internal wrapper around `zincio::time::Sleep` |
-//! | [`quinn::AsyncUdpSocket`] | Internal wrapper combining `PollUdpSocket` + `quinn-udp` batching |
-//! | [`quinn::UdpPoller`] | Internal type backed by `AsyncWritePoll` readiness |
-//!
-//! # Usage
-//!
-//! ```rust,ignore
-//! use quinn::{Endpoint, EndpointConfig, ServerConfig};
-//! use std::sync::Arc;
+//! use quinn::{Endpoint, EndpointConfig};
 //! use zincio_quinn::ZincioRuntime;
 //!
-//! let runtime = Arc::new(ZincioRuntime);
-//!
-//! let mut endpoint = Endpoint::new(
-//!     EndpointConfig::default(),
-//!     None,
-//!     runtime,
-//! )?;
+//! fn main() -> io::Result<()> {
+//!     let runtime = zincio::RuntimeBuilder::new().enable_timer(true).build()?;
+//!     runtime.block_on(async {
+//!         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+//!         let config = EndpointConfig::default();
+//!         let endpoint = Endpoint::new(config, None, socket, Arc::new(ZincioRuntime))?;
+//!         assert!(endpoint.local_addr()?.ip().is_loopback());
+//!         Ok(())
+//!     })
+//! }
 //! ```
 //!
-//! # Architecture notes
+//! # Threads
 //!
-//! `zincio` is a **single-threaded** runtime. All spawned futures and I/O
-//! operations execute on the thread that owns the runtime. The internal I/O
-//! handle types use `Rc<AnyDriver>` internally and are therefore `!Send` and
-//! `!Sync`. `quinn` has `Send + Sync + 'static` bounds on its runtime traits,
-//! so the adapters in this crate remember the thread that made them, and use
-//! the handles on that thread only. On another thread, sending fails with an
-//! error, and an adapter that is dropped there leaks its handle.
+//! `zincio` runs each task on the thread that spawned it, and its I/O handles are neither `Send`
+//! nor `Sync`. `quinn` asks both of a runtime, so the adapters in this crate remember the thread
+//! that made them, and use the handles on that thread only. On another thread, sending fails with
+//! an error, and an adapter that is dropped there leaks its handle.
 //!
-//! Each `quinn` [`Endpoint`](quinn::Endpoint) should be driven from a single
-//! `zincio` task (e.g. via `endpoint.run_until_stopped()` or manual polling).
-//! The UDP socket, timer, and task spawn implementations all assume they are
-//! used from the thread associated with the current `zincio` runtime context.
+//! So an [`Endpoint`](quinn::Endpoint) and its connections belong on the thread of the runtime in
+//! which the endpoint was made.
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -80,14 +62,9 @@ use zincio::net::PollUdpSocket;
 use thread_bound::ThreadBound;
 use wakers::{WaiterId, WriteWakers};
 
-/// A [`quinn::Runtime`] implementation for the `zincio` async runtime.
+/// The `zincio` runtime of the current thread, for [`quinn`].
 ///
-/// This type implements all the traits required by `quinn` to operate on top of
-/// the `zincio` runtime: task spawning, timers, and UDP socket I/O.
-///
-/// `zincio` is a single-threaded runtime. [`ZincioRuntime`] is safe to
-/// construct and use from any thread, but all spawned tasks and I/O operations
-/// run on the thread associated with the current `zincio` runtime instance.
+/// On a thread without a runtime, [`spawn`](Runtime::spawn) panics.
 #[derive(Debug, Clone, Copy)]
 pub struct ZincioRuntime;
 
