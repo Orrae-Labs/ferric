@@ -8,7 +8,7 @@ use tracing::{debug, trace, trace_span, warn};
 use super::{
     Connection, Event,
     error::ConnectionError,
-    packet_crypto,
+    packet_crypto::{self, DecryptError, Unprotected},
     side::ConnectionSide,
     state::{State, StateBefore},
     timer::Timer,
@@ -27,15 +27,11 @@ impl Connection {
     pub(super) fn on_packet_authenticated(
         &mut self,
         now: Instant,
-        space_id: SpaceId,
+        header: &Header,
         ecn: Option<EcnCodepoint>,
-        packet: Option<u64>,
-        spin: bool,
-        is_1rtt: bool,
+        packet: u64,
     ) {
-        let Some(packet) = packet else {
-            return;
-        };
+        let space_id = header.space();
         self.total_authed_packets += 1;
         self.reset_keep_alive(now);
         self.reset_idle_timeout(now, space_id);
@@ -56,7 +52,7 @@ impl Connection {
                 self.discard_space(now, SpaceId::Initial);
             }
             if self.zero_rtt_crypto.is_some()
-                && is_1rtt
+                && header.is_1rtt()
                 && self.timers.get(Timer::KeyDiscard).is_none()
             {
                 // Discard 0-RTT keys soon after receiving the first 1-RTT packet
@@ -68,7 +64,7 @@ impl Connection {
         if packet >= space.rx_packet {
             space.rx_packet = packet;
             // Update outgoing spin bit, inverting iff we're the client
-            self.spin = self.side.is_client() ^ spin;
+            self.spin = self.side.is_client() ^ matches!(header, Header::Short { spin: true, .. });
         }
     }
 
@@ -85,11 +81,11 @@ impl Connection {
     }
 
     pub(super) fn reset_keep_alive(&mut self, now: Instant) {
-        let interval = match self.config.keep_alive_interval {
-            Some(interval) if self.state.is_established() => interval,
-            _ => return,
-        };
-        self.timers.set(Timer::KeepAlive, now + interval);
+        if let Some(interval) = self.config.keep_alive_interval
+            && self.state.is_established()
+        {
+            self.timers.set(Timer::KeepAlive, now + interval);
+        }
     }
 
     /// Handles the packets after the first one, which had the connection ID `dst_cid`
@@ -169,22 +165,22 @@ impl Connection {
     }
 
     fn unprotect_and_handle(&mut self, arrival: Arrival, partial_decode: PartialDecode) {
-        if let Some(decoded) = packet_crypto::unprotect_header(
+        if let Some(unprotected) = packet_crypto::unprotect_header(
             partial_decode,
             &self.spaces,
             self.zero_rtt_crypto.as_ref(),
             self.peer_params.stateless_reset_token,
         ) {
-            self.handle_packet(arrival, decoded.packet, decoded.stateless_reset);
+            self.handle_packet(arrival, unprotected);
         }
     }
 
-    fn handle_packet(&mut self, arrival: Arrival, packet: Option<Packet>, stateless_reset: bool) {
+    fn handle_packet(&mut self, arrival: Arrival, unprotected: Unprotected) {
         let Arrival {
             now, remote, ecn, ..
         } = arrival;
         self.stats.udp_rx.ios += 1;
-        if let Some(ref packet) = packet {
+        if let Unprotected::Packet(ref packet) = unprotected {
             trace!(
                 "got {:?} packet ({} bytes) from {} using id {}",
                 packet.header.space(),
@@ -201,57 +197,54 @@ impl Connection {
 
         let before = StateBefore::of(&self.state);
 
-        let decrypted = packet.ok_or(None::<TransportError>).and_then(|mut packet| {
-            let number = self.decrypt_packet(now, &mut packet)?;
-            Ok((packet, number))
-        });
-        let result = match decrypted {
-            _ if stateless_reset => {
+        let result = match unprotected {
+            Unprotected::StatelessReset => {
                 debug!("got stateless reset");
                 Err(ConnectionError::Reset)
             }
-            Err(Some(e)) => {
-                warn!("illegal packet: {}", e);
-                Err(e.into())
-            }
-            Err(None) => {
-                debug!("failed to authenticate packet");
-                self.authentication_failures += 1;
-                let is_over_limit =
-                    self.spaces[self.highest_space]
+            Unprotected::Packet(mut packet) => match self.decrypt_packet(now, &mut packet) {
+                Err(DecryptError::Illegal(e)) => {
+                    warn!("illegal packet: {}", e);
+                    Err(e.into())
+                }
+                Err(DecryptError::Unauthentic) => {
+                    debug!("failed to authenticate packet");
+                    self.authentication_failures += 1;
+                    let is_over_limit = self.spaces[self.highest_space]
                         .crypto
                         .as_ref()
                         .is_some_and(|keys| {
                             self.authentication_failures > keys.packet.local.integrity_limit()
                         });
-                if !is_over_limit {
-                    return;
+                    if !is_over_limit {
+                        return;
+                    }
+                    Err(TransportError::AEAD_LIMIT_REACHED("integrity limit violated").into())
                 }
-                Err(TransportError::AEAD_LIMIT_REACHED("integrity limit violated").into())
-            }
-            Ok((packet, number)) => {
-                let span = if let Some(pn) = number {
-                    trace_span!("recv", space = ?packet.header.space(), pn)
-                } else {
-                    trace_span!("recv", space = ?packet.header.space())
-                };
-                let _guard = span.enter();
+                Ok(number) => {
+                    let span = if let Some(pn) = number {
+                        trace_span!("recv", space = ?packet.header.space(), pn)
+                    } else {
+                        trace_span!("recv", space = ?packet.header.space())
+                    };
+                    let _guard = span.enter();
 
-                if self.discards(&packet.header, number) {
-                    return;
-                }
-                if self.state.is_handshake() && packet.header.is_short() {
-                    self.keep_early_packet(EarlyPacket {
-                        remote,
-                        ecn,
-                        number,
-                        packet,
-                    });
-                    return;
-                }
+                    if self.discards(&packet.header, number) {
+                        return;
+                    }
+                    if self.state.is_handshake() && packet.header.is_short() {
+                        self.keep_early_packet(EarlyPacket {
+                            remote,
+                            ecn,
+                            number,
+                            packet,
+                        });
+                        return;
+                    }
 
-                self.process_authenticated_packet(now, remote, ecn, number, packet)
-            }
+                    self.process_authenticated_packet(now, remote, ecn, number, packet)
+                }
+            },
         };
         self.finish_packet(now, remote, result, before);
 
@@ -268,16 +261,10 @@ impl Connection {
         number: Option<u64>,
         packet: Packet,
     ) -> Result<(), ConnectionError> {
-        if !self.state.is_closed() {
-            let spin_bit = matches!(packet.header, Header::Short { spin: true, .. });
-            self.on_packet_authenticated(
-                now,
-                packet.header.space(),
-                ecn,
-                number,
-                spin_bit,
-                packet.header.is_1rtt(),
-            );
+        if !self.state.is_closed()
+            && let Some(number) = number
+        {
+            self.on_packet_authenticated(now, &packet.header, ecn, number);
         }
         self.process_decrypted_packet(now, remote, number, packet)
     }
@@ -395,11 +382,12 @@ impl Connection {
     ) -> Result<(), ConnectionError> {
         match self.state {
             State::Established => {
-                match (packet.header.space(), number) {
-                    (SpaceId::Data, Some(number)) => {
-                        self.process_payload(now, remote, number, packet)?;
-                    }
-                    _ => self.process_early_payload(now, packet)?,
+                if packet.header.space() == SpaceId::Data
+                    && let Some(number) = number
+                {
+                    self.process_payload(now, remote, number, packet)?;
+                } else {
+                    self.process_early_payload(now, packet)?;
                 }
                 return Ok(());
             }

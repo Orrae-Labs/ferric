@@ -52,17 +52,10 @@ impl Connection {
             state.expected_token = packet.header.token.clone();
         }
 
-        self.on_packet_authenticated(
-            now,
-            SpaceId::Initial,
-            ecn,
-            Some(packet_number),
-            false,
-            false,
-        );
-
         let dst_cid = packet.header.dst_cid;
-        self.process_decrypted_packet(now, remote, Some(packet_number), packet.into())?;
+        let packet = Packet::from(packet);
+        self.on_packet_authenticated(now, &packet.header, ecn, packet_number);
+        self.process_decrypted_packet(now, remote, Some(packet_number), packet)?;
         self.finish_packet(now, remote, Ok(()), StateBefore::Open);
         if let Some(data) = remaining {
             self.handle_coalesced(arrival, dst_cid, data);

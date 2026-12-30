@@ -14,7 +14,7 @@ pub(super) fn unprotect_header(
     spaces: &PerSpace<PacketSpace>,
     zero_rtt_crypto: Option<&ZeroRttCrypto>,
     stateless_reset_token: Option<ResetToken>,
-) -> Option<UnprotectHeaderResult> {
+) -> Option<Unprotected> {
     let header_crypto = if partial_decode.is_0rtt() {
         if let Some(crypto) = zero_rtt_crypto {
             Some(&*crypto.header)
@@ -46,15 +46,12 @@ pub(super) fn unprotect_header(
                 .is_some_and(|token| expected == ResetToken::from(*token))
         });
 
+    if stateless_reset {
+        return Some(Unprotected::StatelessReset);
+    }
+
     match partial_decode.finish(header_crypto) {
-        Ok(packet) => Some(UnprotectHeaderResult {
-            packet: Some(packet),
-            stateless_reset,
-        }),
-        Err(_) if stateless_reset => Some(UnprotectHeaderResult {
-            packet: None,
-            stateless_reset: true,
-        }),
+        Ok(packet) => Some(Unprotected::Packet(packet)),
         Err(e) => {
             trace!("unable to complete packet decoding: {}", e);
             None
@@ -62,12 +59,18 @@ pub(super) fn unprotect_header(
     }
 }
 
-pub(super) struct UnprotectHeaderResult {
-    /// The packet with the now unprotected header (`None` in the case of stateless reset packets
-    /// that fail to be decoded)
-    pub(super) packet: Option<Packet>,
-    /// Whether the packet was a stateless reset packet
-    pub(super) stateless_reset: bool,
+/// What a packet turns out to be without its header protection
+pub(super) enum Unprotected {
+    Packet(Packet),
+    StatelessReset,
+}
+
+/// Why a packet is not processed
+pub(super) enum DecryptError {
+    /// Its protection is wrong or there are no keys for it, so it says nothing about the peer
+    Unauthentic,
+    /// The peer sent it and broke the protocol
+    Illegal(TransportError),
 }
 
 /// Decrypts a packet's body in-place
@@ -78,21 +81,30 @@ pub(super) fn decrypt_packet_body(
     conn_key_phase: bool,
     prev_crypto: Option<&PrevCrypto>,
     next_crypto: Option<&KeyPair<Box<dyn PacketKey>>>,
-) -> Result<Option<DecryptPacketResult>, Option<TransportError>> {
+) -> Result<Option<DecryptedBody>, DecryptError> {
     if !packet.header.is_protected() {
         // Unprotected packets also don't have packet numbers
         return Ok(None);
     }
     let space = packet.header.space();
     let rx_packet = spaces[space].rx_packet;
-    let number = packet.header.number().ok_or(None)?.expand(rx_packet + 1);
+    let number = packet
+        .header
+        .number()
+        .ok_or(DecryptError::Unauthentic)?
+        .expand(rx_packet + 1);
     let packet_key_phase = packet.header.key_phase();
 
-    let mut crypto_update = false;
+    let mut starts_key_phase = false;
     let crypto = if packet.header.is_0rtt() {
-        &zero_rtt_crypto.ok_or(None)?.packet
+        &zero_rtt_crypto.ok_or(DecryptError::Unauthentic)?.packet
     } else if packet_key_phase == conn_key_phase || space != SpaceId::Data {
-        &spaces[space].crypto.as_ref().ok_or(None)?.packet.remote
+        &spaces[space]
+            .crypto
+            .as_ref()
+            .ok_or(DecryptError::Unauthentic)?
+            .packet
+            .remote
     } else if let Some(prev) = prev_crypto.filter(|&crypto|
         // Use the previous keys if this packet comes prior to acknowledgment of the
         // key update by the peer; otherwise, this must be a remotely-initiated key
@@ -105,47 +117,50 @@ pub(super) fn decrypt_packet_body(
         // initiated key update or the locally initiated key update was acknowledged by a
         // lower-numbered packet. The key phase mismatch must therefore represent a new
         // remotely-initiated key update.
-        crypto_update = true;
-        &next_crypto.ok_or(None)?.remote
+        starts_key_phase = true;
+        &next_crypto.ok_or(DecryptError::Unauthentic)?.remote
     };
 
     crypto
         .decrypt(number, &packet.header_data, &mut packet.payload)
         .map_err(|_| {
             trace!("decryption failed with packet number {}", number);
-            None
+            DecryptError::Unauthentic
         })?;
 
     if !packet.reserved_bits_valid() {
-        return Err(Some(TransportError::PROTOCOL_VIOLATION(
+        return Err(DecryptError::Illegal(TransportError::PROTOCOL_VIOLATION(
             "reserved bits set",
         )));
     }
 
-    let outgoing_key_update_acked = prev_crypto.is_some_and(|prev| prev.end_packet.is_none())
-        && packet_key_phase == conn_key_phase;
-
-    if crypto_update {
-        // Validate incoming key update
+    let key_update = if starts_key_phase {
         if number <= rx_packet || prev_crypto.is_some_and(|keys| keys.update_unacked) {
-            return Err(Some(TransportError::KEY_UPDATE_ERROR("")));
+            return Err(DecryptError::Illegal(TransportError::KEY_UPDATE_ERROR("")));
         }
-    }
+        Some(KeyUpdate::Remote)
+    } else if packet_key_phase == conn_key_phase
+        && prev_crypto.is_some_and(|prev| prev.end_packet.is_none())
+    {
+        Some(KeyUpdate::LocalAcked)
+    } else {
+        None
+    };
 
-    Ok(Some(DecryptPacketResult {
-        number,
-        outgoing_key_update_acked,
-        incoming_key_update: crypto_update,
-    }))
+    Ok(Some(DecryptedBody { number, key_update }))
 }
 
-pub(super) struct DecryptPacketResult {
-    /// The packet number
+pub(super) struct DecryptedBody {
     pub(super) number: u64,
-    /// Whether a locally initiated key update has been acknowledged by the peer
-    pub(super) outgoing_key_update_acked: bool,
-    /// Whether the peer has initiated a key update
-    pub(super) incoming_key_update: bool,
+    /// What the packet says about an update of the keys
+    pub(super) key_update: Option<KeyUpdate>,
+}
+
+pub(super) enum KeyUpdate {
+    /// The peer has switched to the keys that we updated to
+    LocalAcked,
+    /// The peer has updated its keys
+    Remote,
 }
 
 pub(super) struct PrevCrypto {

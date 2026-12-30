@@ -27,18 +27,20 @@ impl Connection {
         };
 
         assert!(
-            !remaining.is_some(),
+            remaining.is_none(),
             "Packets should never be coalesced in tests"
         );
 
-        let decrypted_header = packet_crypto::unprotect_header(
+        let unprotected = packet_crypto::unprotect_header(
             first_decode.clone(),
             &self.spaces,
             self.zero_rtt_crypto.as_ref(),
             self.peer_params.stateless_reset_token,
         )?;
 
-        let mut packet = decrypted_header.packet?;
+        let packet_crypto::Unprotected::Packet(mut packet) = unprotected else {
+            return None;
+        };
         packet_crypto::decrypt_packet_body(
             &mut packet,
             &self.spaces,
