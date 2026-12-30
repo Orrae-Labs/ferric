@@ -330,9 +330,10 @@ impl Endpoint {
         &self,
         header: &ProtectedInitialHeader,
     ) -> Result<(), TransportError> {
-        // The client chose this ID itself, unless it comes from us. If this is a Retry packet, then the length must instead match our usual CID
-        // length. If we ever issue non-Retry address validation tokens via `NEW_TOKEN`, then we'll
-        // also need to validate CID length for those after decoding the token.
+        // The client chose this ID itself, unless it comes from us. If this is a Retry packet, then
+        // the length must instead match our usual CID length. If we ever issue non-Retry address
+        // validation tokens via `NEW_TOKEN`, then we'll also need to validate CID length for those
+        // after decoding the token.
         if header.dst_cid.len() < MIN_INITIAL_DST_CID_LEN
             && (header.token_pos.is_empty()
                 || header.dst_cid.len() != self.local_cid_generator.cid_len())
