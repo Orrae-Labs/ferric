@@ -132,7 +132,7 @@ pub struct Connection {
     handshake_cid: ConnectionId,
     /// The CID the peer initially chose, for use during the handshake
     rem_handshake_cid: ConnectionId,
-    /// The "real" local IP address which was was used to receive the initial packet.
+    /// The "real" local IP address which was used to receive the initial packet.
     /// This is only populated for the server case, and if known
     local_ip: Option<IpAddr>,
     path: PathData,
@@ -796,13 +796,6 @@ const fn get_max_ack_delay(params: &TransportParameters) -> Duration {
     Duration::from_micros(params.max_ack_delay.0 * 1000)
 }
 
-/// Compute the negotiated idle timeout based on local and remote `max_idle_timeout` transport parameters.
-///
-/// According to the definition of `max_idle_timeout`, a value of `0` means the timeout is disabled; see <https://www.rfc-editor.org/rfc/rfc9000#section-18.2-4.4.1.>
-///
-/// According to the negotiation procedure, either the minimum of the timeouts or one specified is used as the negotiated value; see <https://www.rfc-editor.org/rfc/rfc9000#section-10.1-2.>
-///
-/// Returns the negotiated idle timeout as a `Duration`, or `None` when both endpoints have opted out of idle timeout.
 #[cfg(test)]
 fn packet_number_filter(config: &TransportConfig, rng: &mut StdRng) -> PacketNumberFilter {
     if config.deterministic_packet_numbers {

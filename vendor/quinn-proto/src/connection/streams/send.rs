@@ -101,7 +101,7 @@ impl Send {
     /// Handle `STOP_SENDING`
     ///
     /// Returns true if the stream was stopped due to this frame, and false
-    /// if it had been stopped before
+    /// if it was stopped before
     pub(super) const fn try_stop(&mut self, error_code: VarInt) -> bool {
         if self.stop_reason.is_none() {
             self.stop_reason = Some(error_code);
@@ -238,18 +238,18 @@ pub(super) trait BytesSource {
     /// - The first item is the yielded `Bytes` element. The element will be
     ///   empty if the limit is zero or no more data is available.
     /// - The second item returns how many complete chunks inside the source had
-    ///   had been consumed. This can be less than 1, if a chunk inside the
-    ///   source had been truncated in order to adhere to the limit. It can also
-    ///   be more than 1, if zero-length chunks had been skipped.
+    ///   were consumed. This can be less than 1, if a chunk inside the
+    ///   source was truncated in order to adhere to the limit. It can also
+    ///   be more than 1, if zero-length chunks were skipped.
     fn pop_chunk(&mut self, limit: usize) -> (Bytes, usize);
 }
 
-/// Indicates how many bytes and chunks had been transferred in a write operation
+/// Indicates how many bytes and chunks were transferred in a write operation
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
 pub struct Written {
-    /// The amount of bytes which had been written
+    /// The amount of bytes which were written
     pub bytes: usize,
-    /// The amount of full chunks which had been written
+    /// The amount of full chunks which were written
     ///
     /// If a chunk was only partially written, it will not be counted by this field.
     pub chunks: usize,

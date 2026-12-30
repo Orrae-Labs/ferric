@@ -25,7 +25,7 @@ impl Connection {
     /// This is useful when it is known the underlying network path has changed and the old
     /// state of these subsystems is no longer valid or optimal. In this case it might be
     /// faster or reduce loss to settle on optimal values by restarting from the initial
-    /// configuration in the [`TransportConfig`].
+    /// configuration in the [`TransportConfig`](crate::TransportConfig).
     pub fn path_changed(&mut self, now: Instant) {
         self.path.reset(now, &self.config);
         self.datagrams().drop_oversized();

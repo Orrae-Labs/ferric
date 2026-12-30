@@ -14,14 +14,20 @@ pub use cubic::{Cubic, CubicConfig};
 /// Common interface for different congestion controllers
 pub trait Controller: Send + Sync {
     /// One or more packets were just sent
-    #[expect(unused_variables)]
+    #[expect(
+        unused_variables,
+        reason = "the names tell an implementor what the arguments are"
+    )]
     fn on_sent(&mut self, now: Instant, bytes: u64, last_packet_number: u64) {}
 
     /// Packet deliveries were confirmed
     ///
     /// `app_limited` indicates whether the connection was blocked on outgoing
     /// application data prior to receiving these acknowledgements.
-    #[expect(unused_variables)]
+    #[expect(
+        unused_variables,
+        reason = "the names tell an implementor what the arguments are"
+    )]
     fn on_ack(
         &mut self,
         now: Instant,
@@ -33,7 +39,10 @@ pub trait Controller: Send + Sync {
     }
 
     /// Packets are acked in batches, all with the same `now` argument. This indicates one of those batches has completed.
-    #[expect(unused_variables)]
+    #[expect(
+        unused_variables,
+        reason = "the names tell an implementor what the arguments are"
+    )]
     fn on_end_acks(
         &mut self,
         now: Instant,
@@ -45,7 +54,7 @@ pub trait Controller: Send + Sync {
 
     /// Packets were deemed lost or marked congested
     ///
-    /// `in_persistent_congestion` indicates whether all packets sent within the persistent
+    /// `is_persistent_congestion` indicates whether all packets sent within the persistent
     /// congestion threshold period ending when the most recent packet in this batch was sent were
     /// lost.
     /// `lost_bytes` indicates how many bytes were lost. This value will be 0 for ECN triggers.

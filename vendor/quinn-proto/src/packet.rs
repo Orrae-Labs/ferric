@@ -13,10 +13,9 @@ use crate::{
 /// Decodes a QUIC packet's invariant header
 ///
 /// Due to packet number encryption, it is impossible to fully decode a header
-/// (which includes a variable-length packet number) without crypto context.
-/// The crypto context (represented by the `Crypto` type in Quinn) is usually
-/// part of the `Connection`, or can be derived from the destination CID for
-/// Initial packets.
+/// (which includes a variable-length packet number) without the keys. These are
+/// usually part of the `Connection`, or can be derived from the destination CID
+/// for Initial packets.
 ///
 /// To cope with this, we decode the invariant header (which should be stable
 /// across QUIC versions), which gives us the destination CID and allows us
@@ -324,7 +323,7 @@ impl Header {
                 src_cid.encode_long(buf);
                 buf.write_var(token.len() as u64);
                 buf.put_slice(token);
-                buf.write::<u16>(0); // Placeholder for payload length; see `set_payload_length`
+                buf.write::<u16>(0); // Placeholder for payload length; see `PartialEncode::finish`
                 number.encode(buf);
                 PartialEncode {
                     start,
@@ -343,7 +342,7 @@ impl Header {
                 buf.write(version);
                 dst_cid.encode_long(buf);
                 src_cid.encode_long(buf);
-                buf.write::<u16>(0); // Placeholder for payload length; see `set_payload_length`
+                buf.write::<u16>(0); // Placeholder for payload length; see `PartialEncode::finish`
                 number.encode(buf);
                 PartialEncode {
                     start,
@@ -624,7 +623,6 @@ impl ProtectedHeader {
             let src_cid = ConnectionId::decode_long(buf)
                 .ok_or(PacketDecodeError::InvalidHeader("malformed cid"))?;
 
-            // TODO: Support long CIDs for compatibility with future QUIC versions
             if version == 0 {
                 let random = first & !LONG_HEADER_FORM;
                 return Ok(Self::VersionNegotiate {

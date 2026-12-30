@@ -7,17 +7,13 @@ use crate::cast::{from_f64, to_f64};
 use crate::connection::RttEstimator;
 use crate::{Duration, Instant};
 
-/// CUBIC Constants.
-///
-/// These are recommended value in RFC 9438.
+/// What the window is multiplied with after a loss (RFC 9438 section 4.6)
 const BETA_CUBIC: f64 = 0.7;
 
+/// How fast the window grows (RFC 9438 section 5.1)
 const C: f64 = 0.4;
 
-/// CUBIC State Variables.
-///
-/// We need to keep those variables across the connection.
-/// k, `w_max` are described in the RFC.
+/// The variables of RFC 9438 section 4.1.2
 #[derive(Debug, Default, Clone)]
 pub(super) struct State {
     k: f64,
@@ -40,11 +36,7 @@ pub(super) struct State {
     app_limited: Duration,
 }
 
-/// CUBIC Functions.
-///
-/// Note that these calculations are based on a count of cwnd as bytes,
-/// not packets.
-/// Unit of t (duration) and RTT are based on seconds (f64).
+/// The windows are in bytes, where the RFC counts in segments.
 impl State {
     // K = cbrt(w_max * (1 - beta_cubic) / C) (Eq. 2)
     fn cubic_k(&self, max_datagram_size: u64) -> f64 {
@@ -52,7 +44,7 @@ impl State {
         (w_max * (1.0 - BETA_CUBIC) / C).cbrt()
     }
 
-    // W_cubic(t) = C * (t - K)^3 - w_max (Eq. 1)
+    // W_cubic(t) = C * (t - K)^3 + w_max (Eq. 1)
     fn w_cubic(&self, t: Duration, max_datagram_size: u64) -> f64 {
         let w_max = self.w_max / to_f64(max_datagram_size);
 
@@ -394,7 +386,7 @@ mod tests {
         let window = cubic.window;
 
         // After ten days without a congestion event, w_cubic exceeds u64::MAX.
-        // Before this fix, computing the window increment overflowed.
+        // The increment must not overflow.
         let later = now + Duration::from_hours(240);
         for _ in 0..2 {
             cubic.on_ack(later, later, BASE_DATAGRAM_SIZE, false, &rtt);

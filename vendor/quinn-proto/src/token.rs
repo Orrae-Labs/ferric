@@ -39,7 +39,7 @@ pub trait TokenLog: Send + Sync {
     /// - `nonce`: A server-generated random unique value for the token.
     /// - `issued`: The time the server issued the token.
     /// - `lifetime`: The expiration time of address validation tokens sent via `NEW_TOKEN` frames,
-    ///   as configured by [`ServerValidationTokenConfig::lifetime`][1].
+    ///   as configured by [`ValidationTokenConfig::lifetime`][1].
     ///
     /// [1]: crate::ValidationTokenConfig::lifetime
     ///
@@ -52,7 +52,7 @@ pub trait TokenLog: Send + Sync {
     /// A false positive (returning `Err` for a token which has never been used) is not a security
     /// vulnerability; it is permissible for a `TokenLog` to always return `Err`. A false positive
     /// causes the token to be ignored, which may cause the transmission of some 0.5-RTT data to be
-    /// delayed until the handshake completes, if a sufficient amount of 0.5-RTT data it sent.
+    /// delayed until the handshake completes, if a sufficient amount of 0.5-RTT data is sent.
     ///
     /// [2]: https://en.wikipedia.org/wiki/Denial-of-service_attack#Amplification
     ///
@@ -384,7 +384,6 @@ impl ResetToken {
     pub(crate) fn new(key: &dyn HmacKey, id: ConnectionId) -> Self {
         let mut signature = vec![0; key.signature_len()];
         key.sign(&id, &mut signature);
-        // TODO: Server ID??
         debug_assert!(signature.len() >= RESET_TOKEN_SIZE);
         let mut result = [0; RESET_TOKEN_SIZE];
         for (slot, byte) in result.iter_mut().zip(signature) {

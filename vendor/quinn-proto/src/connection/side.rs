@@ -68,7 +68,7 @@ impl From<SideArgs> for ConnectionSide {
     }
 }
 
-/// What [`Connection::new`] needs to know about one connection
+/// What [`Connection::new`](super::Connection::new) needs to know about one connection
 pub(crate) struct NewConnection {
     pub(crate) version: u32,
     /// The connection ID to which the client sends its first packet

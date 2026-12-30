@@ -21,10 +21,10 @@ impl Connection {
     ///
     /// This does not ensure delivery of outstanding data. It is the application's responsibility to
     /// call this only when all important communications have been completed, e.g. by calling
-    /// [`SendStream::finish`] on outstanding streams and waiting for the corresponding
+    /// [`SendStream::finish`](crate::SendStream::finish) on outstanding streams and waiting for the corresponding
     /// [`StreamEvent::Finished`] event.
     ///
-    /// If [`Streams::send_streams`] returns 0, all outstanding stream data has been
+    /// If [`Streams::send_streams`](crate::Streams::send_streams) returns 0, all outstanding stream data has been
     /// delivered. There may still be data from the peer that has not been received.
     ///
     /// [`StreamEvent::Finished`]: crate::StreamEvent::Finished

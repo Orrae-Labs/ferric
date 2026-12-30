@@ -19,7 +19,7 @@ pub(crate) enum ConnectionEventInner {
     NewIdentifiers(Vec<IssuedCid>, Instant),
 }
 
-/// Variant of [`ConnectionEventInner`].
+/// A datagram for a connection, whose first packet the endpoint has begun to decode
 #[derive(Debug)]
 pub(crate) struct DatagramConnectionEvent {
     pub(crate) now: Instant,
@@ -43,7 +43,7 @@ pub(crate) struct Arrival {
 pub struct EndpointEvent(pub(crate) EndpointEventInner);
 
 impl EndpointEvent {
-    /// Construct an event that indicating that a `Connection` will no longer emit events
+    /// Construct an event indicating that a `Connection` will no longer emit events
     ///
     /// Useful for notifying an `Endpoint` that a `Connection` has been destroyed outside of the
     /// usual state machine flow, e.g. when being dropped by the user.

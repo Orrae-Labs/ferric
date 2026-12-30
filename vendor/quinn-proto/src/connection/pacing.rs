@@ -9,12 +9,12 @@ use tracing::warn;
 
 /// A simple token-bucket pacer
 ///
-/// The pacer's capacity is derived on a fraction of the congestion window
-/// which can be sent in regular intervals
+/// The pacer's capacity is derived from a fraction of the congestion window
+/// which can be sent in regular intervals.
 /// Once the bucket is empty, further transmission is blocked.
 /// The bucket refills at a rate slightly faster
 /// than one congestion window per RTT, as recommended in
-/// <https://tools.ietf.org/html/draft-ietf-quic-recovery-34#section-7.7>
+/// <https://www.rfc-editor.org/rfc/rfc9002.html#section-7.7>
 pub(super) struct Pacer {
     capacity: u64,
     last_window: u64,
@@ -45,9 +45,6 @@ impl Pacer {
     ///
     /// If we can send a packet right away, this returns `None`. Otherwise, returns `Some(d)`,
     /// where `d` is the time before this function should be called again.
-    ///
-    /// The 5/4 ratio used here comes from the suggestion that N = 1.25 in the draft IETF RFC for
-    /// QUIC.
     pub(super) fn delay(
         &mut self,
         smoothed_rtt: Duration,
@@ -79,7 +76,7 @@ impl Pacer {
         let window = u32::try_from(window).ok()?;
 
         let time_elapsed = now.checked_duration_since(self.prev).unwrap_or_else(|| {
-            warn!("received a timestamp early than a previous recorded time, ignoring");
+            warn!("received a timestamp earlier than a previous recorded time, ignoring");
             Duration::ZERO
         });
 
@@ -144,7 +141,7 @@ fn optimal_capacity(smoothed_rtt: Duration, window: u64, mtu: u16) -> u64 {
 
 /// The burst interval
 ///
-/// The capacity will we refilled in 4/5 of that time.
+/// The capacity will be refilled in 4/5 of that time.
 /// 2ms is chosen here since framework timers might have 1ms precision.
 /// If kernel-level pacing is supported later a higher time here might be
 /// more applicable.

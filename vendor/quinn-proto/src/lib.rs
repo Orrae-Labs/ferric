@@ -1,18 +1,11 @@
-//! Low-level protocol logic for the QUIC protoocol
+//! The QUIC protocol (RFC 9000) without any I/O
 //!
-//! quinn-proto contains a fully deterministic implementation of QUIC protocol logic. It contains
-//! no networking code and does not get any relevant timestamps from the operating system. Most
-//! users may want to use the futures-based quinn API instead.
+//! This crate has no sockets, timers or tasks. Its caller hands it datagrams and the time, and asks
+//! it what to send and when to come back, so the same input always has the same effect. The crate
+//! `quinn` connects it with an async runtime.
 //!
-//! The quinn-proto API might be of interest if you want to use it from a C or C++ project
-//! through C bindings or if you want to use a different event loop than the one tokio provides.
-//!
-//! The most important types are `Endpoint`, which conceptually represents the protocol state for
-//! a single socket and mostly manages configuration and dispatches incoming datagrams to the
-//! related `Connection`. `Connection` types contain the bulk of the protocol logic related to
-//! managing a single connection and all the related state (such as streams).
-
-// Fixes welcome:
+//! An [`Endpoint`] stands for one socket: it accepts and starts connections, and tells which of
+//! them a datagram is for. A [`Connection`] has the state of one connection, such as its streams.
 
 use std::{
     fmt,
@@ -281,10 +274,6 @@ pub struct Transmit {
     /// Optional source IP address for the datagram
     pub src_ip: Option<IpAddr>,
 }
-
-//
-// Useful internal constants
-//
 
 /// The maximum number of CIDs we bother to issue per connection
 const LOC_CID_COUNT: u64 = 8;

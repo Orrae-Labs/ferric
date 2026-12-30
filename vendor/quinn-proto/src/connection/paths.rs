@@ -42,7 +42,7 @@ pub(super) struct PathData {
     pub(super) challenge: Option<Challenge>,
     /// Whether we're certain the peer can both send and receive on this address
     ///
-    /// Initially equal to `use_stateless_retry` for servers, and becomes false again on every
+    /// Initially true for servers only if the client sent a valid token, and becomes false again on every
     /// migration. Always true for clients.
     pub(super) validated: bool,
     /// Total size of all UDP datagrams sent on this path
@@ -211,9 +211,9 @@ impl PathData {
 pub struct RttEstimator {
     /// The most recent RTT measurement made when receiving an ack for a previously unacked packet
     latest: Duration,
-    /// The smoothed RTT of the connection, computed as described in RFC6298
+    /// The smoothed RTT of the connection, computed as described in RFC 9002 section 5.3
     smoothed: Option<Duration>,
-    /// The RTT variance, computed as described in RFC6298
+    /// The RTT variance, computed as described in RFC 9002 section 5.3
     var: Duration,
     /// The minimum RTT seen in the connection, ignoring ack delay.
     min: Duration,
@@ -238,7 +238,7 @@ impl RttEstimator {
     /// Conservative estimate of RTT
     ///
     /// Takes the maximum of smoothed and latest RTT, as recommended
-    /// in 6.1.2 of the recovery spec (draft 29).
+    /// in RFC 9002 section 6.1.2.
     #[must_use]
     pub fn conservative(&self) -> Duration {
         self.get().max(self.latest)
@@ -250,7 +250,7 @@ impl RttEstimator {
         self.min
     }
 
-    // PTO computed as described in RFC9002#6.2.1
+    // RFC 9002 section 6.2.1
     pub(crate) fn pto_base(&self) -> Duration {
         self.get() + cmp::max(4 * self.var, TIMER_GRANULARITY)
     }
@@ -259,7 +259,7 @@ impl RttEstimator {
         self.latest = rtt;
         // min_rtt ignores ack delay.
         self.min = cmp::min(self.min, self.latest);
-        // Based on RFC6298.
+        // RFC 9002 section 5.3
         if let Some(smoothed) = self.smoothed {
             let adjusted_rtt = if self.min + ack_delay <= self.latest {
                 self.latest.saturating_sub(ack_delay)

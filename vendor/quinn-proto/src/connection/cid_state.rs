@@ -20,7 +20,6 @@ pub(super) struct CidState {
     retire_seq: u64,
     /// cid length used to decode short packet
     cid_len: usize,
-    //// cid lifetime
     cid_lifetime: Option<Duration>,
 }
 
@@ -104,7 +103,7 @@ impl CidState {
         // Endpoints SHOULD NOT issue updates of the Retire Prior To field
         // before receiving RETIRE_CONNECTION_ID frames that retire all
         // connection IDs indicated by the previous Retire Prior To value.
-        // https://tools.ietf.org/html/draft-ietf-quic-transport-29#section-5.1.2
+        // https://www.rfc-editor.org/rfc/rfc9000.html#section-5.1.2
         if !unretired_ids_found {
             // All Cids are retired, `prev_retire_cid_seq` can be assigned to `retire_cid_seq`
             self.prev_retire_seq = self.retire_seq;

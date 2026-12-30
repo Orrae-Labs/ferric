@@ -47,7 +47,6 @@ impl MinMax {
         self.fill(MinMaxSample::default());
     }
 
-    /// `update_min` is also defined in the original source, but removed here since it is not used.
     pub(super) fn update_max(&mut self, current_round: u64, measurement: u64) {
         let sample = MinMaxSample {
             time: current_round,

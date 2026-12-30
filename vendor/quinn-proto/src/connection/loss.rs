@@ -246,7 +246,7 @@ impl Connection {
 
         // InPersistentCongestion: Determine if all packets in the time period before the newest
         // lost packet, including the edges, are marked lost. PTO computation must always
-        // include max ACK delay, i.e. operate as if in Data space (see RFC9001 §7.6.1).
+        // include max ACK delay, i.e. operate as if in Data space (RFC 9002 section 7.6).
         let congestion_period =
             self.pto(SpaceId::Data) * self.config.persistent_congestion_threshold;
         let mut persistent_congestion_start: Option<Instant> = None;
@@ -263,8 +263,7 @@ impl Connection {
             }
 
             // Packets sent before now - loss_delay are deemed lost.
-            // However, we avoid this subtraction as it can panic and there's no
-            // saturating equivalent of this substraction operation with a Duration.
+            // However, that subtraction could panic, and has no saturating equivalent.
             let packet_too_old = now.saturating_duration_since(info.time_sent) >= loss_delay;
             if packet_too_old || largest_acked_packet >= packet + packet_threshold {
                 if Some(packet) == in_flight_mtu_probe {

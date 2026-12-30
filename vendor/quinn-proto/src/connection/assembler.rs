@@ -35,7 +35,7 @@ impl Assembler {
         self.data.clear();
     }
 
-    /// Get the the next chunk
+    /// Get the next chunk
     pub(super) fn read(&mut self, max_length: usize) -> Option<Chunk> {
         loop {
             let mut chunk = self.data.peek_mut()?;
@@ -158,7 +158,7 @@ impl Assembler {
         // `self.buffered` also counts duplicate bytes, therefore we use
         // `self.end - self.bytes_read` as an upper bound of buffered unique
         // bytes. This will cause a defragmentation if the amount of duplicate
-        // bytes exceedes a proportion of the receive window size.
+        // bytes exceeds a proportion of the receive window size.
         let buffered = self.buffered.min(to_usize(self.end - self.bytes_read));
         let over_allocation = self.allocated - buffered;
         // Rationale: on the one hand, we want to defragment rarely, ideally never

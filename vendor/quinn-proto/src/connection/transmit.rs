@@ -74,7 +74,7 @@ impl Connection {
                 return None;
             }
             State::Draining | State::Closed(_) => {
-                // self.close is only reset once the associated packet had been
+                // self.close is only reset once the associated packet was
                 // encoded successfully
                 if !self.close {
                     self.app_limited = true;

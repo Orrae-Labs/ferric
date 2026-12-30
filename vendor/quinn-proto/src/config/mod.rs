@@ -26,9 +26,6 @@ pub use transport::{AckFrequencyConfig, IdleTimeout, MtuDiscoveryConfig, Transpo
 pub struct EndpointConfig {
     pub(crate) reset_key: Arc<dyn HmacKey>,
     pub(crate) max_udp_payload_size: VarInt,
-    /// CID generator factory
-    ///
-    /// Create a cid generator for local cid in Endpoint struct
     pub(crate) connection_id_generator_factory:
         Arc<dyn Fn() -> Box<dyn ConnectionIdGenerator> + Send + Sync>,
     pub(crate) supported_versions: Vec<u32>,
@@ -59,7 +56,7 @@ impl EndpointConfig {
     ///
     /// Called once by each `Endpoint` constructed from this configuration to obtain the CID
     /// generator which will be used to generate the CIDs used for incoming packets on all
-    /// connections involving that  `Endpoint`. A custom CID generator allows applications to embed
+    /// connections involving that `Endpoint`. A custom CID generator allows applications to embed
     /// information in local connection IDs, e.g. to support stateless packet-level load balancers.
     ///
     /// Defaults to [`HashedConnectionIdGenerator`].
@@ -493,7 +490,7 @@ impl Default for ValidationTokenConfig {
 
 impl fmt::Debug for ValidationTokenConfig {
     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt.debug_struct("ServerValidationTokenConfig")
+        fmt.debug_struct("ValidationTokenConfig")
             .field("lifetime", &self.lifetime)
             // log not debug
             .field("sent", &self.sent)
@@ -543,8 +540,8 @@ impl ClientConfig {
     /// By default, it's populated with random bytes with reasonable length, so unless you have
     /// a good reason, you do not need to change it.
     ///
-    /// When prefer to override the default, please note that the generated connection ID MUST be
-    /// at least 8 bytes long and unpredictable, as per section 7.2 of RFC 9000.
+    /// Another provider must give connection IDs that are at least 8 bytes long and cannot be
+    /// predicted (RFC 9000 section 7.2).
     pub fn initial_dst_cid_provider(
         &mut self,
         initial_dst_cid_provider: Arc<dyn Fn() -> ConnectionId + Send + Sync>,

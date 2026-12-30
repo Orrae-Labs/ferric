@@ -505,6 +505,7 @@ impl Connection {
     }
 }
 
+/// The lower of the two timeouts, where zero stands for none (RFC 9000 sections 10.1 and 18.2)
 pub(super) fn negotiate_max_idle_timeout(
     local: Option<VarInt>,
     peer: Option<VarInt>,

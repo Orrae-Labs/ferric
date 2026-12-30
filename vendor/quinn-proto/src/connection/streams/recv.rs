@@ -253,7 +253,7 @@ impl Recv {
 /// Chunks returned from [`RecvStream::read()`][crate::RecvStream::read].
 ///
 /// ### Note: Finalization Needed
-/// Bytes read from the stream are not released from the congestion window until
+/// Bytes read from the stream do not raise the flow control limits until
 /// either [`Self::finalize()`] is called, or this type is dropped.
 ///
 /// It is recommended that you call [`Self::finalize()`] because it returns a flag
@@ -298,9 +298,9 @@ impl<'a> Chunks<'a> {
         })
     }
 
-    /// Next
+    /// Takes at most `max_length` bytes from the start of what has not been read yet
     ///
-    /// Should call `finalize()` when done calling this.
+    /// Gives `None` at the end of the stream. Call [`Self::finalize`] after the last chunk.
     ///
     /// # Errors
     ///
@@ -349,7 +349,7 @@ impl<'a> Chunks<'a> {
 
     /// Mark the read data as consumed from the stream.
     ///
-    /// The number of read bytes will be released from the congestion window,
+    /// This raises the flow control limits by the number of read bytes,
     /// allowing the remote peer to send more data if it was previously blocked.
     ///
     /// If [`ShouldTransmit::should_transmit()`] returns `true`,
@@ -412,7 +412,7 @@ enum ChunksState {
 pub enum ReadError {
     /// No more data is currently available on this stream.
     ///
-    /// If more data on this stream is received from the peer, an `Event::StreamReadable` will be
+    /// If more data on this stream is received from the peer, a [`StreamEvent::Readable`](crate::StreamEvent::Readable) will be
     /// generated for this stream, indicating that retrying the read might succeed.
     #[error("blocked")]
     Blocked,

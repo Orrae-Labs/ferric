@@ -104,7 +104,7 @@ macro_rules! errors {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 match self.0 {
                     $($val => f.write_str($desc),)*
-                    // We're trying to be abstract over the crypto protocol, so human-readable descriptions here is tricky.
+                    // We're trying to be abstract over the crypto protocol, so human-readable descriptions here are tricky.
                     _ if self.0 >= 0x100 && self.0 < 0x200 => write!(f, "the cryptographic handshake failed: error {}", self.0 & 0xFF),
                     _ => f.write_str("unknown error"),
                 }
@@ -118,7 +118,7 @@ errors! {
     INTERNAL_ERROR(0x1) "the endpoint encountered an internal error and cannot continue with the connection";
     CONNECTION_REFUSED(0x2) "the server refused to accept a new connection";
     FLOW_CONTROL_ERROR(0x3) "received more data than permitted in advertised data limits";
-    STREAM_LIMIT_ERROR(0x4) "received a frame for a stream identifier that exceeded advertised the stream limit for the corresponding stream type";
+    STREAM_LIMIT_ERROR(0x4) "received a frame for a stream identifier that exceeded the advertised stream limit for the corresponding stream type";
     STREAM_STATE_ERROR(0x5) "received a frame for a stream that was not in a state that permitted that frame";
     FINAL_SIZE_ERROR(0x6) "received a STREAM frame or a RESET_STREAM frame containing a different final size to the one already established";
     FRAME_ENCODING_ERROR(0x7) "received a frame that was badly formatted";

@@ -81,7 +81,7 @@ pub(in crate::connection) struct StreamsState {
     max_concurrent_remote_count: PerDir<u64>,
     /// Whether `max_concurrent_remote_count` has ever changed
     flow_control_adjusted: bool,
-    /// Lowest remotely-initiated stream index that haven't actually been opened by the peer
+    /// Lowest remotely-initiated stream index that the peer has not opened yet
     pub(super) next_remote: PerDir<u64>,
     /// Whether the remote endpoint has opened any streams the application doesn't know about yet,
     /// per directionality
@@ -340,7 +340,7 @@ impl StreamsState {
     /// Adds credits to the connection flow control window
     ///
     /// Returns whether a `MAX_DATA` frame should be enqueued as soon as possible.
-    /// This will only be the case if the window update would is significant
+    /// This will only be the case if the window update is significant
     /// enough. As soon as a window update with a `MAX_DATA` frame has been
     /// queued, the [`Recv::record_sent_max_stream_data`] function should be called to
     /// suppress sending further updates until the window increases significantly

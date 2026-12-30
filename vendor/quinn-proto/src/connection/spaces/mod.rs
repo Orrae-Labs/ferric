@@ -191,8 +191,8 @@ impl PacketSpace {
         if (ect0_increase + ce_increase) < newly_acked || ect1_increase != 0 {
             return Err("ECN corruption");
         }
-        // If total_increase > newly_acked (which happens when ACKs are lost), this is required by
-        // the draft so that long-term drift does not occur. If =, then the only question is whether
+        // If total_increase > newly_acked (which happens when ACKs are lost), the counts are
+        // still taken over, so that long-term drift does not occur (RFC 9000 section 13.4.2.1). If =, then the only question is whether
         // to count CE packets as CE or ECT0. Recording them as CE is more consistent and keeps the
         // congestion check obvious.
         self.ecn_feedback = ecn;

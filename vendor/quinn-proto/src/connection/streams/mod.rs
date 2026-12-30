@@ -95,12 +95,6 @@ pub struct RecvStream<'a> {
 impl RecvStream<'_> {
     /// Read from the given recv stream
     ///
-    /// `max_length` limits the maximum size of the returned `Bytes` value; passing `usize::MAX`
-    /// will yield the best performance.
-    ///
-    /// Yields `Ok(None)` if the stream was finished. Otherwise, yields the next segment of data and
-    /// its offset in the stream.
-    ///
     /// # Errors
     ///
     /// If the stream is closed.

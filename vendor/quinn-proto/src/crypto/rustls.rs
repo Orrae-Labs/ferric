@@ -114,7 +114,7 @@ impl crypto::Session for TlsSession {
             )
         })?;
         if !self.got_handshake_data {
-            // Hack around the lack of an explicit signal from rustls to reflect ClientHello being
+            // Make up for the lack of an explicit signal from rustls to reflect ClientHello being
             // ready on incoming connections, or ALPN negotiation completing on outgoing
             // connections.
             //
@@ -416,7 +416,7 @@ pub struct QuicServerConfig {
 }
 
 impl QuicServerConfig {
-    /// Initialize a QUIC-compatible TLS client configuration with a separate initial cipher suite
+    /// Initialize a QUIC-compatible TLS server configuration with a separate initial cipher suite
     ///
     /// This is useful if you want to avoid the initial cipher suite for traffic encryption.
     ///

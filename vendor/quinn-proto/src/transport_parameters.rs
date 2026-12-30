@@ -3,13 +3,10 @@
 //! The `TransportParameters` type is used to represent the transport parameters
 //! negotiated by peers while establishing a QUIC connection. This process
 //! happens as part of the establishment of the TLS session. As such, the types
-//! contained in this modules should generally only be referred to by custom
+//! contained in this module should generally only be referred to by custom
 //! implementations of the `crypto::Session` trait.
 
-use std::{
-    convert::TryFrom,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6},
-};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
 
 use bytes::{Buf, BufMut};
 use rand::{Rng, RngExt, seq::SliceRandom as _};
