@@ -530,6 +530,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **A signal during the start is not lost**: if `SIGTERM` or Ctrl+C came while Ferric loaded its first configuration, it could run on as if nothing had happened.
 - **`/health` answers `503` while Ferric stops**: it never did, although the documentation said so. The admin API now stays available until the last client is done. `POST /reload` answers `503` during that time.
+- **A stop also ends CGI scripts**: a script whose response was not complete could go on running after Ferric had ended. It now gets `SIGTERM`, and `SIGKILL` after 3 seconds, as when a client disconnects.
 - **A stop ends HTTP/2 connections that never sent a request**: over HTTP/2 without TLS, a client that had only connected could hold its connection for 10 seconds.
 
 #### Daemon mode

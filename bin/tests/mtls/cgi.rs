@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::support::{
-    Ferric, connect, free_port, get_path, get_unix, read_head, read_until_closed,
+    Ferric, connect, free_port, get_path, get_unix, read_head, read_until_closed, wait_until,
 };
 use crate::{ECHO, GLOBAL, Lab};
 
@@ -165,5 +165,94 @@ fn a_wrong_length_does_not_reach_the_next_response() {
             );
             assert!(!refused.contains("hello"), "{method} {name}: {refused}");
         }
+    }
+}
+
+/// Tells its process ID, starts a process that does the same, and waits for a signal. It notes
+/// `SIGTERM` in the file `terminated`, and exits then unless its query is `stay`.
+const ENDLESS: &str = "#!/bin/sh\n\
+     printf 'Content-Type: text/plain\\n\\n'\n\
+     grep -E '^Sig(Blk|Ign):' /proc/self/status\n\
+     trap 'echo x >> terminated; [ \"$QUERY_STRING\" = stay ] || exit' TERM\n\
+     sleep 1000 & echo \"pid $$ $!\"\n\
+     while :; do sleep 0.01; done\n";
+
+/// Reads the output of [`ENDLESS`] up to the process IDs.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+fn begin_endless(port: u16, query: &str) -> (std::net::TcpStream, String, Vec<u32>) {
+    let mut stream = connect(port).unwrap();
+    write!(
+        stream,
+        "GET /cgi-bin/endless.sh?{query} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    )
+    .unwrap();
+    let mut output = String::new();
+    loop {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        output.push(char::from(byte[0]));
+        if let Some((_, ids)) = output.split_once("pid ")
+            && let Some((ids, _)) = ids.split_once('\n')
+        {
+            let ids = ids.split_whitespace().map(|id| id.parse().unwrap());
+            return (stream, output.clone(), ids.collect());
+        }
+    }
+}
+
+/// Whether a process is there that has not exited.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+fn is_running(process: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{process}/stat"))
+        .is_ok_and(|stat| !stat.rsplit_once(") ").unwrap().1.starts_with('Z'))
+}
+
+// Requirement: a program without a complete response does not outlive the server, and neither do
+// the processes that it has started. It gets one `SIGTERM` so that it can clean up. If it does not
+// exit, or if a second signal says that the stop has to hurry, it is killed. Nothing that Ferric
+// does with signals reaches it: none is blocked or ignored.
+#[test]
+fn a_program_does_not_outlive_the_server() {
+    for (query, is_hurried) in [("", false), ("stay", false), ("stay", true)] {
+        let lab = Lab::new();
+        let root = lab.path().join("www");
+        add_program(&root, "endless.sh", ENDLESS);
+        let port = free_port();
+        let timeout = if is_hurried { "1h" } else { "1s" };
+        let config = format!(
+            "{{\nshutdown_timeout \"{timeout}\"\ntcp {{\nlisten \"0.0.0.0\"\n}}\n}}\n\
+             *:{port} {{\nroot \"{}\"\ncgi\n}}\n",
+            root.display()
+        );
+        let mut ferric = Ferric::start(lab.path(), "edge", port, &config);
+        let (client, output, processes) = begin_endless(port, query);
+        let no_signals = "0000000000000000";
+        assert!(
+            output.contains(&format!("SigBlk:\t{no_signals}")),
+            "{output}"
+        );
+        assert!(
+            output.contains(&format!("SigIgn:\t{no_signals}")),
+            "{output}"
+        );
+        assert_eq!(processes.len(), 2);
+        assert!(processes.iter().copied().all(is_running));
+
+        ferric.stop();
+        if is_hurried {
+            wait_until("the signal has arrived", || {
+                ferric.log().contains("SIGTERM")
+            });
+            ferric.stop();
+        }
+        assert_eq!(ferric.exit_status().code(), Some(0), "{}", ferric.log());
+        wait_until("the processes are gone", || {
+            !processes.iter().copied().any(is_running)
+        });
+        let terminated = std::fs::read_to_string(root.join("cgi-bin/terminated"));
+        if !is_hurried {
+            assert_eq!(terminated.unwrap(), "x\n");
+        }
+        drop(client);
     }
 }

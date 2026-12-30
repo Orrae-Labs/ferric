@@ -18,7 +18,7 @@ use zincio::util::AsyncWrap;
 
 use crate::output_timeout::Activity;
 #[cfg(unix)]
-use crate::process_group::{ProcessGroup, Upload};
+use crate::process_group::{ProcessGroup, Supervised};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -194,19 +194,30 @@ impl<R: FnOnce(ExitStatus)> Supervision<R> {
         clippy::future_not_send,
         reason = "zincio processes belong to one thread-per-core runtime and never move between threads"
     )]
-    async fn watch(self, program: Rc<Program>) {
+    async fn watch(self, program: Rc<Program>, response: PendingResponse) {
         match self.ended.await {
             Ok(ResponseEnd::Complete) => {
+                drop(response);
                 let status = program.wait_for_exit().await;
                 if let Some(status) = status.filter(|status| !status.success()) {
                     (self.report_failure)(status);
                 }
             }
             Ok(ResponseEnd::Unread) => {}
-            Err(_guard_dropped) => program.stop_and_wait().await,
+            Err(_guard_dropped) => {
+                program.stop_and_wait().await;
+                drop(response);
+            }
         }
     }
 }
+
+/// Makes the end of the server stop the program until this is dropped. Without process groups,
+/// it waits for the program to be stopped instead.
+#[cfg(unix)]
+type PendingResponse = Supervised;
+#[cfg(not(unix))]
+type PendingResponse = ferric_core::shutdown::ClientWork;
 
 impl<R: FnOnce(ExitStatus) + 'static> cegla_cgi::client::Runtime for CgiRuntime<R> {
     type Child = CgiChild;
@@ -250,7 +261,11 @@ impl<R: FnOnce(ExitStatus) + 'static> cegla_cgi::client::Runtime for CgiRuntime<
             phase: Cell::new(Phase::Running),
         });
         if let Some(supervision) = self.supervision.take() {
-            zincio::spawn_detached(supervision.watch(Rc::clone(&program)));
+            #[cfg(unix)]
+            let response = Supervised::new(program.group);
+            #[cfg(not(unix))]
+            let response = ferric_core::shutdown::ClientWork::begin();
+            zincio::spawn_detached(supervision.watch(Rc::clone(&program), response));
         }
         // An error drops the guard of the request, which stops the program.
         let (stdin, stdout, stderr) = take_pipes(&mut program.process.borrow_mut())?;
@@ -258,7 +273,7 @@ impl<R: FnOnce(ExitStatus) + 'static> cegla_cgi::client::Runtime for CgiRuntime<
             stdin: CgiStdin {
                 pipe: AsyncWrap::new(stdin),
                 #[cfg(unix)]
-                _upload: Upload::new(program.group),
+                _upload: Supervised::new(program.group),
                 program: Rc::clone(&program),
             },
             stdout: AsyncWrap::new(stdout),
@@ -472,7 +487,7 @@ pub(crate) struct CgiStdin {
     pipe: AsyncWrap<ChildStdin>,
     program: Rc<Program>,
     #[cfg(unix)]
-    _upload: Upload,
+    _upload: Supervised,
 }
 
 impl cegla_cgi::client::Stdin for CgiStdin {
