@@ -1012,6 +1012,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **An invalid `header_name` is an error**: with a name that no header can have, such as `"x trace"`, Ferric sent the trace ID in `X-Ferric-Trace-Id` without a word.
 - **`ferric.traceid.injected` is right for aborted requests**: the span attribute was set although Ferric sent no response.
+- **`header_name` can't break responses**: with a header that clients and proxies act on, such as `Content-Length`, `Transfer-Encoding` or `Content-Type`, the trace ID replaced its value, and clients could not read the response. Such a name is now a configuration error.
 
 #### Response body replacement
 

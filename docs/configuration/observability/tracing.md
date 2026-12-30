@@ -170,6 +170,8 @@ example.com {
 
 In this example, Ferric writes the trace ID to `X-Request-Trace-Id`, and only when the request asks for reflection.
 
+`header_name` can't be a header that clients and proxies act on, such as `Content-Length`, `Transfer-Encoding`, `Content-Type`, or `Location`. Ferric reports that as a configuration error.
+
 Use bare `trace_id_header` to inject `X-Ferric-Trace-Id` into every response, including error responses. Use `trace_id_header false` to disable injection.
 
 With `reflect_request`, Ferric injects the header only when the request includes `X-Ferric-Trace-Reflect: 1`. This is useful for development and debugging when you want trace IDs on demand.
