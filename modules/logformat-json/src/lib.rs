@@ -145,6 +145,10 @@ impl Provider<ApplicationLogFormatterContext> for JsonApplicationFormatObservabi
             serde_json::json!(&ctx.log_event.summary),
         );
         json_map.insert(
+            "message".to_string(),
+            serde_json::json!(&ctx.log_event.message),
+        );
+        json_map.insert(
             "target".to_string(),
             serde_json::json!(&ctx.log_event.target),
         );
@@ -263,6 +267,29 @@ mod tests {
             directives: Arc::new(std::iter::once(("fields".to_string(), vec![entry])).collect()),
             ..Default::default()
         }
+    }
+
+    // Requirement: the JSON log has the details of an error, as the text log has.
+    #[test]
+    fn application_logs_have_the_message() {
+        let mut context = ApplicationLogFormatterContext {
+            log_event: ferric_observability::LogEvent {
+                level: LogLevel::Error,
+                message: "Can't reload: port 80 is in use".to_string(),
+                summary: "Configuration reload error".into(),
+                target: "test",
+                attributes: Vec::new(),
+                trace_context: None,
+            },
+            log_config: Arc::default(),
+            output: None,
+        };
+        JsonApplicationFormatObservabilityProvider
+            .execute(&mut context)
+            .unwrap();
+        let line: Value = serde_json::from_str(&context.output.unwrap()).unwrap();
+        assert_eq!(line["message"], "Can't reload: port 80 is in use");
+        assert_eq!(line["summary"], "Configuration reload error");
     }
 
     #[test]

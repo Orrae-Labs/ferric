@@ -166,14 +166,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `modules/http-variables/src/config.rs:176` (medium confidence): An unresolvable source (for example a typo such as `request.header.usr_agent`) is treated as an empty string. With `negate`, that sets the variable on every request. "Unknown" cannot be told apart from "present and empty" (§5.1 unknown stays unknown, §5.2 `unwrap_or_default`). The validator does not check that the source name is known.
 - `modules/http-variables/src/validator.rs:6` (low confidence): The list of known sub-directives is written three times: this const (used only in the error text), the match arms at lines 88-97, and the directive registration in lib.rs:59-91. They can drift apart. The `_` arm at line 98 returns an error for the first unknown key in HashMap order, so which error is shown varies between runs. That makes the later `check_unused_subdirectives!` (line 108) dead for this block.
 
-### ferron-logformat-json
-
-- `modules/logformat-json/src/lib.rs:133` (low confidence): The JSON application formatter writes summary, target and attributes, but never LogEvent.message. logformat-text (lib.rs:342), consolelog and logfile all emit the message. Example: the reload warning 'Can't reload the server ...: {error}' shows up in JSON only as 'Configuration reload error'.
-
-### ferron-logformat-text
-
-- `modules/logformat-text/src/lib.rs:120` (high confidence): The pattern parser loses input and does not document its boundary. `}` was already consumed at line 97, so `%{foo}x` renders as `%{foox` and `%{Referer}` (suffix forgotten) renders as `%{Referer`, with the closing brace gone. An unknown `%` followed by a non-letter (line 84), or an unterminated `%{`, is also accepted silently as a literal. The validator does not parse access_pattern at all, so a malformed pattern is decoded into a best-effort default rather than refused (5.2). No test covers either side of this boundary.
-
 ### ferron-metrics-process
 
 - `modules/metrics-process/src/linux.rs:88` (medium confidence): `std::thread::available_parallelism` replaces the `num_cpus` crate, and the rest of the workspace already uses it (core/src/runtime.rs:194, modules/http-proxy/src/connections/mod.rs:207). windows.rs:109 has the same call. This is the only use of `num_cpus` in these crates.

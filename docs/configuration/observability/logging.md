@@ -180,14 +180,15 @@ Text example:
 JSON example:
 
 ```json
-{"timestamp":1781327817042,"summary":"Request processed successfully","level":"INFO","target":"ferric::http","attributes":{},"trace_context":null}
-{"timestamp":1781327818364,"summary":"Upstream connection refused","level":"ERROR","target":"ferric::proxy","attributes":{"upstream":"http://10.0.0.1:3000"},"trace_context":{"trace_id":"abc123def456","span_id":"789012345678","sampled":true}}
+{"timestamp":1781327817042,"summary":"Request processed","message":"Request processed successfully","level":"INFO","target":"ferric::http","attributes":{},"trace_context":null}
+{"timestamp":1781327818364,"summary":"Upstream connection refused","message":"Upstream connection refused by http://10.0.0.1:3000","level":"ERROR","target":"ferric::proxy","attributes":{"upstream":"http://10.0.0.1:3000"},"trace_context":{"trace_id":"abc123def456","span_id":"789012345678","sampled":true}}
 ```
 
 | Field           | Description                                                     |
 | --------------- | --------------------------------------------------------------- |
 | `timestamp`     | Unix timestamp in milliseconds                                  |
-| `summary`       | Log message summary                                             |
+| `summary`       | Short description that is the same for each event of a kind      |
+| `message`       | Full message, with details such as the reason of an error       |
 | `level`         | Severity level: `ERROR`, `WARN`, `INFO`, or `DEBUG`             |
 | `target`        | Module target that emitted the log                              |
 | `attributes`    | Typed key-value pairs attached to the event                     |

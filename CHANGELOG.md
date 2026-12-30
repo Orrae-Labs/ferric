@@ -809,6 +809,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`control_plane` over Unix sockets**: its `metadata` and `span_links` were missing for requests over a Unix socket.
 - **Global `observability` blocks**: Ferric ignored one without a provider, or with one that does not exist. This is now an error, as it is for a host.
 - **`log` and `error_log` need a path**: without one, or with `true` instead of it, Ferric accepted them and wrote no log. Both are errors now.
+- **JSON application logs have the message**: a line of `error_format json` had only the summary of an event, such as "Configuration reload error". The new field `message` has the details, as in the text format.
 
 #### CGI, FastCGI and SCGI
 
