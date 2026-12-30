@@ -74,7 +74,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 ### ferron-core
 
 - `core/src/shutdown.rs`: the reload outcome is still a token plus an `Option<String>` where None means success, and it finishes only if every exit path calls `set_state`. Module start failures on reload are now reported.
-- `core/src/config/mod.rs:469` (high confidence): This breaks the Ord and Eq contracts. NaN compares Equal to 1.0 and to 2.0 while 1.0 < 2.0, so the order is not transitive. cmp returns Equal for NaN vs NaN while the derived PartialEq returns false, and `impl Eq` (line 453) claims reflexivity, which a NaN Float breaks. ServerConfigurationMatcherExpr derives Ord over this type, so sorting or BTreeMap use of matcher expressions with a NaN literal gives unspecified results. The comment is also wrong: f64::total_cmp is a total order.
 
 ### ferron-http-fproxy
 

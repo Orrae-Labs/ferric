@@ -474,7 +474,7 @@ pub struct ServerConfigurationMatcherExpr {
 ///
 /// Identifiers (e.g. `$request_method`) are resolved at runtime from the
 /// request context. Literals are compared directly.
-#[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ServerConfigurationMatcherOperand {
     /// Variable/identifier reference (e.g., `$request_method`)
     Identifier(String),
@@ -498,6 +498,12 @@ impl ServerConfigurationMatcherOperand {
     }
 }
 
+impl PartialEq for ServerConfigurationMatcherOperand {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
 impl Eq for ServerConfigurationMatcherOperand {}
 
 impl PartialOrd for ServerConfigurationMatcherOperand {
@@ -513,10 +519,7 @@ impl Ord for ServerConfigurationMatcherOperand {
                 a.cmp(b)
             }
             (Self::Integer(a), Self::Integer(b)) => a.cmp(b),
-            // NaN has no total order; treat it as equal so sorting stays total.
-            (Self::Float(a), Self::Float(b)) => {
-                a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-            }
+            (Self::Float(a), Self::Float(b)) => a.total_cmp(b),
             // Different variants order by variant: identifier, string, integer, float.
             (Self::Identifier(_) | Self::String(_) | Self::Integer(_) | Self::Float(_), _) => {
                 self.variant_rank().cmp(&other.variant_rank())
@@ -570,8 +573,8 @@ impl<S: std::hash::BuildHasher> Variables for HashMap<String, String, S> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_DURATION, ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
-        Variables,
+        MAX_DURATION, ServerConfigurationInterpolatedStringPart, ServerConfigurationMatcherOperand,
+        ServerConfigurationValue, Variables,
     };
 
     struct FixedVariables;
@@ -583,6 +586,28 @@ mod tests {
 
         fn resolve_env(&self, name: &str) -> Option<String> {
             (name == "PORT").then(|| "8080".to_string())
+        }
+    }
+
+    // Requirement: operands can be sorted and used as keys, also a NaN, which every other float
+    // is above or below.
+    #[test]
+    fn operands_have_a_total_order() {
+        use ServerConfigurationMatcherOperand::{Float, Identifier, Integer, String};
+        let ordered = [
+            Identifier("b".to_string()),
+            String("a".to_string()),
+            Integer(2),
+            Float(-0.0),
+            Float(0.0),
+            Float(1.0),
+            Float(f64::NAN),
+        ];
+        for (index, operand) in ordered.iter().enumerate() {
+            for (other_index, other) in ordered.iter().enumerate() {
+                assert_eq!(operand.cmp(other), index.cmp(&other_index));
+                assert_eq!(operand == other, index == other_index);
+            }
         }
     }
 
