@@ -995,10 +995,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "wasi",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1020,11 +1018,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 6.0.0",
  "rand_core",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -2278,7 +2274,7 @@ name = "quinn"
 version = "0.11.12"
 dependencies = [
  "bytes",
- "cfg_aliases",
+ "parking_lot",
  "pin-project-lite",
  "quinn-proto",
  "quinn-udp",
@@ -2288,7 +2284,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "web-time",
 ]
 
 [[package]]
@@ -2297,31 +2292,27 @@ version = "0.11.19"
 dependencies = [
  "aws-lc-rs",
  "bytes",
- "getrandom 0.4.3",
  "lru-slab",
+ "parking_lot",
  "rand",
  "rand_pcg",
- "ring",
  "rustc-hash",
  "rustls",
- "rustls-pki-types",
  "slab",
  "thiserror 2.0.21",
  "tinyvec",
  "tracing",
- "web-time",
 ]
 
 [[package]]
 name = "quinn-udp"
 version = "0.5.16"
 dependencies = [
- "cfg_aliases",
  "libc",
- "once_cell",
+ "parking_lot",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2578,7 +2569,6 @@ version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
 dependencies = [
- "web-time",
  "zeroize",
 ]
 
@@ -3321,16 +3311,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "web-time"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
-dependencies = [
- "js-sys",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "webpki-roots"
 version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3860,6 +3840,7 @@ name = "zincio-quinn"
 version = "0.2.30"
 dependencies = [
  "quinn",
+ "tracing",
  "zincio",
 ]
 
