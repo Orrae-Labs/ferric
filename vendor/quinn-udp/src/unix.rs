@@ -255,20 +255,32 @@ fn send_segments(
     Ok(())
 }
 
+/// What to do with the ECN bits of a datagram for an IPv4 address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ipv4Ecn {
+    Send,
+    /// For a system that refuses `IP_TOS` in a control message.
+    Omit,
+}
+
 /// Sends `transmit` with one message, and again without `IP_TOS` if the system refuses that.
 fn send_message(
     state: &UdpSocketState,
     io: &SockRef<'_>,
     transmit: &Transmit<'_>,
 ) -> io::Result<()> {
-    let with_tos = !state.tos_refused.load(Ordering::Relaxed);
-    let result = sendmsg(io, transmit, with_tos);
+    let ipv4_ecn = if state.tos_refused.load(Ordering::Relaxed) {
+        Ipv4Ecn::Omit
+    } else {
+        Ipv4Ecn::Send
+    };
+    let result = sendmsg(io, transmit, ipv4_ecn);
     if let Err(error) = &result
         && error.raw_os_error() == Some(libc::EINVAL)
-        && with_tos
+        && ipv4_ecn == Ipv4Ecn::Send
         && has_ipv4_destination(transmit)
     {
-        sendmsg(io, transmit, false)?;
+        sendmsg(io, transmit, Ipv4Ecn::Omit)?;
         // It was not the address or anything else that the system refused.
         state.tos_refused.store(true, Ordering::Relaxed);
         return Ok(());
@@ -285,7 +297,7 @@ const fn has_ipv4_destination(transmit: &Transmit<'_>) -> bool {
     unsafe_code,
     reason = "system call through libc, which has no safe wrapper"
 )]
-fn sendmsg(io: &SockRef<'_>, transmit: &Transmit<'_>, with_tos: bool) -> io::Result<()> {
+fn sendmsg(io: &SockRef<'_>, transmit: &Transmit<'_>, ipv4_ecn: Ipv4Ecn) -> io::Result<()> {
     #[cfg(target_os = "freebsd")]
     let src_ip = source_address(io, transmit.src_ip)?;
     #[cfg(not(target_os = "freebsd"))]
@@ -303,7 +315,7 @@ fn sendmsg(io: &SockRef<'_>, transmit: &Transmit<'_>, with_tos: bool) -> io::Res
     hdr.msg_namelen = dst_addr.len();
     hdr.msg_iov = &raw mut iovec;
     hdr.msg_iovlen = 1;
-    encode_cmsgs(&mut hdr, &mut cmsgs, transmit, src_ip, with_tos)?;
+    encode_cmsgs(&mut hdr, &mut cmsgs, transmit, src_ip, ipv4_ecn)?;
 
     loop {
         // SAFETY: the header has only pointers to `dst_addr`, `iovec` with the contents of the
@@ -438,7 +450,7 @@ fn encode_cmsgs(
     ctrl: &mut cmsg::Aligned<[u8; CMSG_LEN]>,
     transmit: &Transmit<'_>,
     src_ip: Option<IpAddr>,
-    with_tos: bool,
+    ipv4_ecn: Ipv4Ecn,
 ) -> io::Result<()> {
     hdr.msg_control = ctrl.0.as_mut_ptr().cast();
     hdr.msg_controllen = from_usize(CMSG_LEN);
@@ -448,7 +460,7 @@ fn encode_cmsgs(
 
     let ecn = transmit.ecn.map_or(0, |codepoint| codepoint as u8);
     if has_ipv4_destination(transmit) {
-        if with_tos {
+        if ipv4_ecn == Ipv4Ecn::Send {
             encoder.push(libc::IPPROTO_IP, libc::IP_TOS, IpTosTy::from(ecn))?;
         }
     } else {
