@@ -17,7 +17,7 @@ mod read_to_end;
 
 pub use error::{ReadError, ReadExactError, ReadToEndError, ResetError};
 use futures::{Read, ReadChunk, ReadChunks, ReadExact};
-use read_to_end::{ReadToEnd, ReadToEndBuffer};
+use read_to_end::ReadToEnd;
 
 /// A stream that can only be used to receive data
 ///
@@ -153,7 +153,7 @@ impl RecvStream {
             return Poll::Ready(Ok(()));
         }
 
-        self.poll_read_generic(cx, true, |chunks| {
+        self.poll_read_generic(cx, |chunks| {
             let mut read = false;
             loop {
                 if buf.remaining() == 0 {
@@ -175,12 +175,10 @@ impl RecvStream {
 
     /// Read the next segment of data
     ///
-    /// Yields `None` if the stream was finished. Otherwise, yields a segment of data and its
-    /// offset in the stream. If `ordered` is `true`, the chunk's offset will be immediately after
-    /// the last data yielded by `read()` or `read_chunk()`. If `ordered` is `false`, segments may
-    /// be received in any order, and the `Chunk`'s `offset` field can be used to determine
-    /// ordering in the caller. Unordered reads are less prone to head-of-line blocking within a
-    /// stream, but require the application to manage reassembling the original data.
+    /// Yields `None` if the stream was finished. Otherwise, yields the segment of data immediately
+    /// after the last data yielded by `read()` or `read_chunk()`, and its offset in the stream.
+    ///
+    /// `ordered` has to be `true`. The parameter exists for `h3-quinn`, which sets it.
     ///
     /// Slightly more efficient than `read` due to not copying. Chunk boundaries do not correspond
     /// to peer writes, and hence cannot be used as framing.
@@ -189,16 +187,18 @@ impl RecvStream {
     ///
     /// # Errors
     ///
-    /// As [`read()`](Self::read), and for an ordered read after an unordered one.
+    /// As [`read()`](Self::read), and if `ordered` is `false`.
     pub async fn read_chunk(
         &mut self,
         max_length: usize,
         ordered: bool,
     ) -> Result<Option<Chunk>, ReadError> {
+        if !ordered {
+            return Err(ReadError::IllegalOrderedRead);
+        }
         ReadChunk {
             stream: self,
             max_length,
-            ordered,
         }
         .await
     }
@@ -215,9 +215,8 @@ impl RecvStream {
         &mut self,
         cx: &mut Context,
         max_length: usize,
-        ordered: bool,
     ) -> Poll<Result<Option<Chunk>, ReadError>> {
-        self.poll_read_generic(cx, ordered, |chunks| match chunks.next(max_length) {
+        self.poll_read_generic(cx, |chunks| match chunks.next(max_length) {
             Ok(Some(chunk)) => ReadStatus::Readable(chunk),
             res => (None, res.err()).into(),
         })
@@ -251,7 +250,7 @@ impl RecvStream {
             return Poll::Ready(Ok(Some(0)));
         }
 
-        self.poll_read_generic(cx, true, |chunks| {
+        self.poll_read_generic(cx, |chunks| {
             let mut read = 0;
             for buf in &mut *bufs {
                 match chunks.next(usize::MAX) {
@@ -270,11 +269,7 @@ impl RecvStream {
     /// Read all remaining data into a buffer
     ///
     /// Fails with [`ReadToEndError::TooLong`] on reading more than `size_limit` bytes, discarding
-    /// all data read. Uses unordered reads to be more efficient than using `AsyncRead` would
-    /// allow. `size_limit` should be set to limit worst-case memory use.
-    ///
-    /// If unordered reads have already been made, the resulting buffer may have gaps containing
-    /// arbitrary data.
+    /// all data read. `size_limit` should be set to limit worst-case memory use.
     ///
     /// This operation is *not* cancel-safe.
     ///
@@ -284,11 +279,7 @@ impl RecvStream {
     ///
     /// If the stream is longer than `size_limit`, and as [`read()`](Self::read).
     pub async fn read_to_end(&mut self, size_limit: usize) -> Result<Vec<u8>, ReadToEndError> {
-        ReadToEnd {
-            stream: self,
-            buffer: ReadToEndBuffer::new(size_limit),
-        }
-        .await
+        ReadToEnd::new(self, size_limit).await
     }
 
     /// Stop accepting data
@@ -391,7 +382,6 @@ impl RecvStream {
     fn poll_read_generic<T, U>(
         &mut self,
         cx: &mut Context,
-        ordered: bool,
         mut read_fn: T,
     ) -> Poll<Result<Option<U>, ReadError>>
     where
@@ -411,7 +401,7 @@ impl RecvStream {
             ReadStatus::Failed(None, Reset(code))
         } else {
             let mut recv = conn.inner.recv_stream(self.stream.id);
-            let mut chunks = recv.read(ordered)?;
+            let mut chunks = recv.read()?;
             let status = read_fn(&mut chunks);
             if chunks.finalize().should_transmit() {
                 conn.wake();

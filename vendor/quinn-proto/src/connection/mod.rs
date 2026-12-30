@@ -77,8 +77,8 @@ pub use stats::{ConnectionStats, FrameStats, PathStats, UdpStats};
 mod streams;
 use streams::StreamsState;
 pub use streams::{
-    Chunks, ClosedStream, FinishError, ReadError, ReadableError, RecvStream, SendStream,
-    ShouldTransmit, StreamEvent, Streams, WriteError, Written,
+    Chunks, ClosedStream, FinishError, ReadError, RecvStream, SendStream, ShouldTransmit,
+    StreamEvent, Streams, WriteError, Written,
 };
 
 mod timer;
@@ -2222,7 +2222,7 @@ impl Connection {
             .insert(crypto.offset, crypto.data.clone(), payload_len)
             .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in crypto stream buffer"))?;
 
-        while let Some(chunk) = space.crypto_stream.read(usize::MAX, true) {
+        while let Some(chunk) = space.crypto_stream.read(usize::MAX) {
             trace!("consumed {} CRYPTO bytes", chunk.bytes.len());
             if self.crypto.read_handshake(space_id, &chunk.bytes)? {
                 self.events.push_back(Event::HandshakeDataReady);

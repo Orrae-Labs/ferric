@@ -366,7 +366,7 @@ fn finish_stream_simple() {
     assert_matches!(pair.server_conn_mut(server_ch).poll(), None);
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
@@ -399,7 +399,7 @@ fn reset_stream() {
     );
     assert_matches!(pair.server_streams(server_ch).accept(Dir::Uni), Some(stream) if stream == s);
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(chunks.next(usize::MAX), Err(ReadError::Reset(ERROR)));
     drop(chunks);
     assert_matches!(pair.client_conn_mut(client_ch).poll(), None);
@@ -636,7 +636,7 @@ fn zero_rtt_happypath() {
     );
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
@@ -717,7 +717,7 @@ fn zero_rtt_rejection() {
     assert_eq!(s, s2);
 
     let mut recv = pair.server_recv(server_ch, s2);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_eq!(chunks.next(usize::MAX), Err(ReadError::Blocked));
     drop(chunks);
     assert_eq!(pair.client_conn_mut(client_ch).stats().path.lost_packets, 0);
@@ -730,7 +730,7 @@ fn zero_rtt_rejection() {
     pair.client_send(client_ch, s2).finish().unwrap();
     pair.drive();
     let mut recv = pair.server_recv(server_ch, s2);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_eq!(chunks.next(usize::MAX).unwrap().unwrap().bytes, MSG);
     assert_eq!(chunks.next(usize::MAX).unwrap(), None);
     drop(chunks);
@@ -808,7 +808,7 @@ fn test_zero_rtt_incoming_limit<F: FnOnce(&mut ServerConfig)>(configure_server: 
     );
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     let mut offset = 0;
     loop {
         match chunks.next(usize::MAX) {
@@ -984,7 +984,7 @@ fn stream_id_limit() {
     assert_matches!(pair.server_streams(server_ch).accept(Dir::Uni), Some(stream) if stream == s);
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
@@ -1020,7 +1020,7 @@ fn stream_id_limit() {
     assert_matches!(pair.server_conn_mut(server_ch).poll(), None);
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(None));
     drop(chunks);
 }
@@ -1083,7 +1083,7 @@ fn data_blocked() {
     // Running into the raised limit is reported again
     assert_matches!(pair.server_streams(server_ch).accept(Dir::Uni), Some(stream) if stream == s);
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(true).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(Some(chunk)) if chunk.bytes.len() == 10);
     drop(chunks);
     pair.drive();
@@ -1161,7 +1161,7 @@ fn stream_data_blocked() {
     // Running into the raised limit is reported again
     assert_matches!(pair.server_streams(server_ch).accept(Dir::Uni), Some(stream) if stream == s);
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(true).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(Some(chunk)) if chunk.bytes.len() == 10);
     drop(chunks);
     pair.drive();
@@ -1372,7 +1372,7 @@ fn key_update_simple() {
     assert_matches!(pair.server_streams(server_ch).accept(Dir::Bi), Some(stream) if stream == s);
     assert_matches!(pair.server_conn_mut(server_ch).poll(), None);
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG1
@@ -1388,7 +1388,7 @@ fn key_update_simple() {
     assert_matches!(pair.server_conn_mut(server_ch).poll(), Some(Event::Stream(StreamEvent::Readable { id })) if id == s);
     assert_matches!(pair.server_conn_mut(server_ch).poll(), None);
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 6 && chunk.bytes == MSG2
@@ -1437,7 +1437,7 @@ fn key_update_reordered() {
     assert_matches!(pair.server_streams(server_ch).accept(Dir::Bi), Some(stream) if stream == s);
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(true).unwrap();
+    let mut chunks = recv.read().unwrap();
     let buf1 = chunks.next(usize::MAX).unwrap().unwrap();
     assert_matches!(&*buf1.bytes, MSG1);
     let buf2 = chunks.next(usize::MAX).unwrap().unwrap();
@@ -1703,7 +1703,7 @@ fn test_flow_control(config: TransportConfig, window_size: usize) {
     pair.drive();
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(true).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_eq!(
         chunks.next(usize::MAX).err(),
         Some(ReadError::Reset(VarInt(42)))
@@ -1722,7 +1722,7 @@ fn test_flow_control(config: TransportConfig, window_size: usize) {
     pair.drive();
     let mut cursor = 0;
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(true).unwrap();
+    let mut chunks = recv.read().unwrap();
     loop {
         match chunks.next(usize::MAX) {
             Ok(Some(chunk)) => {
@@ -1754,7 +1754,7 @@ fn test_flow_control(config: TransportConfig, window_size: usize) {
     pair.drive();
     let mut cursor = 0;
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(true).unwrap();
+    let mut chunks = recv.read().unwrap();
     loop {
         match chunks.next(usize::MAX) {
             Ok(Some(chunk)) => {
@@ -1826,7 +1826,7 @@ fn stop_opens_bidi() {
     assert_eq!(pair.server_conn_mut(client_ch).streams().send_streams(), 1);
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(chunks.next(usize::MAX), Err(ReadError::Blocked));
     drop(chunks);
 
@@ -2031,7 +2031,7 @@ fn finish_stream_flow_control_reordered() {
 
     // Issue flow control credit
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
@@ -2059,7 +2059,7 @@ fn finish_stream_flow_control_reordered() {
     assert_matches!(pair.server_streams(server_ch).accept(Dir::Uni), Some(stream) if stream == s);
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(None));
     drop(chunks);
 }
@@ -2092,7 +2092,7 @@ fn handshake_1rtt_handling() {
 
     assert!(pair.client_conn_mut(client_ch).stats().path.lost_packets != 0);
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
@@ -2601,7 +2601,7 @@ fn finish_acked() {
     assert_matches!(pair.server_streams(server_ch).accept(Dir::Uni), Some(stream) if stream == s);
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
@@ -2625,7 +2625,7 @@ fn finish_acked() {
     );
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(chunks.next(usize::MAX), Ok(None));
     drop(chunks);
 }
@@ -2669,7 +2669,7 @@ fn finish_retransmit() {
     assert_matches!(pair.server_streams(server_ch).accept(Dir::Uni), Some(stream) if stream == s);
 
     let mut recv = pair.server_recv(server_ch, s);
-    let mut chunks = recv.read(false).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(
         chunks.next(usize::MAX),
         Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == MSG
@@ -2705,7 +2705,7 @@ fn repeated_request_response() {
 
         assert_eq!(pair.server_streams(server_ch).accept(Dir::Bi), Some(s));
         let mut recv = pair.server_recv(server_ch, s);
-        let mut chunks = recv.read(false).unwrap();
+        let mut chunks = recv.read().unwrap();
         assert_matches!(
             chunks.next(usize::MAX),
             Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == REQUEST
@@ -2719,7 +2719,7 @@ fn repeated_request_response() {
         pair.drive();
 
         let mut recv = pair.client_recv(client_ch, s);
-        let mut chunks = recv.read(false).unwrap();
+        let mut chunks = recv.read().unwrap();
         assert_matches!(
             chunks.next(usize::MAX),
             Ok(Some(chunk)) if chunk.offset == 0 && chunk.bytes == RESPONSE
@@ -3605,7 +3605,7 @@ fn ack_frequency_update_max_delay() {
 fn stream_chunks(mut recv: RecvStream) -> Vec<u8> {
     let mut buf = Vec::new();
 
-    let mut chunks = recv.read(true).unwrap();
+    let mut chunks = recv.read().unwrap();
     while let Ok(Some(chunk)) = chunks.next(usize::MAX) {
         buf.extend(chunk.bytes);
     }
@@ -3935,7 +3935,7 @@ fn min_mtu_does_not_pad_zero_rtt_batch_tail() {
         assert!(pair.client_conn_mut(client_ch).accepted_0rtt());
         let server_ch = pair.server.assert_accept();
         let mut recv = pair.server_recv(server_ch, stream);
-        let mut chunks = recv.read(true).unwrap();
+        let mut chunks = recv.read().unwrap();
         let mut received = Vec::new();
         while let Some(chunk) = chunks.next(usize::MAX).unwrap() {
             received.extend_from_slice(&chunk.bytes);

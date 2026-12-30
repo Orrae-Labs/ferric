@@ -1,6 +1,6 @@
 use std::io;
 
-use proto::{ConnectionError, ReadableError};
+use proto::{ClosedStream, ConnectionError};
 use thiserror::Error;
 
 use crate::VarInt;
@@ -19,11 +19,12 @@ pub enum ReadError {
     /// The stream has already been stopped, finished, or reset
     #[error("closed stream")]
     ClosedStream,
-    /// Attempted an ordered read following an unordered read
+    /// Attempted an unordered read, see [`RecvStream::read_chunk()`]
     ///
-    /// Performing an unordered read allows discontinuities to arise in the receive buffer of a
-    /// stream which cannot be recovered, making further ordered reads impossible.
-    #[error("ordered read after unordered read")]
+    /// The name is the one that `h3-quinn` matches.
+    ///
+    /// [`RecvStream::read_chunk()`]: crate::RecvStream::read_chunk
+    #[error("streams can only be read in order")]
     IllegalOrderedRead,
     /// This was a 0-RTT stream and the server rejected it
     ///
@@ -35,12 +36,9 @@ pub enum ReadError {
     ZeroRttRejected,
 }
 
-impl From<ReadableError> for ReadError {
-    fn from(error: ReadableError) -> Self {
-        match error {
-            ReadableError::ClosedStream => Self::ClosedStream,
-            ReadableError::IllegalOrderedRead => Self::IllegalOrderedRead,
-        }
+impl From<ClosedStream> for ReadError {
+    fn from(_: ClosedStream) -> Self {
+        Self::ClosedStream
     }
 }
 

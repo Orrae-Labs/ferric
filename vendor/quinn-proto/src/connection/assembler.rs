@@ -6,20 +6,18 @@ use std::{
 
 use bytes::{Buf, Bytes, BytesMut};
 
-use crate::{cast::to_usize, range_set::RangeSet};
+use crate::cast::to_usize;
 
 /// Helper to assemble unordered stream frames into an ordered stream
 #[derive(Debug, Default)]
 pub(super) struct Assembler {
-    state: State,
     data: BinaryHeap<Buffer>,
-    /// Total number of buffered bytes, including duplicates in ordered mode.
+    /// Total number of buffered bytes, including duplicates.
     buffered: usize,
     /// Estimated number of allocated bytes, will never be less than `buffered`.
     allocated: usize,
-    /// Number of bytes read by the application. When only ordered reads have been used, this is the
-    /// length of the contiguous prefix of the stream which has been consumed by the application,
-    /// aka the stream offset.
+    /// Length of the prefix of the stream which has been consumed by the application, aka the
+    /// stream offset.
     bytes_read: u64,
     end: u64,
 }
@@ -37,49 +35,28 @@ impl Assembler {
         self.data.clear();
     }
 
-    pub(super) fn ensure_ordering(&mut self, ordered: bool) -> Result<(), IllegalOrderedRead> {
-        if ordered && !self.state.is_ordered() {
-            return Err(IllegalOrderedRead);
-        } else if !ordered && self.state.is_ordered() {
-            // Enter unordered mode
-            if !self.data.is_empty() {
-                // Get rid of possible duplicates
-                self.defragment();
-            }
-            let mut recvd = RangeSet::new();
-            recvd.insert(0..self.bytes_read);
-            for chunk in &self.data {
-                recvd.insert(chunk.offset..chunk.offset + chunk.bytes.len() as u64);
-            }
-            self.state = State::Unordered { recvd };
-        }
-        Ok(())
-    }
-
     /// Get the the next chunk
-    pub(super) fn read(&mut self, max_length: usize, ordered: bool) -> Option<Chunk> {
+    pub(super) fn read(&mut self, max_length: usize) -> Option<Chunk> {
         loop {
             let mut chunk = self.data.peek_mut()?;
 
-            if ordered {
-                if chunk.offset > self.bytes_read {
-                    // Next chunk is after current read index
-                    return None;
-                } else if (chunk.offset + chunk.bytes.len() as u64) <= self.bytes_read {
-                    // Next chunk is useless as the read index is beyond its end
-                    self.buffered -= chunk.bytes.len();
-                    self.allocated -= chunk.allocation_size;
-                    PeekMut::pop(chunk);
-                    continue;
-                }
+            if chunk.offset > self.bytes_read {
+                // Next chunk is after current read index
+                return None;
+            } else if (chunk.offset + chunk.bytes.len() as u64) <= self.bytes_read {
+                // Next chunk is useless as the read index is beyond its end
+                self.buffered -= chunk.bytes.len();
+                self.allocated -= chunk.allocation_size;
+                PeekMut::pop(chunk);
+                continue;
+            }
 
-                // Determine `start` and `len` of the slice of useful data in chunk
-                let start = to_usize(self.bytes_read - chunk.offset);
-                if start > 0 {
-                    chunk.bytes.advance(start);
-                    chunk.offset += start as u64;
-                    self.buffered -= start;
-                }
+            // Determine `start` and `len` of the slice of useful data in chunk
+            let start = to_usize(self.bytes_read - chunk.offset);
+            if start > 0 {
+                chunk.bytes.advance(start);
+                chunk.offset += start as u64;
+                self.buffered -= start;
             }
 
             return Some(if max_length < chunk.bytes.len() {
@@ -163,24 +140,7 @@ impl Assembler {
             bytes.len()
         );
         self.end = self.end.max(offset + bytes.len() as u64);
-        if let State::Unordered { ref mut recvd } = self.state {
-            // Discard duplicate data
-            for duplicate in recvd.replace(offset..offset + bytes.len() as u64) {
-                if duplicate.start > offset {
-                    let buffer = Buffer::new(
-                        offset,
-                        bytes.split_to(to_usize(duplicate.start - offset)),
-                        allocation_size,
-                    );
-                    self.buffered += buffer.bytes.len();
-                    self.allocated += buffer.allocation_size;
-                    self.data.push(buffer);
-                    offset = duplicate.start;
-                }
-                bytes.advance(to_usize(duplicate.end - offset));
-                offset = duplicate.end;
-            }
-        } else if offset < self.bytes_read {
+        if offset < self.bytes_read {
             if (offset + bytes.len() as u64) <= self.bytes_read {
                 return Ok(());
             }
@@ -189,7 +149,6 @@ impl Assembler {
             bytes.advance(to_usize(diff));
         }
 
-        // No early return when empty: the dedup loop above may already have pushed chunks.
         if !bytes.is_empty() {
             let buffer = Buffer::new(offset, bytes, allocation_size);
             self.buffered += buffer.bytes.len();
@@ -328,27 +287,6 @@ impl PartialEq for Buffer {
     }
 }
 
-#[derive(Debug, Default)]
-enum State {
-    #[default]
-    Ordered,
-    Unordered {
-        /// The set of offsets that have been received from the peer, including portions not yet
-        /// read by the application.
-        recvd: RangeSet,
-    },
-}
-
-impl State {
-    const fn is_ordered(&self) -> bool {
-        matches!(self, Self::Ordered)
-    }
-}
-
-/// Error indicating that an ordered read was performed on a stream after an unordered read
-#[derive(Debug)]
-pub struct IllegalOrderedRead;
-
 /// Error indicating that too many chunks are buffered due to maliciously small/gapped frames
 #[derive(Debug)]
 pub(super) struct TooManyChunks;
@@ -389,18 +327,6 @@ mod test {
         x.insert(9, Bytes::from_static(b"10"), 2).unwrap();
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"789");
         assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"10");
-        assert_matches!(next(&mut x, 32), None);
-    }
-
-    #[test]
-    fn assemble_unordered() {
-        let mut x = Assembler::new();
-        x.ensure_ordering(false).unwrap();
-        x.insert(3, Bytes::from_static(b"456"), 3).unwrap();
-        assert_matches!(next(&mut x, 32), None);
-        x.insert(0, Bytes::from_static(b"123"), 3).unwrap();
-        assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"123");
-        assert_matches!(next(&mut x, 32), Some(ref y) if &y[..] == b"456");
         assert_matches!(next(&mut x, 32), None);
     }
 
@@ -521,14 +447,11 @@ mod test {
         x.insert(9, Bytes::from_static(b"jkl"), 4).unwrap();
         x.insert(12, Bytes::from_static(b"mno"), 4).unwrap();
         x.defragment();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(0, Bytes::from_static(b"abcdef"))
-        );
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(9, Bytes::from_static(b"jklmno"))
-        );
+        let expected = [
+            Buffer::new_defragmented(9, Bytes::from_static(b"jklmno")),
+            Buffer::new_defragmented(0, Bytes::from_static(b"abcdef")),
+        ];
+        assert_eq!(x.data.into_sorted_vec(), expected);
     }
 
     #[test]
@@ -536,10 +459,8 @@ mod test {
         let mut x = Assembler::new();
         x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
         x.defragment();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(3, Bytes::from_static(b"def"))
-        );
+        let expected = Buffer::new_defragmented(3, Bytes::from_static(b"def"));
+        assert_eq!(x.data.peek(), Some(&expected));
     }
 
     #[test]
@@ -550,107 +471,47 @@ mod test {
         x.insert(7, Bytes::from_static(b"hij"), 4).unwrap();
         x.insert(11, Bytes::from_static(b"lmn"), 4).unwrap();
         x.defragment();
-        assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"abcdef");
+        assert_matches!(x.read(usize::MAX), Some(ref y) if &y.bytes[..] == b"abcdef");
         x.insert(5, Bytes::from_static(b"fghijklmn"), 9).unwrap();
-        assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"ghijklmn");
+        assert_matches!(x.read(usize::MAX), Some(ref y) if &y.bytes[..] == b"ghijklmn");
         x.insert(13, Bytes::from_static(b"nopq"), 4).unwrap();
-        assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"opq");
+        assert_matches!(x.read(usize::MAX), Some(ref y) if &y.bytes[..] == b"opq");
         x.insert(15, Bytes::from_static(b"pqrs"), 4).unwrap();
-        assert_matches!(x.read(usize::MAX, true), Some(ref y) if &y.bytes[..] == b"rs");
-        assert_matches!(x.read(usize::MAX, true), None);
-    }
-
-    #[test]
-    fn unordered_happy_path() {
-        let mut x = Assembler::new();
-        x.ensure_ordering(false).unwrap();
-        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(0, Bytes::from_static(b"abc"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-        x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(3, Bytes::from_static(b"def"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-    }
-
-    #[test]
-    fn unordered_dedup() {
-        let mut x = Assembler::new();
-        x.ensure_ordering(false).unwrap();
-        x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(3, Bytes::from_static(b"def"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-        x.insert(0, Bytes::from_static(b"a"), 1).unwrap();
-        x.insert(0, Bytes::from_static(b"abcdefghi"), 9).unwrap();
-        x.insert(0, Bytes::from_static(b"abcd"), 4).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(0, Bytes::from_static(b"a"))
-        );
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(1, Bytes::from_static(b"bc"))
-        );
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(6, Bytes::from_static(b"ghi"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-        x.insert(8, Bytes::from_static(b"ijkl"), 4).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(9, Bytes::from_static(b"jkl"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-        x.insert(12, Bytes::from_static(b"mno"), 3).unwrap();
-        assert_eq!(
-            next_unordered(&mut x),
-            Chunk::new(12, Bytes::from_static(b"mno"))
-        );
-        assert_eq!(x.read(usize::MAX, false), None);
-        x.insert(2, Bytes::from_static(b"cde"), 3).unwrap();
-        assert_eq!(x.read(usize::MAX, false), None);
+        assert_matches!(x.read(usize::MAX), Some(ref y) if &y.bytes[..] == b"rs");
+        assert_matches!(x.read(usize::MAX), None);
     }
 
     #[test]
     fn chunks_dedup() {
         let mut x = Assembler::new();
         x.insert(3, Bytes::from_static(b"def"), 3).unwrap();
-        assert_eq!(x.read(usize::MAX, true), None);
+        assert_eq!(x.read(usize::MAX), None);
         x.insert(0, Bytes::from_static(b"a"), 1).unwrap();
         x.insert(1, Bytes::from_static(b"bcdefghi"), 9).unwrap();
         x.insert(0, Bytes::from_static(b"abcd"), 4).unwrap();
         assert_eq!(
-            x.read(usize::MAX, true),
+            x.read(usize::MAX),
             Some(Chunk::new(0, Bytes::from_static(b"abcd")))
         );
         assert_eq!(
-            x.read(usize::MAX, true),
+            x.read(usize::MAX),
             Some(Chunk::new(4, Bytes::from_static(b"efghi")))
         );
-        assert_eq!(x.read(usize::MAX, true), None);
+        assert_eq!(x.read(usize::MAX), None);
         x.insert(8, Bytes::from_static(b"ijkl"), 4).unwrap();
         assert_eq!(
-            x.read(usize::MAX, true),
+            x.read(usize::MAX),
             Some(Chunk::new(9, Bytes::from_static(b"jkl")))
         );
-        assert_eq!(x.read(usize::MAX, true), None);
+        assert_eq!(x.read(usize::MAX), None);
         x.insert(12, Bytes::from_static(b"mno"), 3).unwrap();
         assert_eq!(
-            x.read(usize::MAX, true),
+            x.read(usize::MAX),
             Some(Chunk::new(12, Bytes::from_static(b"mno")))
         );
-        assert_eq!(x.read(usize::MAX, true), None);
+        assert_eq!(x.read(usize::MAX), None);
         x.insert(2, Bytes::from_static(b"cde"), 3).unwrap();
-        assert_eq!(x.read(usize::MAX, true), None);
+        assert_eq!(x.read(usize::MAX), None);
     }
 
     #[test]
@@ -659,7 +520,7 @@ mod test {
         x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
         assert_eq!(x.data.len(), 1);
         assert_eq!(
-            x.read(usize::MAX, true),
+            x.read(usize::MAX),
             Some(Chunk::new(0, Bytes::from_static(b"abc")))
         );
         x.insert(0, Bytes::from_static(b"ab"), 2).unwrap();
@@ -669,19 +530,6 @@ mod test {
             x.data.peek(),
             Some(&Buffer::new(3, Bytes::from_static(b"d"), 2))
         );
-    }
-
-    #[test]
-    fn ordered_insert_unordered_read() {
-        let mut x = Assembler::new();
-        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
-        x.insert(0, Bytes::from_static(b"abc"), 3).unwrap();
-        x.ensure_ordering(false).unwrap();
-        assert_eq!(
-            x.read(3, false),
-            Some(Chunk::new(0, Bytes::from_static(b"abc")))
-        );
-        assert_eq!(x.read(3, false), None);
     }
 
     #[test]
@@ -739,12 +587,10 @@ mod test {
     }
 
     #[test]
-    fn bounded_chunks_unordered_overlap_flood() {
-        // Overlapping frames whose tail is already received: the dedup loop pushes
-        // the fresh head byte and leaves `bytes` empty, and `end` never rises, so
+    fn bounded_chunks_overlap_flood() {
+        // Overlapping frames whose tail is already received: `end` never rises, so
         // the flood costs the peer no flow control.
         let mut x = Assembler::new();
-        x.ensure_ordering(false).unwrap();
         let top = 1_000_000u64;
         x.insert(top, Bytes::from_static(b"ab"), 2).unwrap();
         for k in 0..(4 * MAX_CHUNKS as u64) {
@@ -759,8 +605,8 @@ mod test {
 
     #[test]
     fn bounded_chunks_duplicate_flood() {
-        // Duplicates against a stream already at the cap. Ordered mode does not dedup,
-        // so each one pushes a chunk; they must not be rejected, or compact every frame.
+        // Duplicates against a stream already at the cap. Each one pushes a chunk; they
+        // must not be rejected, or compact every frame.
         let mut x = Assembler::new();
         // Withhold offset 0 so nothing can be drained.
         for i in 0..MAX_CHUNKS as u64 {
@@ -784,11 +630,7 @@ mod test {
         );
     }
 
-    fn next_unordered(x: &mut Assembler) -> Chunk {
-        x.read(usize::MAX, false).unwrap()
-    }
-
     fn next(x: &mut Assembler, size: usize) -> Option<Bytes> {
-        x.read(size, true).map(|chunk| chunk.bytes)
+        x.read(size).map(|chunk| chunk.bytes)
     }
 }

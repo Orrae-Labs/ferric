@@ -16,7 +16,7 @@ use crate::{
 
 mod recv;
 use recv::Recv;
-pub use recv::{Chunks, ReadError, ReadableError};
+pub use recv::{Chunks, ReadError};
 
 mod send;
 pub(super) use send::{ByteSlice, BytesArray};
@@ -101,25 +101,16 @@ impl RecvStream<'_> {
     /// Read from the given recv stream
     ///
     /// `max_length` limits the maximum size of the returned `Bytes` value; passing `usize::MAX`
-    /// will yield the best performance. `ordered` will make sure the returned chunk's offset will
-    /// have an offset exactly equal to the previously returned offset plus the previously returned
-    /// bytes' length.
+    /// will yield the best performance.
     ///
-    /// Yields `Ok(None)` if the stream was finished. Otherwise, yields a segment of data and its
-    /// offset in the stream. If `ordered` is `false`, segments may be received in any order, and
-    /// the `Chunk`'s `offset` field can be used to determine ordering in the caller.
-    ///
-    /// While most applications will prefer to consume stream data in order, unordered reads can
-    /// improve performance when packet loss occurs and data cannot be retransmitted before the flow
-    /// control window is filled. On any given stream, you can switch from ordered to unordered
-    /// reads, but ordered reads on streams that have seen previous unordered reads will return
-    /// `ReadError::IllegalOrderedRead`.
+    /// Yields `Ok(None)` if the stream was finished. Otherwise, yields the next segment of data and
+    /// its offset in the stream.
     ///
     /// # Errors
     ///
-    /// If the stream is closed, or if `ordered` is set after an unordered read.
-    pub fn read(&mut self, ordered: bool) -> Result<Chunks<'_>, ReadableError> {
-        Chunks::new(self.id, ordered, self.state, self.pending)
+    /// If the stream is closed.
+    pub fn read(&mut self) -> Result<Chunks<'_>, ClosedStream> {
+        Chunks::new(self.id, self.state, self.pending)
     }
 
     /// Stop accepting data on the given receive stream

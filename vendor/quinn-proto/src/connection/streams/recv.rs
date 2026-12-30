@@ -6,7 +6,7 @@ use tracing::debug;
 
 use super::state::get_or_insert_recv;
 use super::{ClosedStream, Retransmits, ShouldTransmit, StreamId, StreamsState};
-use crate::connection::assembler::{Assembler, Chunk, IllegalOrderedRead};
+use crate::connection::assembler::{Assembler, Chunk};
 use crate::connection::streams::state::StreamRecv;
 use crate::{TransportError, VarInt, frame};
 
@@ -21,6 +21,10 @@ pub(super) struct Recv {
 }
 
 impl Recv {
+    #[expect(
+        clippy::unnecessary_box_returns,
+        reason = "the map of streams holds many without data, which need only the size of a pointer"
+    )]
     pub(super) fn new(initial_max_data: u64) -> Box<Self> {
         Box::new(Self {
             state: RecvState::default(),
@@ -257,7 +261,6 @@ impl Recv {
 /// another read from the stream is done.
 pub struct Chunks<'a> {
     id: StreamId,
-    ordered: bool,
     streams: &'a mut StreamsState,
     pending: &'a mut Retransmits,
     state: ChunksState,
@@ -267,28 +270,25 @@ pub struct Chunks<'a> {
 impl<'a> Chunks<'a> {
     pub(super) fn new(
         id: StreamId,
-        ordered: bool,
         streams: &'a mut StreamsState,
         pending: &'a mut Retransmits,
-    ) -> Result<Self, ReadableError> {
+    ) -> Result<Self, ClosedStream> {
         let mut entry = match streams.recv.entry(id) {
             Entry::Occupied(entry) => entry,
-            Entry::Vacant(_) => return Err(ReadableError::ClosedStream),
+            Entry::Vacant(_) => return Err(ClosedStream { _private: () }),
         };
 
         let window = streams.stream_receive_window;
-        let mut recv = if get_or_insert_recv(window)(entry.get_mut()).stopped {
-            return Err(ReadableError::ClosedStream);
+        let recv = if get_or_insert_recv(window)(entry.get_mut()).stopped {
+            return Err(ClosedStream { _private: () });
         } else {
             entry
                 .remove()
                 .map_or_else(|| Recv::new(window), StreamRecv::into_inner)
         };
 
-        recv.assembler.ensure_ordering(ordered)?;
         Ok(Self {
             id,
-            ordered,
             streams,
             pending,
             state: ChunksState::Readable(recv),
@@ -314,7 +314,7 @@ impl<'a> Chunks<'a> {
             }
         };
 
-        if let Some(chunk) = rs.assembler.read(max_length, self.ordered) {
+        if let Some(chunk) = rs.assembler.read(max_length) {
             self.read += chunk.bytes.len() as u64;
             return Ok(Some(chunk));
         }
@@ -419,26 +419,6 @@ pub enum ReadError {
     /// Carries an application-defined error code.
     #[error("reset by peer: code {0}")]
     Reset(VarInt),
-}
-
-/// Errors triggered when opening a recv stream for reading
-#[derive(Debug, Error, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum ReadableError {
-    /// The stream has not been opened or was already stopped, finished, or reset
-    #[error("closed stream")]
-    ClosedStream,
-    /// Attempted an ordered read following an unordered read
-    ///
-    /// Performing an unordered read allows discontinuities to arise in the receive buffer of a
-    /// stream which cannot be recovered, making further ordered reads impossible.
-    #[error("ordered read after unordered read")]
-    IllegalOrderedRead,
-}
-
-impl From<IllegalOrderedRead> for ReadableError {
-    fn from(_: IllegalOrderedRead) -> Self {
-        Self::IllegalOrderedRead
-    }
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]

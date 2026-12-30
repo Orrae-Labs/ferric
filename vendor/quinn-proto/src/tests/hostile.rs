@@ -370,7 +370,7 @@ fn client_ignores_reflected_early_data() {
     let stream = pair.client_streams(client_ch).open(Dir::Bi).unwrap();
     deliver(&mut pair.client, now, pair.server.addr, datagram);
     let mut recv = pair.client_recv(client_ch, stream);
-    let mut chunks = recv.read(true).unwrap();
+    let mut chunks = recv.read().unwrap();
     assert_matches!(chunks.next(usize::MAX), Err(ReadError::Blocked));
 }
 
@@ -983,7 +983,7 @@ fn mtu_probe_respects_congestion_window() {
     let data = vec![0; 50_000];
     let mut last_probe = now;
     for step in 0..400 {
-        if let Ok(mut chunks) = pair.client_recv(client_ch, stream).read(true) {
+        if let Ok(mut chunks) = pair.client_recv(client_ch, stream).read() {
             while let Ok(Some(_)) = chunks.next(usize::MAX) {}
         }
         let has_written = pair.server_send(server_ch, stream).write(&data);

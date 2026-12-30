@@ -10,10 +10,10 @@ use tokio::{join, time::timeout};
 use tracing::{Instrument as _, error_span};
 
 use super::{
-    EndpointFactory, connect_to_itself, endpoint, endpoint_with_config, new_count_waker, soon,
-    subscribe,
+    EndpointFactory, connect_to_itself, echo::gen_data, endpoint, endpoint_with_config,
+    new_count_waker, soon, subscribe,
 };
-use crate::{ReadError, TransportConfig};
+use crate::{ReadError, ReadToEndError, TransportConfig};
 
 #[tokio::test]
 async fn a_stream_that_ends_makes_room_for_another() {
@@ -311,4 +311,27 @@ async fn a_canceled_wait_for_a_stop_leaves_nothing() {
     recv.stop(1u32.into()).unwrap();
     assert_eq!(soon(fourth).await.unwrap(), Ok(Some(1u32.into())));
     assert_eq!(send.awaited_stops(), 0);
+}
+
+/// Data is read in order and up to a limit, which what was read before does not count for.
+#[tokio::test]
+async fn read_to_end_within_limit() {
+    let _guard = subscribe();
+    let endpoint = endpoint();
+    let (client, server) = connect_to_itself(&endpoint).await;
+    let data = gen_data(100_000, 7);
+    let rest = data.len() - 10;
+    for (limit, expected) in [
+        (rest, Ok(data[10..].to_vec())),
+        (rest - 1, Err(ReadToEndError::TooLong)),
+    ] {
+        let mut send = client.open_uni().await.unwrap();
+        send.write_all(&data).await.unwrap();
+        send.finish().unwrap();
+        let mut recv = server.accept_uni().await.unwrap();
+        recv.read_exact(&mut [0; 10]).await.unwrap();
+        let unordered = recv.read_chunk(usize::MAX, false).await;
+        assert_eq!(unordered, Err(ReadError::IllegalOrderedRead));
+        assert_eq!(recv.read_to_end(limit).await, expected);
+    }
 }

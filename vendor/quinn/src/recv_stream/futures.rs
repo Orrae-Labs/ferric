@@ -62,14 +62,13 @@ impl Future for ReadExact<'_> {
 pub(super) struct ReadChunk<'a> {
     pub(super) stream: &'a mut RecvStream,
     pub(super) max_length: usize,
-    pub(super) ordered: bool,
 }
 
 impl Future for ReadChunk<'_> {
     type Output = Result<Option<Chunk>, ReadError>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let (max_length, ordered) = (self.max_length, self.ordered);
-        self.stream.poll_read_chunk(cx, max_length, ordered)
+        let max_length = self.max_length;
+        self.stream.poll_read_chunk(cx, max_length)
     }
 }
 

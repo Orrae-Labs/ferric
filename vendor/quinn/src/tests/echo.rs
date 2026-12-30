@@ -212,7 +212,7 @@ async fn echo((mut send, mut recv): (SendStream, RecvStream)) {
     drop(send.finish());
 }
 
-fn gen_data(size: usize, seed: u64) -> Vec<u8> {
+pub(super) fn gen_data(size: usize, seed: u64) -> Vec<u8> {
     let mut rng: StdRng = SeedableRng::seed_from_u64(seed);
     let mut buf = vec![0; size];
     rng.fill_bytes(&mut buf);
