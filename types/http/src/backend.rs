@@ -15,7 +15,6 @@ use http_body_util::combinators::UnsyncBoxBody;
 use hyper::body::{Body as _, Frame};
 use hyper::client::conn::http2;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf, Take};
-use zincio_hyper::ZincioExecutor;
 
 use crate::connection::remove_response_connection_fields;
 
@@ -42,8 +41,11 @@ const CONNECTION_WINDOW: u32 = STREAM_COUNT * STREAM_WINDOW;
 const READ_LIMIT: u64 = 64 * 1024 - 1;
 
 #[must_use]
-pub fn http2_builder() -> http2::Builder<ZincioExecutor> {
-    let mut builder = http2::Builder::new(ZincioExecutor);
+pub fn http2_builder<E>(executor: E) -> http2::Builder<E>
+where
+    E: Clone,
+{
+    let mut builder = http2::Builder::new(executor);
     builder
         .initial_stream_window_size(STREAM_WINDOW)
         .initial_connection_window_size(CONNECTION_WINDOW);

@@ -19,6 +19,7 @@ mod http3_reload;
 mod http3_tunnel;
 mod http3_upstream;
 mod intercept;
+mod late_uploads;
 mod log_files;
 mod multiplex;
 mod reload;

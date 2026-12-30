@@ -14,6 +14,7 @@ mod runtime_handle;
 mod send_net_io;
 mod send_request;
 mod stage;
+mod streams;
 mod target_advice;
 mod types;
 mod upstream;

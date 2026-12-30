@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 use rustls::ClientConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Semaphore;
-use zincio_hyper::ZincioIo;
+use zincio_hyper::{ZincioExecutor, ZincioIo};
 
 use crate::{ConnpoolItem, ConnpoolItemInner, ConnpoolKey, ProxyBody};
 
@@ -155,7 +155,9 @@ async fn http2_handshake<I>(
 where
     I: AsyncRead + AsyncWrite + Unpin + 'static,
 {
-    let (sender, conn) = http2_builder().handshake(ZincioIo::new(io)).await?;
+    let (sender, conn) = http2_builder(ZincioExecutor)
+        .handshake(ZincioIo::new(io))
+        .await?;
     zincio::spawn_detached(async move {
         // A connection error ends the connection; the sender then reports it as closed.
         let _connection_result = conn.await;

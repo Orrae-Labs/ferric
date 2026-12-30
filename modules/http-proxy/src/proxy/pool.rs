@@ -25,10 +25,10 @@ use crate::send_net_io::SendTcpStreamPoll;
 #[cfg(unix)]
 use crate::send_net_io::SendUnixStreamPoll;
 use crate::send_request::{
-    BodyTrackingState, ContentLengthTrackingBody, OpenStream, PoolReturnInfo, ProxyBody,
-    SendRequestWrapper, TrackedBody, TruncatedTracker, announce_body, empty_body, http1_handshake,
-    http2_handshake,
+    BodyTrackingState, ContentLengthTrackingBody, PoolReturnInfo, ProxyBody, SendRequestWrapper,
+    TrackedBody, TruncatedTracker, announce_body, empty_body, http1_handshake, http2_handshake,
 };
+use crate::streams::ResponseStream;
 use crate::types::error::{ConnectFailure, ProxyError, Transport};
 use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProtocol};
 
@@ -691,8 +691,8 @@ fn declared_length(parts: &http::response::Parts, is_head: bool) -> Option<u64> 
 struct InUse {
     /// Counts the request for the load balancing.
     tracked_connection: Option<Arc<()>>,
-    /// The stream on an HTTP/2 connection.
-    stream: Option<Arc<OpenStream>>,
+    /// The request on its connection.
+    stream: Option<ResponseStream>,
 }
 
 /// Builds the client response for an ordinary (not upgraded) backend

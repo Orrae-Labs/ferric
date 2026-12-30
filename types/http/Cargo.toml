@@ -20,7 +20,6 @@ urlencoding = "2.1.3"
 regex = { version = "1.13.1", optional = true }
 hyper = { version = "1", features = ["client", "http1", "http2"], optional = true }
 tokio = { version = "1", features = ["io-util"], optional = true }
-zincio-hyper = { version = "0.2.22", optional = true }
 
 ferric-observability = { path = "../../types/observability" }
 ferric-core = { path = "../../core" }
@@ -40,7 +39,7 @@ util = []
 abuse = []
 regexes = ["dep:regex"]
 mtls = ["dep:rasn", "dep:rasn-pkix", "dep:rustls-pki-types"]
-backend = ["dep:hyper", "dep:tokio", "dep:zincio-hyper", "zincio/time"]
+backend = ["dep:hyper", "dep:tokio", "zincio/time"]
 
 [lints]
 workspace = true

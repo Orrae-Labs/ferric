@@ -373,6 +373,19 @@ impl Request {
         content.freeze()
     }
 
+    /// Answers at once, and records how the edge ends the body that nobody reads.
+    async fn leave_upload_unread(&mut self) {
+        self.send(&[head(&[(":status", "413")]), data("too long")])
+            .await;
+        let _finished = self.to_edge.finish();
+        let end = match self.from_edge.received_reset().await {
+            Ok(Some(code)) => Upload::Reset(code.into_inner()),
+            Ok(None) => Upload::Complete(Bytes::new()),
+            Err(_) => Upload::ConnectionLost,
+        };
+        self.state.uploads.lock().push(end);
+    }
+
     async fn send(&mut self, parts: &[Vec<u8>]) {
         // The edge can have cancelled the request.
         let _cancelled = self.to_edge.write_all(&parts.concat()).await;
@@ -422,6 +435,7 @@ impl Request {
                 self.upload().await;
                 return;
             }
+            "/unread-upload" => return self.leave_upload_unread().await,
             "/endless" => {
                 self.send(&[head(&[OK])]).await;
                 let part = data(pattern(65_536));
