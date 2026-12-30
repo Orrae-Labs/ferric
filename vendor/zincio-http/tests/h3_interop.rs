@@ -1870,3 +1870,91 @@ async fn fixture_client_pending_accept_resets_over_time_keep_the_connection() {
     .await
     .expect("fixture_client_pending_accept_resets_over_time_keep_the_connection timed out");
 }
+
+/// A server can reset a response and still deliver its start
+/// (draft-ietf-quic-reliable-stream-reset). `h3-quinn` passes on what is below
+/// the reliable size, and then the error of the reset. The `h3` crate reads the
+/// head; it drops content that it has not returned once it sees the error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h3_client_reads_the_start_of_a_reliably_reset_response() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (_server_ep, _client_ep, client_conn, server_conn) = loopback_pair().await;
+        let mut start = BytesMut::new();
+        let status = Header::new(":status", "200");
+        let head = Encoder::new(0, false).encode_section(0, &[status]);
+        Frame::Headers(head.block).encode(&mut start);
+        Frame::Data(Bytes::from_static(b"start")).encode(&mut start);
+        let start = start.freeze();
+        let response = start.clone();
+        let server = tokio::spawn(async move {
+            let mut control = server_conn.open_uni().await.unwrap();
+            let mut wire = BytesMut::from(&[0x00][..]);
+            Frame::Settings(Settings::new()).encode(&mut wire);
+            control.write_all(&wire).await.unwrap();
+            for _ in 0..2 {
+                let (mut send, _request) = server_conn.accept_bi().await.unwrap();
+                send.write_all(&response).await.unwrap();
+                send.write_all(&vec![0; 100_000]).await.unwrap();
+                // H3_INTERNAL_ERROR
+                send.reset_at(0x0102u32.into(), response.len() as u64)
+                    .unwrap();
+            }
+            server_conn.closed().await;
+        });
+
+        let (mut conn, mut send_request) = h3::client::builder()
+            .build(h3_quinn::Connection::new(client_conn.clone()))
+            .await
+            .expect("h3 client");
+        let drive = tokio::spawn(async move { conn.wait_idle().await });
+        let request = Request::get("https://localhost/").body(()).unwrap();
+        let mut stream: h3::client::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes> =
+            send_request.send_request(request).await.expect("request");
+        let response = stream.recv_response().await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let error = loop {
+            match stream.recv_data().await {
+                Ok(chunk) => assert!(chunk.is_some(), "a reset is not a clean end"),
+                Err(error) => break error,
+            }
+        };
+        assert!(
+            matches!(
+                error,
+                h3::error::StreamError::RemoteTerminate { code, .. }
+                    if code == h3::error::Code::H3_INTERNAL_ERROR
+            ),
+            "{error:?}"
+        );
+
+        let mut raw = h3_quinn::Connection::new(client_conn.clone());
+        let mut stream: h3_quinn::BidiStream<Bytes> =
+            std::future::poll_fn(|cx| h3::quic::OpenStreams::<Bytes>::poll_open_bidi(&mut raw, cx))
+                .await
+                .unwrap();
+        // The server accepts a stream only with its first frame.
+        h3::quic::SendStream::reset(&mut stream, 0x010c);
+        let mut read = Vec::new();
+        let error = loop {
+            match std::future::poll_fn(|cx| h3::quic::RecvStream::poll_data(&mut stream, cx)).await
+            {
+                Ok(chunk) => read.extend_from_slice(&chunk.expect("a reset is not a clean end")),
+                Err(error) => break error,
+            }
+        };
+        assert!(read.starts_with(&start), "{} bytes", read.len());
+        assert!(
+            matches!(
+                error,
+                h3::quic::StreamErrorIncoming::StreamTerminated { error_code: 0x0102 }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(client_conn.stats().frame_rx.reset_stream_at, 2);
+        client_conn.close(0u32.into(), b"");
+        server.await.unwrap();
+        drive.await.unwrap();
+    })
+    .await
+    .expect("h3_client_reads_the_start_of_a_reliably_reset_response timed out");
+}

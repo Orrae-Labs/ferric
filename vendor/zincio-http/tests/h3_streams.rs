@@ -1793,72 +1793,146 @@ async fn cancelled_requests_are_limited() {
     .await;
 }
 
+/// A server whose handler reads each request body on its own, and reports the
+/// length of each part of it, or `None` for a reset. It answers like
+/// [`waiting_server`].
+async fn reading_server() -> (Pair, kanal::AsyncReceiver<Option<usize>>) {
+    let (progress_tx, progress) = kanal::unbounded_async();
+    let options = Http3Options::new().max_pending_accept_reset_streams(Some(10));
+    let pair = Pair::new(options, move |request| {
+        let progress_tx = progress_tx.clone();
+        Box::pin(async move {
+            let path = request.uri().path().to_owned();
+            if path == "/" {
+                return respond("ok");
+            }
+            zincio::spawn_detached(async move {
+                let mut body = request.into_body();
+                while let Some(frame) = body.frame().await {
+                    let length = frame.ok().map(|frame| frame.into_data().unwrap().len());
+                    progress_tx.try_send(length).unwrap();
+                }
+            });
+            if path == "/wait" {
+                return std::future::pending().await;
+            }
+            let frames = futures_util::stream::pending();
+            Ok(Response::new(
+                http_body_util::StreamBody::new(frames).boxed(),
+            ))
+        })
+    })
+    .await;
+    (pair, progress)
+}
+
+/// Sends the start of a request, and resets it at once if `is_reset`, so that
+/// this start is still delivered. Fails if the server has closed the connection.
+async fn unfinished_request(
+    client: &quinn::Connection,
+    path: &str,
+    is_reset: bool,
+) -> Result<(quinn::SendStream, Reply), quinn::WriteError> {
+    let (mut send, recv) = client.open_bi().await?;
+    let mut start = headers(&[POST[0], GET[1], GET[2], (":path", path)]).to_vec();
+    start.extend_from_slice(&data(b"a"));
+    send.write_all(&start).await?;
+    if is_reset {
+        send.write_all(&data(b"rest")).await?;
+        send.reset_at(0x010cu32.into(), start.len() as u64).unwrap();
+    }
+    Ok((send, Reply::new(recv)))
+}
+
 // Requirement: a client that only resets an unfinished request body cancels the
 // request as well (RFC 9114 Section 4.1.1). It counts before the response has
-// started, and once, also if the client stops the response too.
+// started, and once, also if the client stops the response too. A reset that
+// still delivers the request (draft-ietf-quic-reliable-stream-reset) counts
+// like any other.
 #[tokio::test(flavor = "multi_thread")]
 async fn requests_with_a_reset_body_are_limited() {
     within(async {
-        for (path, count, is_closed) in [
-            ("/started", 30, false),
-            ("/wait", 8, false),
-            ("/wait", 30, true),
-        ] {
-            let (progress_tx, progress) = kanal::unbounded_async();
-            let options = Http3Options::new().max_pending_accept_reset_streams(Some(10));
-            let pair = Pair::new(options, move |request| {
-                let progress_tx = progress_tx.clone();
-                Box::pin(async move {
-                    let path = request.uri().path().to_owned();
-                    if path == "/" {
-                        return respond("ok");
+        for is_reliable in [false, true] {
+            for (path, count, is_closed) in [
+                ("/started", 30, false),
+                ("/wait", 8, false),
+                ("/wait", 30, true),
+            ] {
+                let (pair, progress) = reading_server().await;
+                let _control = pair.settings().await;
+                let mut requests = Vec::new();
+                for _ in 0..count {
+                    let request = unfinished_request(&pair.client, path, is_reliable).await;
+                    let Ok((send, mut reply)) = request else {
+                        assert!(is_closed && is_reliable, "a request failed");
+                        break;
+                    };
+                    if path == "/started" {
+                        assert_eq!(reply.status().await.unwrap(), "200");
                     }
-                    zincio::spawn_detached(async move {
-                        let mut body = request.into_body();
-                        while let Some(frame) = body.frame().await {
-                            progress_tx.try_send(frame.is_ok()).unwrap();
-                        }
-                    });
-                    if path == "/wait" {
-                        return std::future::pending().await;
-                    }
-                    let frames = futures_util::stream::pending();
-                    Ok(Response::new(
-                        http_body_util::StreamBody::new(frames).boxed(),
-                    ))
-                })
-            })
-            .await;
-            let _control = pair.settings().await;
-            let mut requests = Vec::new();
-            for _ in 0..count {
-                let fields = [POST[0], GET[1], GET[2], (":path", path)];
-                let (mut send, mut reply) = pair.open(&fields).await;
-                send.write_all(&data(b"a")).await.unwrap();
-                if path == "/started" {
-                    assert_eq!(reply.status().await.unwrap(), "200");
+                    requests.push((send, reply));
                 }
-                // A reset that overtakes the headers would hide the request.
-                assert!(progress.recv().await.unwrap());
-                requests.push((send, reply));
+                if !is_reliable {
+                    // A reset that overtakes the headers would hide the request.
+                    for _ in 0..count {
+                        assert_eq!(progress.recv().await.unwrap(), Some(1));
+                    }
+                    for (send, _) in &mut requests {
+                        let _closed = send.reset(0x010cu32.into());
+                    }
+                }
+                if is_closed {
+                    assert_eq!(pair.close_code().await, 0x0107);
+                    continue;
+                }
+                let (mut received, mut resets) = (0, 0);
+                while resets < count {
+                    match progress.recv().await.unwrap() {
+                        Some(length) => received += length,
+                        None => resets += 1,
+                    }
+                }
+                // What was sent before the reset can arrive beyond its size.
+                assert!(received >= if is_reliable { count } else { 0 });
+                for (_, reply) in &mut requests {
+                    let _closed = reply.recv.stop(0x010cu32.into());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert_eq!(pair.get().await.0, "200", "{path}");
+                pair.stop().await;
             }
-            for (send, _) in &mut requests {
-                let _closed = send.reset(0x010cu32.into());
-            }
-            if is_closed {
-                assert_eq!(pair.close_code().await, 0x0107);
-                continue;
-            }
-            for _ in 0..count {
-                assert!(!progress.recv().await.unwrap());
-            }
-            for (_, reply) in &mut requests {
-                let _closed = reply.recv.stop(0x010cu32.into());
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            assert_eq!(pair.get().await.0, "200", "{path}");
-            pair.stop().await;
         }
+    })
+    .await;
+}
+
+// Requirement: a request that was reset, but whose start is still delivered,
+// takes one of the streams that a client may open until it is over (RFC 9000
+// Section 4.6). So such resets do not start more handlers at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn reliably_reset_requests_keep_their_stream() {
+    within(async {
+        let (pair, seen) = waiting_server(Http3Options::new()).await;
+        let _control = pair.settings().await;
+        let fields = [POST[0], GET[1], GET[2], (":path", "/wait")];
+        let mut replies = Vec::new();
+        for _ in 0..100 {
+            let (mut send, reply) = pair.open(&fields).await;
+            send.write_all(&data(b"unread")).await.unwrap();
+            let size = headers(&fields).len() + 1;
+            send.reset_at(0x010cu32.into(), size as u64).unwrap();
+            replies.push(reply);
+        }
+        for _ in 0..100 {
+            seen.recv().await.unwrap();
+        }
+        let another = tokio::time::timeout(Duration::from_millis(200), pair.client.open_bi());
+        another.await.unwrap_err();
+        for reply in &mut replies {
+            reply.recv.stop(0x010cu32.into()).unwrap();
+        }
+        assert_eq!(pair.get().await.0, "200");
+        pair.stop().await;
     })
     .await;
 }
