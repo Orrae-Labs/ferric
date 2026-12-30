@@ -76,6 +76,9 @@ pub struct RecvMeta {
     /// The source address of the datagram(s) contained in the buffer
     pub addr: SocketAddr,
     /// The number of bytes the associated buffer has
+    ///
+    /// This is 0 for a datagram that is empty, or that could not be received, for example because
+    /// it is longer than the buffer.
     pub len: usize,
     /// The size of a single datagram in the associated buffer
     ///

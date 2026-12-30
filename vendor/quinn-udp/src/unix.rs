@@ -343,7 +343,7 @@ fn recv(io: &SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) ->
     };
     for (meta, hdr) in meta.iter_mut().zip(&hdrs).take(msg_count) {
         // SAFETY: the system filled the first `msg_count` headers, whose buffers still exist.
-        *meta = unsafe { decode_recv(&hdr.msg_hdr, to_usize(hdr.msg_len)) }?;
+        *meta = unsafe { decode_recv(&hdr.msg_hdr, to_usize(hdr.msg_len)) };
     }
     Ok(msg_count)
 }
@@ -353,7 +353,7 @@ fn recv(io: &SockRef<'_>, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) ->
     recv_single(io, bufs, meta)
 }
 
-/// Receives one datagram. It skips datagrams that are longer than their buffer.
+/// Receives one datagram.
 #[cfg(any(test, target_os = "macos"))]
 #[expect(
     unsafe_code,
@@ -370,15 +370,12 @@ fn recv_single(
     let mut name = SockAddrStorage::zeroed();
     let mut ctrl = cmsg::Aligned(MaybeUninit::<[u8; CMSG_LEN]>::uninit());
     let mut hdr = empty_header();
+    prepare_recv(buf, &mut name, &mut ctrl, &mut hdr);
     let len = loop {
-        prepare_recv(buf, &mut name, &mut ctrl, &mut hdr);
         // SAFETY: the header has only pointers to the buffer, the address and the control
         // messages, which outlive the call, each with its length.
         let received = unsafe { libc::recvmsg(io.as_raw_fd(), &raw mut hdr, 0) };
         if received >= 0 {
-            if hdr.msg_flags & libc::MSG_TRUNC != 0 {
-                continue;
-            }
             break to_usize(received);
         }
 
@@ -388,7 +385,7 @@ fn recv_single(
         }
     };
     // SAFETY: the system filled the header, whose buffers still exist.
-    *meta = unsafe { decode_recv(&hdr, len) }?;
+    *meta = unsafe { decode_recv(&hdr, len) };
     Ok(1)
 }
 
@@ -503,6 +500,9 @@ fn prepare_recv(
 
 /// Reads what the system wrote about a datagram of `len` bytes.
 ///
+/// The result has the length 0 if the datagram was cut, as its buffer is too short, or if the
+/// sender has no IP address.
+///
 /// # Safety
 ///
 /// `hdr` must come from `prepare_recv` with an initialized `name`, and the system must have filled
@@ -511,7 +511,7 @@ fn prepare_recv(
     unsafe_code,
     reason = "the results are behind the pointers of a native header"
 )]
-unsafe fn decode_recv(hdr: &libc::msghdr, len: usize) -> io::Result<RecvMeta> {
+unsafe fn decode_recv(hdr: &libc::msghdr, len: usize) -> RecvMeta {
     let mut ecn_bits = 0;
     let mut dst_ip = None;
     #[cfg(target_os = "linux")]
@@ -555,7 +555,11 @@ unsafe fn decode_recv(hdr: &libc::msghdr, len: usize) -> io::Result<RecvMeta> {
             }
             #[cfg(target_os = "linux")]
             (libc::SOL_UDP, libc::UDP_GRO) => {
-                stride = message.decode::<c_int>().map_or(len, to_usize);
+                stride = message
+                    .decode::<c_int>()
+                    .map(to_usize)
+                    .filter(|stride| *stride > 0)
+                    .unwrap_or(len);
             }
             _ => {}
         }
@@ -567,13 +571,15 @@ unsafe fn decode_recv(hdr: &libc::msghdr, len: usize) -> io::Result<RecvMeta> {
         let name = hdr.msg_name.cast::<SockAddrStorage>().read();
         SockAddr::new(name, hdr.msg_namelen)
     };
-    Ok(RecvMeta {
-        len,
-        stride,
-        addr: addr.as_socket().ok_or(io::ErrorKind::InvalidData)?,
-        ecn: EcnCodepoint::from_bits(ecn_bits),
-        dst_ip,
-    })
+    addr.as_socket()
+        .filter(|_| hdr.msg_flags & libc::MSG_TRUNC == 0)
+        .map_or_else(RecvMeta::default, |addr| RecvMeta {
+            len,
+            stride,
+            addr,
+            ecn: EcnCodepoint::from_bits(ecn_bits),
+            dst_ip,
+        })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -829,62 +835,63 @@ const OPTION_ON: c_int = 1;
 
 #[cfg(test)]
 mod tests {
-    use std::{net::UdpSocket, sync::mpsc, thread, time::Duration};
+    use std::{
+        net::UdpSocket,
+        os::{fd::AsFd, unix::net::UnixDatagram},
+    };
 
     use super::*;
 
-    #[test]
-    fn recv_single_after_truncation_returns_would_block_instead_of_spin() {
-        let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        receiver.set_nonblocking(true).unwrap();
-        let address = receiver.local_addr().unwrap();
-        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        sender.send_to(&[0; 16], address).unwrap();
+    type Receive = fn(&SockRef<'_>, &mut [IoSliceMut<'_>], &mut [RecvMeta]) -> io::Result<usize>;
 
-        let (done_tx, done_rx) = mpsc::channel();
-        let worker = thread::spawn(move || {
-            let mut buffer = [0; 8];
-            let result = recv_single(
-                &SockRef::from(&receiver),
-                &mut [IoSliceMut::new(&mut buffer)],
-                &mut [RecvMeta::default()],
-            );
-            done_tx.send(result).unwrap();
-        });
-        let result = done_rx.recv_timeout(Duration::from_secs(1));
-        if result.is_err() {
-            // Release a regressed receive loop before failing the test.
-            sender.send_to(b"ok", address).unwrap();
-            done_rx
-                .recv_timeout(Duration::from_secs(1))
-                .unwrap()
-                .unwrap();
+    /// Receives with `receive` until there is no datagram left, and returns what each entry holds
+    fn receive_all(socket: &impl AsFd, receive: Receive) -> Vec<Vec<u8>> {
+        let mut received = Vec::new();
+        loop {
+            let mut buffers = [[0; 8]; BATCH_SIZE];
+            let mut slices = buffers.each_mut().map(|buffer| IoSliceMut::new(buffer));
+            let mut meta = [RecvMeta::default(); BATCH_SIZE];
+            match receive(&SockRef::from(socket), &mut slices, &mut meta) {
+                Ok(count) => {
+                    let entries = buffers.iter().zip(&meta).take(count);
+                    received.extend(entries.map(|(buffer, meta)| buffer[..meta.len].to_vec()));
+                }
+                Err(error) => {
+                    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                    return received;
+                }
+            }
         }
-        worker.join().unwrap();
-        assert!(matches!(result, Ok(Err(error)) if error.kind() == io::ErrorKind::WouldBlock));
     }
 
+    // Requirement: a datagram that is longer than its buffer gives no data, as a part of a QUIC
+    // packet is of no use, and does not affect the others.
     #[test]
-    fn recv_single_skips_truncated_datagrams() {
+    fn a_truncated_datagram_gives_no_data() {
         let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         receiver.set_nonblocking(true).unwrap();
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let address = receiver.local_addr().unwrap();
-        sender.send_to(&[0; 16], address).unwrap();
-        sender.send_to(b"ok", address).unwrap();
+        for receive in [recv, recv_single] {
+            for datagram in [&b"first"[..], &[0; 16], b"last"] {
+                sender
+                    .send_to(datagram, receiver.local_addr().unwrap())
+                    .unwrap();
+            }
+            assert_eq!(
+                receive_all(&receiver, receive),
+                [&b"first"[..], b"", b"last"]
+            );
+        }
+    }
 
-        let mut buffer = [0; 8];
-        let mut meta = [RecvMeta::default()];
-        assert_eq!(
-            recv_single(
-                &SockRef::from(&receiver),
-                &mut [IoSliceMut::new(&mut buffer)],
-                &mut meta,
-            )
-            .unwrap(),
-            1
-        );
-        assert_eq!(&buffer[..meta[0].len], b"ok");
-        assert_eq!(meta[0].addr, sender.local_addr().unwrap());
+    // Requirement: one datagram whose sender cannot be told must not fail the whole batch.
+    #[test]
+    fn a_datagram_without_an_ip_address_gives_no_data() {
+        let (sender, receiver) = UnixDatagram::pair().unwrap();
+        receiver.set_nonblocking(true).unwrap();
+        for receive in [recv, recv_single] {
+            sender.send(b"datagram").unwrap();
+            assert_eq!(receive_all(&receiver, receive), [b""]);
+        }
     }
 }
