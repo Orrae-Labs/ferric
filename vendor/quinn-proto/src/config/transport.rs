@@ -310,13 +310,13 @@ impl TransportConfig {
     /// How to construct new `congestion::Controller`s
     ///
     /// Typically the refcounted configuration of a `congestion::Controller`,
-    /// e.g. a `congestion::NewRenoConfig`.
+    /// e.g. a `congestion::BbrConfig`.
     ///
     /// # Example
     /// ```
     /// # use quinn_proto::*; use std::sync::Arc;
     /// let mut config = TransportConfig::default();
-    /// config.congestion_controller_factory(Arc::new(congestion::NewRenoConfig::default()));
+    /// config.congestion_controller_factory(Arc::new(congestion::BbrConfig::default()));
     /// ```
     pub fn congestion_controller_factory(
         &mut self,
