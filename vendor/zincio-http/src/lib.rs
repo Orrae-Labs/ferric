@@ -8,6 +8,8 @@
 //! and return an `http::Response<B>` where `B` implements
 //! [`http_body::Body`] with `bytes::Bytes` chunks.
 //!
+//! For HTTP/3, there also is a client, see [`client`].
+//!
 //! ## Feature highlights
 //!
 //! - **Zero-copy static file serving** - supports zero-copy response sending for static file serving on Linux and FreeBSD.
@@ -18,7 +20,7 @@
 //!
 //! - `h1`: Enables HTTP/1.x support.
 //! - `h2`: Enables HTTP/2 support.
-//! - `h3`: Enables HTTP/3 support.
+//! - `h3`: Enables HTTP/3 support, for the server and the client.
 //! - `h1-zerocopy`: Enables Linux and FreeBSD-only zero-copy response sending for HTTP/1.x.
 //!
 //! ## Early hints

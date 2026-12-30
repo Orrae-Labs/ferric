@@ -27,6 +27,8 @@
 //! stream on its own task, and the transport's flow control shows up as
 //! `Pending`.
 
+mod client;
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
@@ -41,6 +43,7 @@ use rustc_hash::FxHashMap;
 
 use crate::budget::{IGNORED_PER_REQUEST, RateBudget};
 use crate::field::has_outer_whitespace;
+use crate::h3::Role;
 use crate::h3::error::{H3Error, TransportError};
 use crate::h3::frame::{
     FRAME_DATA, FRAME_HEADERS, Frame, FrameDecoder, FrameError, FrameType, WholeFrame, write_varint,
@@ -80,6 +83,9 @@ pub(super) enum StreamError {
     /// A frame that is not permitted on a request stream
     /// (`H3_FRAME_UNEXPECTED`).
     FrameUnexpected,
+    /// The promise of a push, which this client never allows (`H3_ID_ERROR`; RFC
+    /// 9114 Section 7.2.5).
+    Push,
     /// The peer's QPACK encoder stream state made a field section
     /// undecodable (RFC 9204 Section 6).
     Qpack(QpackError),
@@ -103,13 +109,14 @@ impl StreamError {
                 H3Error::Message.code()
             }
             Self::FrameUnexpected => H3Error::FrameUnexpected.code(),
+            Self::Push => H3Error::Id.code(),
             Self::Qpack(err) => u64::from(err.code()),
         }
     }
 
-    /// Whether the request itself is at fault, and the connection is not.
+    /// Whether the message itself is at fault, and the connection is not.
     #[inline]
-    pub(super) const fn is_malformed_request(&self) -> bool {
+    pub(super) const fn is_malformed_message(&self) -> bool {
         matches!(self, Self::Message | Self::FieldsTooLarge)
     }
 
@@ -276,7 +283,7 @@ impl SharedCodecs {
 /// drains the send buffer instead of re-encoding (which would duplicate bytes).
 enum PendingSend {
     None,
-    ResponseHeaders(StatusCode),
+    Head,
     Data,
     Trailers,
 }
@@ -308,6 +315,7 @@ pub(super) struct RequestStream {
     stream_id: u64,
     frame_decoder: FrameDecoder,
     shared: Arc<SharedCodecs>,
+    role: Role,
     enable_connect: bool,
 
     // Receive state.
@@ -330,6 +338,8 @@ pub(super) struct RequestStream {
     // Send state.
     sent_headers: bool,
     sent_trailers: bool,
+    /// The sending side was finished or reset.
+    send_ended: bool,
     pending_send: PendingSend,
     send_buf: VecDeque<Bytes>,
 }
@@ -352,6 +362,7 @@ impl RequestStream {
                 shared.local_max_field_section_size,
             ),
             shared,
+            role: Role::Server,
             enable_connect,
             awaiting_headers: true,
             headers_blocked: false,
@@ -365,6 +376,7 @@ impl RequestStream {
             counted: false,
             sent_headers: false,
             sent_trailers: false,
+            send_ended: false,
             pending_send: PendingSend::None,
             send_buf: VecDeque::new(),
         }
@@ -409,6 +421,7 @@ impl RequestStream {
             StreamError::Frame
             | StreamError::ExcessiveLoad
             | StreamError::FrameUnexpected
+            | StreamError::Push
             | StreamError::Qpack(_) => Some(error.h3_code()),
             StreamError::Transport(_) | StreamError::HeadersTooBig { .. } => None,
         }
@@ -416,21 +429,32 @@ impl RequestStream {
 
     /// Polls for the initial HEADERS frame and decodes it into the
     /// request. `Ok(None)` when the stream ended without one.
-    ///
-    /// While the field section is blocked on a QPACK dynamic table entry,
-    /// polls `Pending`; it returns once the control plane's processing of
-    /// the peer's encoder stream unblocks it.
     #[inline]
     pub(super) fn poll_headers(
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<Request<()>>, StreamError>> {
+        let head = ready!(self.poll_head(cx))?;
+        Poll::Ready(head.map_or(Ok(None), |fields| self.accept_request(fields)))
+    }
+
+    /// Polls for the HEADERS frame that begins a message. `Ok(None)` when the
+    /// stream ended without one.
+    ///
+    /// While the field section is blocked on a QPACK dynamic table entry,
+    /// polls `Pending`; it returns once the control plane's processing of
+    /// the peer's encoder stream unblocks it.
+    #[inline]
+    fn poll_head(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<Vec<Header>>, StreamError>> {
         if self.headers_blocked {
             let section = take_unblocked_for(&self.shared, self.stream_id, cx);
             if let Some(section) = section {
                 self.headers_blocked = false;
                 self.awaiting_headers = false;
-                return Poll::Ready(self.accept_request(section.headers?));
+                return Poll::Ready(section.headers.map(Some).map_err(StreamError::from));
             }
             return Poll::Pending;
         }
@@ -446,18 +470,18 @@ impl RequestStream {
             Some(Frame::Headers(block)) => match self.decode_block(&block) {
                 Ok(Some(headers)) => {
                     self.awaiting_headers = false;
-                    Poll::Ready(self.accept_request(headers))
+                    Poll::Ready(Ok(Some(headers)))
                 }
                 Ok(None) => {
                     self.headers_blocked = true;
                     // Registers the waker.
-                    self.poll_headers(cx)
+                    self.poll_head(cx)
                 }
                 Err(err) => Poll::Ready(Err(err)),
             },
             Some(_) => {
-                // RFC 9114 Section 4.1: the first frame on a request
-                // stream must be HEADERS.
+                // RFC 9114 Section 4.1: the first frame of a message must be
+                // HEADERS.
                 Poll::Ready(Err(StreamError::FrameUnexpected))
             }
         }
@@ -616,43 +640,44 @@ impl RequestStream {
             // is invalid; the server resets it.
             return Poll::Ready(Err(StreamError::Message));
         }
+        ready!(self.poll_send_head(cx, || {
+            let status = Header::new(
+                Bytes::from_static(b":status"),
+                Bytes::copy_from_slice(status.as_str().as_bytes()),
+            );
+            Ok(std::iter::once(status)
+                .chain(
+                    headers
+                        .iter()
+                        .map(|(name, value)| Header::from_field(name, value)),
+                )
+                .collect())
+        }))?;
+        self.sent_headers |= !status.is_informational();
+        Poll::Ready(Ok(()))
+    }
+
+    /// Writes the HEADERS frame that begins a message. `fields` is only called
+    /// for a new frame, not to go on with one that the transport had no room for.
+    #[inline]
+    fn poll_send_head(
+        &mut self,
+        cx: &mut Context<'_>,
+        fields: impl FnOnce() -> Result<Vec<Header>, StreamError>,
+    ) -> Poll<Result<(), StreamError>> {
         match &self.pending_send {
-            PendingSend::ResponseHeaders(_) => {
-                // Re-poll after a Pending transport: just drain send_buf.
-                ready!(self.poll_write(cx, Bytes::new()))?;
-                let pending = std::mem::replace(&mut self.pending_send, PendingSend::None);
-                if let PendingSend::ResponseHeaders(s) = pending
-                    && !s.is_informational()
-                {
-                    self.sent_headers = true;
-                }
-                Poll::Ready(Ok(()))
-            }
+            PendingSend::Head => ready!(self.poll_write(cx, Bytes::new()))?,
             PendingSend::None => {
-                let mut lines = Vec::with_capacity(headers.len() + 1);
-                lines.push(Header::new(
-                    Bytes::from_static(b":status"),
-                    Bytes::copy_from_slice(status.as_str().as_bytes()),
-                ));
-                for (name, value) in headers {
-                    if name.as_str().starts_with(':') {
-                        return Poll::Ready(Err(StreamError::Message));
-                    }
-                    lines.push(Header::from_field(name, value));
-                }
-                let (frame_header, field_section) = self.encode_headers(&lines)?;
-                self.pending_send = PendingSend::ResponseHeaders(status);
+                let (frame_header, field_section) = self.encode_headers(&fields()?)?;
+                self.pending_send = PendingSend::Head;
                 ready!(self.poll_write_parts(cx, frame_header, field_section))?;
-                let pending = std::mem::replace(&mut self.pending_send, PendingSend::None);
-                if let PendingSend::ResponseHeaders(s) = pending
-                    && !s.is_informational()
-                {
-                    self.sent_headers = true;
-                }
-                Poll::Ready(Ok(()))
             }
-            PendingSend::Data | PendingSend::Trailers => Poll::Ready(Err(StreamError::Message)),
+            PendingSend::Data | PendingSend::Trailers => {
+                return Poll::Ready(Err(StreamError::Message));
+            }
         }
+        self.pending_send = PendingSend::None;
+        Poll::Ready(Ok(()))
     }
 
     /// Writes one DATA frame with `data`.
@@ -679,9 +704,7 @@ impl RequestStream {
                 self.pending_send = PendingSend::None;
                 Poll::Ready(Ok(()))
             }
-            PendingSend::ResponseHeaders(_) | PendingSend::Trailers => {
-                Poll::Ready(Err(StreamError::Message))
-            }
+            PendingSend::Head | PendingSend::Trailers => Poll::Ready(Err(StreamError::Message)),
         }
     }
 
@@ -720,9 +743,7 @@ impl RequestStream {
                 self.sent_trailers = true;
                 Poll::Ready(Ok(()))
             }
-            PendingSend::ResponseHeaders(_) | PendingSend::Data => {
-                Poll::Ready(Err(StreamError::Message))
-            }
+            PendingSend::Head | PendingSend::Data => Poll::Ready(Err(StreamError::Message)),
         }
     }
 
@@ -743,7 +764,9 @@ impl RequestStream {
     #[inline]
     pub(super) fn poll_finish(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), StreamError>> {
         ready!(self.poll_write(cx, Bytes::new())?);
-        self.stream.poll_finish(cx).map_err(StreamError::Transport)
+        ready!(self.stream.poll_finish(cx)).map_err(StreamError::Transport)?;
+        self.send_ended = true;
+        Poll::Ready(Ok(()))
     }
 
     /// Waits until the peer stops the stream or reads the stream to completion.
@@ -767,7 +790,7 @@ impl RequestStream {
     pub(super) fn waiting_write(&self) -> Option<u64> {
         match self.pending_send {
             PendingSend::None => None,
-            PendingSend::ResponseHeaders(_) | PendingSend::Data | PendingSend::Trailers => {
+            PendingSend::Head | PendingSend::Data | PendingSend::Trailers => {
                 Some(self.stream.bytes_sent())
             }
         }
@@ -781,9 +804,9 @@ impl RequestStream {
         cx: &mut Context<'_>,
         code: u64,
     ) -> Poll<Result<(), StreamError>> {
-        self.stream
-            .poll_reset(cx, code)
-            .map_err(StreamError::Transport)
+        ready!(self.stream.poll_reset(cx, code)).map_err(StreamError::Transport)?;
+        self.send_ended = true;
+        Poll::Ready(Ok(()))
     }
 
     /// Stops the peer from sending on the stream with `code`.
@@ -891,15 +914,19 @@ impl RequestStream {
             // SETTINGS, PUSH_PROMISE, GOAWAY, MAX_PUSH_ID) MUST NOT appear on a
             // request stream and are H3_FRAME_UNEXPECTED, even when malformed,
             // so reject them at the type level before the decoder parses them.
-            if let Some(FrameType::Whole(
-                WholeFrame::CancelPush
-                | WholeFrame::Settings
-                | WholeFrame::PushPromise
-                | WholeFrame::Goaway
-                | WholeFrame::MaxPushId,
-            )) = self.frame_decoder.peek_frame_type()
-            {
-                return Poll::Ready(Err(StreamError::FrameUnexpected));
+            // Only a client may get a PUSH_PROMISE, and this one allows no push.
+            match self.frame_decoder.peek_frame_type() {
+                Some(FrameType::Whole(WholeFrame::PushPromise)) if self.role == Role::Client => {
+                    return Poll::Ready(Err(StreamError::Push));
+                }
+                Some(FrameType::Whole(
+                    WholeFrame::CancelPush
+                    | WholeFrame::Settings
+                    | WholeFrame::PushPromise
+                    | WholeFrame::Goaway
+                    | WholeFrame::MaxPushId,
+                )) => return Poll::Ready(Err(StreamError::FrameUnexpected)),
+                Some(FrameType::Data | FrameType::Whole(WholeFrame::Headers)) | None => {}
             }
             let next = self.frame_decoder.next_frame();
             if !self.shared.count_ignored(&mut self.frame_decoder) {
@@ -977,17 +1004,28 @@ impl RequestStream {
 }
 
 impl Drop for RequestStream {
-    /// Releases what the connection keeps for the stream. If the request was
-    /// not read to its end, the client is told to stop sending it (RFC 9114
-    /// Section 4.1) and that its field sections may go unread (RFC 9204
+    /// Releases what the connection keeps for the stream. If the message of the
+    /// peer was not read to its end, the peer is told to stop sending it (RFC
+    /// 9114 Section 4.1) and that its field sections may go unread (RFC 9204
     /// Section 2.2.2.2).
+    ///
+    /// The drop of the transport stream finishes it, so a request that is not
+    /// complete is reset before, or the server would take it for a whole one.
     fn drop(&mut self) {
+        let mut cx = Context::from_waker(Waker::noop());
+        let unread_code = match self.role {
+            Role::Server => H3Error::NoError.code(),
+            Role::Client => H3Error::RequestCancelled.code(),
+        };
+        if self.role == Role::Client && !self.send_ended {
+            // Fails only on a stream that has ended already.
+            let _already_ended = self.poll_reset(&mut cx, unread_code);
+        }
         if self.recv_finished {
             self.shared.decoder.lock().stream_finished(self.stream_id);
         } else {
-            let mut cx = Context::from_waker(Waker::noop());
             // Fails only on a stream that has ended already.
-            let _already_ended = self.poll_stop_sending(&mut cx, H3Error::NoError.code());
+            let _already_ended = self.poll_stop_sending(&mut cx, unread_code);
             let cancellation = self.shared.decoder.lock().stream_cancelled(self.stream_id);
             if !cancellation.is_empty() {
                 self.shared.wake_driver();

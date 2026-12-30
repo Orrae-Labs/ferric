@@ -1,4 +1,6 @@
-//! Native HTTP/3 server (RFC 9114) over the [`transport`] abstraction.
+//! Native HTTP/3 server and client (RFC 9114) over the [`transport`] abstraction.
+//! The [`client`] module has the client; the rest of this page is about the
+//! server.
 //!
 //! A single connection task owns the control plane ([`control`]) and
 //! accept loops; each accepted request stream is handed to its own task,
@@ -7,6 +9,7 @@
 //! Hints` interim responses are supported, as are `Date` header caching
 //! and graceful shutdown via a [`CancellationToken`].
 
+mod client;
 mod control;
 mod date;
 mod error;
@@ -20,6 +23,10 @@ mod stream;
 pub mod transport;
 mod upgrade;
 
+pub use client::{
+    Http3Client, Http3ClientDriver, Http3ClientError, Http3ClientOptions, Http3Readiness,
+    Http3ResponseBody, client,
+};
 pub use error::{H3Error, TransportError};
 pub use frame::{
     Frame, FrameDecoder, FrameError, MAX_FRAME_PAYLOAD, MAX_SETTINGS_ENTRIES, MAX_SETTINGS_PAYLOAD,
@@ -61,6 +68,19 @@ use crate::{
 /// Application error codes from RFC 9114 Section 8.1 used by the driver.
 const H3_NO_ERROR: u64 = 0x0100;
 const H3_REQUEST_REJECTED: u64 = 0x010b;
+
+/// Which end of a connection this is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Server,
+    Client,
+}
+
+/// Whether `id` is that of a bidirectional stream that the client opens (RFC
+/// 9000 Section 2.1), as every request stream is.
+const fn is_request_stream(id: u64) -> bool {
+    id.is_multiple_of(4)
+}
 
 /// What the requests of a connection tell its driver, as they cannot close the
 /// connection themselves. It limits what a hostile peer can make this endpoint
@@ -168,14 +188,26 @@ impl Body for H3Body {
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<BodyFrame<Self::Data>, Self::Error>>> {
-        let this = self.get_mut();
+        self.get_mut()
+            .poll_message_frame(cx)
+            .map_err(h3_stream_error_to_io)
+    }
+}
 
-        if this.failed {
+impl H3Body {
+    /// The next part of the content or the trailers. A failure ends the stream or
+    /// the connection, as it has to, and is returned once.
+    #[inline]
+    fn poll_message_frame(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<BodyFrame<Bytes>, StreamError>>> {
+        if self.failed {
             return Poll::Ready(None);
         }
-        if !this.data_done {
+        if !self.data_done {
             loop {
-                let mut stream = this.stream.lock();
+                let mut stream = self.stream.lock();
                 match stream.poll_recv_data(cx) {
                     Poll::Ready(Ok(Some(data))) => {
                         if data.is_empty() {
@@ -185,16 +217,16 @@ impl Body for H3Body {
                     }
                     Poll::Ready(Ok(None)) => {
                         drop(stream);
-                        this.data_done = true;
+                        self.data_done = true;
                         break;
                     }
                     Poll::Ready(Err(err)) => {
-                        this.failed = true;
-                        fail_request_body(&mut stream, cx, &this.conn_state, &err);
-                        return Poll::Ready(Some(Err(h3_stream_error_to_io(err))));
+                        self.failed = true;
+                        fail_request_body(&mut stream, cx, &self.conn_state, &err);
+                        return Poll::Ready(Some(Err(err)));
                     }
                     Poll::Pending => {
-                        if let Some(scb) = this.send_continue_body.as_ref() {
+                        if let Some(scb) = self.send_continue_body.as_ref() {
                             scb.store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                         return Poll::Pending;
@@ -203,17 +235,17 @@ impl Body for H3Body {
             }
         }
 
-        let mut stream = this.stream.lock();
+        let mut stream = self.stream.lock();
         match stream.poll_recv_trailers(cx) {
             Poll::Ready(Ok(Some(trailers))) => Poll::Ready(Some(Ok(BodyFrame::trailers(trailers)))),
             Poll::Ready(Ok(None)) => Poll::Ready(None),
             Poll::Ready(Err(err)) => {
-                this.failed = true;
-                fail_request_body(&mut stream, cx, &this.conn_state, &err);
-                Poll::Ready(Some(Err(h3_stream_error_to_io(err))))
+                self.failed = true;
+                fail_request_body(&mut stream, cx, &self.conn_state, &err);
+                Poll::Ready(Some(Err(err)))
             }
             Poll::Pending => {
-                if let Some(scb) = this.send_continue_body.as_ref() {
+                if let Some(scb) = self.send_continue_body.as_ref() {
                     scb.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
                 Poll::Pending
@@ -250,7 +282,7 @@ fn fail_request_body(
     let mut state = conn_state.lock();
     if let Some(code) = stream.fail_recv(cx, error) {
         state.close_code = Some(code);
-    } else if error.is_malformed_request() {
+    } else if error.is_malformed_message() {
         state.count_local_reset();
         state.count_unanswered_reset(stream);
     } else if error.is_stream_scoped() {
@@ -1114,7 +1146,7 @@ where
         cancel_token: Option<CancellationToken>,
         context: RequestContext<F>,
     ) -> Self {
-        let controls = ControlStreams::new(options.local_settings.clone());
+        let controls = ControlStreams::new(Role::Server, options.local_settings.clone());
         Self {
             ongoing: FuturesUnordered::new(),
             accept_timeout: options.accept_timeout,

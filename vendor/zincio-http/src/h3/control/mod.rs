@@ -19,13 +19,15 @@
 //!
 //! Rules enforced here, all from RFC 9114 Section 6.2: a second control
 //! stream, a push stream (server side), or a duplicate QPACK stream is
-//! `H3_STREAM_CREATION_ERROR`; an unknown (including reserved/grease) stream
+//! `H3_STREAM_CREATION_ERROR`; a push stream (client side) is `H3_ID_ERROR`, as
+//! this client allows no push; an unknown (including reserved/grease) stream
 //! type is ignored, reading it is aborted (never a connection
 //! error); the first frame of the control stream must be SETTINGS
 //! (`H3_MISSING_SETTINGS` otherwise);
 //! a second SETTINGS or any `DATA/HEADERS/PUSH_PROMISE` on the control
 //! stream is `H3_FRAME_UNEXPECTED`; a `CANCEL_PUSH` for a push this endpoint
-//! never promised is `H3_ID_ERROR`; a reduced `MAX_PUSH_ID` is `H3_ID_ERROR`;
+//! never promised or allowed is `H3_ID_ERROR`; a reduced `MAX_PUSH_ID` is
+//! `H3_ID_ERROR`, and any from a server is `H3_FRAME_UNEXPECTED`;
 //! the peer closing any critical stream, also with a reset, or refusing one of
 //! ours is `H3_CLOSED_CRITICAL_STREAM`.
 //!
@@ -45,6 +47,7 @@ use crate::h3::qpack::{Encoder, QpackError};
 use crate::h3::settings::{LocalSettings, PeerSettings};
 use crate::h3::stream::SharedCodecs;
 use crate::h3::transport::{Connection, UniStream};
+use crate::h3::{Role, is_request_stream};
 
 /// Uni stream type: control stream (RFC 9114 Section 6.2.1).
 pub(super) const STREAM_TYPE_CONTROL: u64 = 0x0;
@@ -84,7 +87,8 @@ pub(super) enum ControlError {
     /// A frame longer than this endpoint buffers, or too many without an
     /// effect (`H3_EXCESSIVE_LOAD`; RFC 9114 Sections 7.1 and 10.5).
     ExcessiveLoad,
-    /// A `CANCEL_PUSH` for a never-promised push, or a reduced `MAX_PUSH_ID`
+    /// A `CANCEL_PUSH` for a never-promised push, a push that was not allowed, a
+    /// reduced `MAX_PUSH_ID`, or a GOAWAY that raises its ID or names no request
     /// (`H3_ID_ERROR`).
     Id,
     /// The peer's QPACK encoder stream was malformed (RFC 9204 Section 6
@@ -185,7 +189,7 @@ const MAX_QUEUED_INSTRUCTIONS: usize = 1024;
     not(test),
     expect(
         dead_code,
-        reason = "the driver only needs to know which event it is, the tests check the contents"
+        reason = "no driver needs the ID of a `MAX_PUSH_ID`, the tests check it"
     )
 )]
 pub(super) enum ControlEvent {
@@ -218,6 +222,7 @@ struct PendingUni {
 /// peer's streams and yields [`ControlEvent`]s, `poll_flush` writes
 /// everything queued on the outbound streams.
 pub(super) struct ControlStreams {
+    role: Role,
     local: LocalSettings,
     peer: PeerSettings,
 
@@ -253,9 +258,10 @@ impl ControlStreams {
     /// settings. The QPACK decoder is sized by them; nothing is sent until
     /// [`ControlStreams::poll_init`].
     #[inline]
-    pub(super) fn new(local: LocalSettings) -> Self {
+    pub(super) fn new(role: Role, local: LocalSettings) -> Self {
         let shared = Arc::new(SharedCodecs::new(&local));
         Self {
+            role,
             local,
             peer: PeerSettings::default(),
             out_control: None,
@@ -687,7 +693,14 @@ impl ControlStreams {
                 decoder.extend(leftover.freeze());
                 self.in_control = Some(PeerControl { stream, decoder });
             }
-            STREAM_TYPE_PUSH => return Poll::Ready(Err(ControlError::StreamCreation)),
+            STREAM_TYPE_PUSH => {
+                return Poll::Ready(Err(match self.role {
+                    // RFC 9114 Section 6.2.2: only servers can push.
+                    Role::Server => ControlError::StreamCreation,
+                    // RFC 9114 Section 4.6: this client sends no MAX_PUSH_ID.
+                    Role::Client => ControlError::Id,
+                }));
+            }
             STREAM_TYPE_QPACK_ENCODER => {
                 if self.in_encoder.is_some() {
                     return Poll::Ready(Err(ControlError::StreamCreation));
@@ -744,11 +757,17 @@ impl ControlStreams {
             }
             Frame::Goaway(id) => {
                 // RFC 9114 Section 5.2: a later GOAWAY must not raise the ID.
-                if self.goaway_received.is_some_and(|previous| id > previous) {
+                // That of a server names a request stream.
+                let is_misnamed = self.role == Role::Client && !is_request_stream(id);
+                if is_misnamed || self.goaway_received.is_some_and(|previous| id > previous) {
                     return Err(ControlError::Id);
                 }
                 self.goaway_received = Some(id);
                 self.events.push_back(ControlEvent::Goaway { id });
+            }
+            // RFC 9114 Section 7.2.7: a server must not send it.
+            Frame::MaxPushId(_) if self.role == Role::Client => {
+                return Err(ControlError::FrameUnexpected);
             }
             Frame::MaxPushId(id) => {
                 // RFC 9114 Section 7.2.7: the maximum push ID must not be
@@ -764,7 +783,8 @@ impl ControlStreams {
             Frame::CancelPush(_push_id) => {
                 // RFC 9114 Section 7.2.3: a server that never sends
                 // PUSH_PROMISE treats any CANCEL_PUSH as referencing a
-                // push ID it never mentioned, i.e. H3_ID_ERROR.
+                // push ID it never mentioned, i.e. H3_ID_ERROR. For a client
+                // that allows no push, every ID is too large.
                 return Err(ControlError::Id);
             }
             Frame::Data(_) | Frame::Headers(_) | Frame::PushPromise { .. } => {

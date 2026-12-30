@@ -52,6 +52,12 @@ impl PeerSettings {
         self.qpack_blocked_streams
     }
 
+    /// Whether the peer takes extended CONNECT requests (RFC 9220 Section 3).
+    #[inline]
+    pub(super) const fn enable_connect_protocol(&self) -> bool {
+        self.enable_connect_protocol
+    }
+
     /// Overlays the values of a received SETTINGS frame onto these
     /// settings. Unknown identifiers are ignored (their grease handling is
     /// the frame codec's); known ones replace the previous values.

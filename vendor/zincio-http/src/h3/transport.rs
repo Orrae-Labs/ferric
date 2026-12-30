@@ -22,6 +22,7 @@
 //! generic-bound nor borrowed. QUIC stream handles are cheap to move, so
 //! boxing adds no meaningful cost.
 
+use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -102,6 +103,17 @@ pub trait OpenStreams {
         cx: &mut Context<'_>,
     ) -> Poll<Result<Box<dyn UniStream>, TransportError>>;
 }
+
+/// Opens the request streams of a client.
+pub trait OpenRequests: Send + Sync {
+    /// Opens a bidirectional stream as soon as the server allows one. A future that
+    /// is ready at its first poll did not have to wait.
+    fn open(&self) -> OpeningRequest;
+}
+
+/// A stream that [`OpenRequests::open`] opens.
+pub type OpeningRequest =
+    Pin<Box<dyn Future<Output = Result<Box<dyn BidiStream>, TransportError>> + Send>>;
 
 /// Accepts inbound streams.
 ///

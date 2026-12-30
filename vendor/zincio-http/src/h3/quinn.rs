@@ -36,8 +36,8 @@ use futures_util::{Stream, StreamExt, ready, stream};
 
 use crate::h3::error::TransportError;
 use crate::h3::transport::{
-    self, Accept, BidiStream as BidiStreamTrait, OpenStreams, RecvStream as RecvStreamTrait,
-    SendStream as SendStreamTrait, UniStream as UniStreamTrait,
+    self, Accept, BidiStream as BidiStreamTrait, OpenRequests, OpenStreams, OpeningRequest,
+    RecvStream as RecvStreamTrait, SendStream as SendStreamTrait, UniStream as UniStreamTrait,
 };
 
 /// An infinite stream of `quinn` accept/open outcomes.
@@ -97,6 +97,32 @@ impl Connection {
     #[must_use]
     pub fn close_reason(&self) -> Option<quinn::ConnectionError> {
         self.conn.close_reason()
+    }
+}
+
+/// Opens request streams on a `quinn` connection of a client.
+#[derive(Clone, Debug)]
+pub struct RequestOpener(quinn::Connection);
+
+impl RequestOpener {
+    #[inline]
+    #[must_use]
+    pub const fn new(conn: quinn::Connection) -> Self {
+        Self(conn)
+    }
+}
+
+impl OpenRequests for RequestOpener {
+    fn open(&self) -> OpeningRequest {
+        let conn = self.0.clone();
+        Box::pin(async move {
+            let (send, recv) = conn.open_bi().await.map_err(map_connection_error)?;
+            let stream: Box<dyn BidiStreamTrait> = Box::new(BidiStream {
+                send: Send::new(send),
+                recv: Recv::new(recv),
+            });
+            Ok(stream)
+        })
     }
 }
 

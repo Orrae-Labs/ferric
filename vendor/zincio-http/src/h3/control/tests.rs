@@ -243,7 +243,7 @@ fn init_with(plane: &mut ControlStreams, conn: &mut MockConn) {
 
 #[test]
 fn init_opens_three_streams_and_sends_settings_first() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     init_with(&mut plane, &mut conn);
 
@@ -268,7 +268,7 @@ fn init_opens_three_streams_and_sends_settings_first() {
 
 #[test]
 fn peer_settings_then_goaway_events() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     let mut settings = FrameSettings::new();
@@ -295,7 +295,7 @@ fn peer_settings_then_goaway_events() {
 
 #[test]
 fn unknown_frames_on_control_stream_are_skipped() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     let mut wire = BytesMut::from(&[type_byte(STREAM_TYPE_CONTROL)][..]);
@@ -315,7 +315,7 @@ fn unknown_frames_on_control_stream_are_skipped() {
 
 #[test]
 fn second_settings_is_frame_unexpected() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     let settings = settings_frame(&LocalSettings::default().to_frame());
@@ -329,7 +329,7 @@ fn second_settings_is_frame_unexpected() {
 
 #[test]
 fn non_settings_first_frame_is_missing_settings() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     peer.feed(&control_wire(&[Frame::Goaway(0)]));
@@ -347,7 +347,7 @@ fn an_unknown_frame_before_settings_is_missing_settings() {
     // The types 0x21 (reserved) and 0x42 (unknown).
     for ty in [&[0x21][..], &[0x40, 0x42]] {
         for payload_len in [0x00, 0x3f] {
-            let mut plane = ControlStreams::new(LocalSettings::default());
+            let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
             let mut conn = MockConn::new();
             let peer = MockStream::new(conn.log.clone());
             let mut wire = BytesMut::from(&[type_byte(STREAM_TYPE_CONTROL)][..]);
@@ -377,7 +377,7 @@ fn data_and_push_promise_on_control_stream_are_frame_unexpected() {
             field_section: Bytes::new(),
         },
     ] {
-        let mut plane = ControlStreams::new(LocalSettings::default());
+        let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
         let mut conn = MockConn::new();
         let peer = MockStream::new(conn.log.clone());
         peer.feed(&control_wire(&[
@@ -392,7 +392,7 @@ fn data_and_push_promise_on_control_stream_are_frame_unexpected() {
 
 #[test]
 fn cancel_push_for_never_promised_push_is_id_error() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     peer.feed(&control_wire(&[
@@ -408,7 +408,7 @@ fn cancel_push_for_never_promised_push_is_id_error() {
 
 #[test]
 fn max_push_id_must_not_decrease() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     peer.feed(&control_wire(&[
@@ -425,7 +425,7 @@ fn max_push_id_must_not_decrease() {
     assert_eq!(plane.max_push_id(), Some(7));
 
     // A reduction is H3_ID_ERROR.
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     peer.feed(&control_wire(&[
@@ -440,7 +440,7 @@ fn max_push_id_must_not_decrease() {
 
 #[test]
 fn control_stream_fin_after_settings_is_closed_critical_stream() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     // The type byte arrives in its own chunk, as it does on a real
@@ -468,7 +468,7 @@ fn control_stream_fin_after_settings_is_closed_critical_stream() {
 
 #[test]
 fn unknown_uni_stream_type_is_discarded() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let unknown = MockStream::new(conn.log.clone());
     // It stays open, and the control stream is still read.
@@ -487,7 +487,7 @@ fn unknown_uni_stream_type_is_discarded() {
 
 #[test]
 fn push_uni_stream_is_stream_creation_error() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     peer.feed(&[type_byte(STREAM_TYPE_PUSH), 0x01, 0x00]);
@@ -500,7 +500,7 @@ fn push_uni_stream_is_stream_creation_error() {
 
 #[test]
 fn duplicate_control_stream_is_stream_creation_error() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let settings = settings_frame(&LocalSettings::default().to_frame());
     let peer1 = MockStream::new(conn.log.clone());
@@ -516,7 +516,7 @@ fn duplicate_control_stream_is_stream_creation_error() {
 
 #[test]
 fn multi_byte_uni_stream_type_is_classified_incrementally() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     let sink = peer.sink();
@@ -540,7 +540,7 @@ fn multi_byte_uni_stream_type_is_classified_incrementally() {
 
 #[test]
 fn a_uni_stream_type_may_use_more_bytes_than_it_needs() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     peer.feed(&[0x40, 0x00]); // 0 encoded in 2 bytes
@@ -552,10 +552,13 @@ fn a_uni_stream_type_may_use_more_bytes_than_it_needs() {
 
 #[test]
 fn peer_encoder_stream_feeds_the_qpack_decoder() {
-    let mut plane = ControlStreams::new(LocalSettings {
-        qpack_max_table_capacity: 4096,
-        ..LocalSettings::default()
-    });
+    let mut plane = ControlStreams::new(
+        Role::Server,
+        LocalSettings {
+            qpack_max_table_capacity: 4096,
+            ..LocalSettings::default()
+        },
+    );
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     // Type byte + a Set Capacity (0x3f 0x45 = 100) + Insert with
@@ -587,7 +590,7 @@ fn peer_encoder_stream_feeds_the_qpack_decoder() {
 
 #[test]
 fn malformed_encoder_stream_is_qpack_error() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     // Duplicate instruction (index 0) on an empty table.
@@ -601,10 +604,13 @@ fn malformed_encoder_stream_is_qpack_error() {
 
 #[test]
 fn peer_encoder_stream_fin_is_closed_critical_stream() {
-    let mut plane = ControlStreams::new(LocalSettings {
-        qpack_max_table_capacity: 4096,
-        ..LocalSettings::default()
-    });
+    let mut plane = ControlStreams::new(
+        Role::Server,
+        LocalSettings {
+            qpack_max_table_capacity: 4096,
+            ..LocalSettings::default()
+        },
+    );
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     peer.feed(&[type_byte(STREAM_TYPE_QPACK_ENCODER), 0x2a]);
@@ -619,7 +625,7 @@ fn peer_encoder_stream_fin_is_closed_critical_stream() {
 fn peer_decoder_stream_zero_insert_count_increment_is_decoder_stream_error() {
     // h3spec QPACK 4.4.3: a single 0x00 byte on the peer's decoder
     // stream is an Insert Count Increment of 0 -> QPACK_DECODER_STREAM_ERROR.
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     let peer = MockStream::new(conn.log.clone());
     peer.feed(&[type_byte(STREAM_TYPE_QPACK_DECODER), 0x00]);
@@ -634,7 +640,7 @@ fn peer_decoder_stream_zero_insert_count_increment_is_decoder_stream_error() {
 
 #[test]
 fn send_goaway_queues_the_frame_and_marks_shutdown() {
-    let mut plane = ControlStreams::new(LocalSettings::default());
+    let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
     let mut conn = MockConn::new();
     init_with(&mut plane, &mut conn);
 
@@ -677,7 +683,7 @@ fn send_goaway_queues_the_frame_and_marks_shutdown() {
 fn forbidden_frames_on_the_control_stream_are_refused_from_their_type() {
     for ty in [0x00, 0x01, 0x05] {
         for (settings, code) in [(true, 0x0105), (false, 0x010a)] {
-            let mut plane = ControlStreams::new(LocalSettings::default());
+            let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
             let mut conn = MockConn::new();
             let peer = MockStream::new(conn.log.clone());
             let mut wire = BytesMut::from(&[0x00][..]);
@@ -699,7 +705,7 @@ fn forbidden_frames_on_the_control_stream_are_refused_from_their_type() {
 #[test]
 fn a_goaway_with_a_higher_id_is_an_id_error() {
     for (ids, code) in [([8, 8, 4], None), ([8, 4, 8], Some(0x0108))] {
-        let mut plane = ControlStreams::new(LocalSettings::default());
+        let mut plane = ControlStreams::new(Role::Server, LocalSettings::default());
         let mut conn = MockConn::new();
         let peer = MockStream::new(conn.log.clone());
         peer.feed(&control_wire(&[
