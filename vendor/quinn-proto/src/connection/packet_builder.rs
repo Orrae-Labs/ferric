@@ -137,17 +137,21 @@ impl PacketBuilder {
     /// Returns whether another packet may be sent.
     fn check_key_limits(now: Instant, space_id: SpaceId, conn: &mut Connection) -> bool {
         // Initiate key update if we're approaching the confidentiality limit
-        let sent_with_keys = conn.spaces[space_id].sent_with_keys;
-        if space_id == SpaceId::Data {
-            if sent_with_keys >= conn.key_phase_size {
-                debug!("routine key update due to phase exhaustion");
-                conn.force_key_update();
-            }
-            return true;
+        if space_id == SpaceId::Data && conn.spaces[space_id].sent_with_keys >= conn.key_phase_size
+        {
+            debug!("routine key update due to phase exhaustion");
+            conn.force_key_update();
         }
 
+        // An update is not always possible, and there is none for Initial and Handshake keys
+        let sent_with_keys = conn.spaces[space_id].sent_with_keys;
         let confidentiality_limit = conn.local_keys(space_id).1.confidentiality_limit();
-        if sent_with_keys.saturating_add(1) == confidentiality_limit {
+        if sent_with_keys >= confidentiality_limit {
+            // There is nothing we can send any more
+            conn.kill(TransportError::AEAD_LIMIT_REACHED("confidentiality limit reached").into());
+            return false;
+        }
+        if sent_with_keys.saturating_add(2) >= confidentiality_limit {
             // We still have time to attempt a graceful close
             conn.close_inner(
                 now,
@@ -157,10 +161,6 @@ impl PacketBuilder {
                     reason: Bytes::from_static(b"confidentiality limit reached"),
                 }),
             );
-        } else if sent_with_keys > confidentiality_limit {
-            // Confidentiality limited violated and there's nothing we can do
-            conn.kill(TransportError::AEAD_LIMIT_REACHED("confidentiality limit reached").into());
-            return false;
         }
         true
     }

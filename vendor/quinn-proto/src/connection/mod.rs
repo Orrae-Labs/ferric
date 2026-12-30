@@ -3839,6 +3839,17 @@ impl Connection {
         buf.as_slice().into()
     }
 
+    /// Pretends that `count` packets were sent with the current keys
+    #[cfg(test)]
+    pub(crate) const fn set_sent_with_keys(&mut self, count: u64) {
+        self.spaces.data.sent_with_keys = count;
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn key_phase(&self) -> bool {
+        self.key_phase
+    }
+
     /// Number of bytes worth of non-ack-only packets that may be sent
     #[cfg(test)]
     pub(crate) fn congestion_window(&self) -> u64 {

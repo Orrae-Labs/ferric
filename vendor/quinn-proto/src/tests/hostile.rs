@@ -493,6 +493,85 @@ fn stateless_reset_after_failed_migration() {
     );
 }
 
+fn close_code(conn: &mut Connection) -> Option<TransportErrorCode> {
+    std::iter::from_fn(|| conn.poll()).find_map(|event| match event {
+        Event::ConnectionLost {
+            reason: ConnectionError::TransportError(error),
+        } => Some(error.code),
+        Event::ConnectionLost {
+            reason: ConnectionError::ConnectionClosed(close),
+        } => Some(close.error_code),
+        Event::HandshakeDataReady
+        | Event::Connected
+        | Event::ConnectionLost { .. }
+        | Event::Stream(_)
+        | Event::DatagramReceived
+        | Event::DatagramsUnblocked => None,
+    })
+}
+
+/// RFC 9001 section 6.6: a connection that can't update its keys in time ends at the limit of
+/// the AEAD.
+#[test]
+fn keys_are_not_used_beyond_their_limit() {
+    const LIMIT: u64 = 1 << 23;
+    let _guard = subscribe();
+    for (count, can_update, server_code, client_code) in [
+        (LIMIT, true, None, None),
+        // The peer still gets a CONNECTION_CLOSE
+        (
+            LIMIT - 2,
+            false,
+            None,
+            Some(TransportErrorCode::AEAD_LIMIT_REACHED),
+        ),
+        (
+            LIMIT,
+            false,
+            Some(TransportErrorCode::AEAD_LIMIT_REACHED),
+            None,
+        ),
+    ] {
+        let mut pair = Pair::default();
+        let (client_ch, server_ch) = pair.connect();
+        pair.drive();
+        let conn = pair.server_conn_mut(server_ch);
+        if !can_update {
+            // There is no second update before the peer has seen the first
+            conn.force_key_update();
+        }
+        conn.set_sent_with_keys(count);
+        conn.ping();
+        pair.server.drive(pair.time, pair.client.addr);
+        for (_, data) in pair.server.outbound.drain(..) {
+            let inbound = (pair.time, None, data.as_ref().into());
+            pair.client.inbound.push_back(inbound);
+        }
+        pair.client.drive(pair.time, pair.server.addr);
+        assert_eq!(close_code(pair.server_conn_mut(server_ch)), server_code);
+        assert_eq!(close_code(pair.client_conn_mut(client_ch)), client_code);
+    }
+}
+
+/// RFC 9001 section 6.1: no key update before the handshake is confirmed.
+#[test]
+fn client_updates_keys_after_handshake_done() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let client_ch = pair.begin_connect(client_config());
+    pair.drive_client();
+    pair.drive_server();
+    pair.drive_client();
+    let conn = pair.client_conn_mut(client_ch);
+    assert!(!conn.is_handshaking());
+    conn.force_key_update();
+    assert!(!conn.key_phase());
+    pair.drive();
+    let conn = pair.client_conn_mut(client_ch);
+    conn.force_key_update();
+    assert!(conn.key_phase());
+}
+
 /// RFC 9002 section 6.2.2.1: a client sets the timer until the server has shown that it knows
 /// the address of the client, also with 0-RTT packets in flight.
 #[test]
