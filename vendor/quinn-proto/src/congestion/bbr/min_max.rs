@@ -124,11 +124,11 @@ struct MinMaxSample {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
 
     #[test]
-    fn test() {
+    fn the_maximum_expires_after_its_window() {
         let round = 25;
         let mut min_max = MinMax::default();
         min_max.update_max(round + 1, 100);

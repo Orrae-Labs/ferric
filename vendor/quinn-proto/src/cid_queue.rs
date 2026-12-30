@@ -220,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn wrap() {
+    fn ids_stay_in_order_when_the_ring_wraps() {
         let mut q = CidQueue::new(initial_cid());
 
         for i in 1..CidQueue::LEN as u64 {
@@ -331,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn always_valid() {
+    fn the_last_id_is_not_given_up() {
         let mut q = CidQueue::new(initial_cid());
         assert!(q.next().is_none());
         assert_eq!(q.active(), initial_cid());

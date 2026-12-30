@@ -424,7 +424,7 @@ impl fmt::Display for ResetToken {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
     use aws_lc_rs::hkdf;
 
@@ -441,7 +441,7 @@ mod test {
     }
 
     #[test]
-    fn retry_token_sanity() {
+    fn retry_token_round_trip() {
         use crate::MAX_CID_SIZE;
         use crate::cid_generator::{ConnectionIdGenerator, RandomConnectionIdGenerator};
         use crate::{Duration, UNIX_EPOCH};

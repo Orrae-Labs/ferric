@@ -313,7 +313,7 @@ const MIN_RETAINED_CHUNK_SIZE: usize = 128;
 const COMPACT_THRESHOLD: usize = 2 * MAX_CHUNKS;
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
     use std::assert_matches;
 

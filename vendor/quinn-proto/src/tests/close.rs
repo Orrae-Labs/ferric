@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn instant_close_1() {
+fn close_before_the_first_packet_is_sent() {
     let _guard = subscribe();
     let mut pair = Pair::default();
     info!("connecting");
@@ -26,12 +26,12 @@ fn instant_close_1() {
 }
 
 #[test]
-fn instant_close_2() {
+fn close_after_the_first_flight() {
     let _guard = subscribe();
     let mut pair = Pair::default();
     info!("connecting");
     let client_ch = pair.begin_connect(client_config());
-    // Unlike `instant_close`, the server sees a valid Initial packet first.
+    // Unlike in the test above, the server sees a valid Initial packet first.
     pair.drive_client();
     pair.client
         .connections

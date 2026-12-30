@@ -29,7 +29,7 @@ impl UdpStats {
 /// Number of frames transmitted or received of each frame type
 #[derive(Default, Copy, Clone)]
 #[non_exhaustive]
-#[expect(missing_docs)]
+#[expect(missing_docs, reason = "each field has the name of a frame type")]
 pub struct FrameStats {
     pub acks: u64,
     pub ack_frequency: u64,

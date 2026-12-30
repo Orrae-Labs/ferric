@@ -140,7 +140,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanity() {
+    fn every_number_is_new_once_in_any_order() {
         let mut dedup = Dedup::new();
         assert!(!dedup.insert(0));
         assert_eq!(dedup.next, 1);
@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn happypath() {
+    fn numbers_older_than_the_window_count_as_duplicates() {
         let mut dedup = Dedup::new();
         for i in 0..(2 * WINDOW_SIZE) {
             assert!(!dedup.insert(i));
@@ -184,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn jump() {
+    fn a_jump_forgets_what_left_the_window() {
         let mut dedup = Dedup::new();
         dedup.insert(2 * WINDOW_SIZE);
         assert!(dedup.insert(WINDOW_SIZE));

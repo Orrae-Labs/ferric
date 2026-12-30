@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_test() {
+    fn matches_a_simple_model() {
         const N: usize = 2;
         let mut rng = new_rng();
 

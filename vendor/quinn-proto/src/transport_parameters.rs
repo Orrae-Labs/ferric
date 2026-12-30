@@ -724,7 +724,7 @@ fn decode_cid(
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use std::convert::Infallible;
 
     use rand::TryRng;
@@ -732,7 +732,7 @@ mod test {
     use super::*;
 
     #[test]
-    fn coding() {
+    fn round_trip() {
         let mut buf = Vec::new();
         let params = TransportParameters {
             initial_src_cid: Some(ConnectionId::new(&[])),
@@ -838,7 +838,10 @@ mod test {
 
     #[test]
     fn read_semantic_validation() {
-        #[expect(clippy::type_complexity)]
+        #[expect(
+            clippy::type_complexity,
+            reason = "a name for the type would be used only here"
+        )]
         let illegal_params_builders: Vec<Box<dyn FnMut(&mut TransportParameters)>> = vec![
             Box::new(|t| {
                 // This min_ack_delay is bigger than max_ack_delay!

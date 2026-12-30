@@ -418,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn ack() {
+    fn acknowledged_data_is_dropped() {
         const MSG: &[u8] = b"Hello, world!";
 
         let mut buf = SendBuffer::new();
