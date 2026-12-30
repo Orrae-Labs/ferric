@@ -42,9 +42,7 @@ Fixed and refuted entries are deleted from this list, so the counts below only s
 
 - `modules/admin-api/src/handlers/status.rs:35` (low confidence): An mtime before the epoch, which the clock cannot represent here, is reported as 0, and a client cannot tell it from a real value.
 
-### ferron-observability-otlp
 
-- `modules/observability-otlp/build.rs:38` (medium confidence): `main` already returns `BuildResult`. An expected failure (a missing submodule) is a panic instead of an error return.
 
 ### ferron-ocsp-stapler
 

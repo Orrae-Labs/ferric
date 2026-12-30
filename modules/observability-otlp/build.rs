@@ -35,14 +35,20 @@ fn main() -> BuildResult {
         }
     }
 
-    assert!(
-        opentelemetry_proto_dir.join("opentelemetry/proto").exists(),
-        "failed to obtain the opentelemetry-proto Git repository, perhaps you need \
-        to run `git submodule update --init --recursive`?"
-    );
+    if !opentelemetry_proto_dir.join("opentelemetry/proto").exists() {
+        return Err(
+            "failed to obtain the opentelemetry-proto Git repository, perhaps you need \
+             to run `git submodule update --init --recursive`?"
+                .into(),
+        );
+    }
 
     // Re-run the build script when any protobuf definition changes.
-    for entry in walkdir_proto_files(&opentelemetry_proto_dir) {
+    let proto_files = with_context(
+        walkdir_proto_files(&opentelemetry_proto_dir),
+        "failed to list the opentelemetry protobufs",
+    )?;
+    for entry in proto_files {
         println!("cargo:rerun-if-changed={}", entry.display());
     }
 
@@ -110,20 +116,15 @@ fn main() -> BuildResult {
     Ok(())
 }
 
-// FIXME: an unreadable directory or entry is skipped, so its `.proto` files
-// get no `cargo:rerun-if-changed` line and a change to them does not rerun the
-// build script. Return the read error instead.
-fn walkdir_proto_files(dir: &Path) -> Vec<PathBuf> {
+fn walkdir_proto_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                files.extend(walkdir_proto_files(&path));
-            } else if path.extension().is_some_and(|ext| ext == "proto") {
-                files.push(path);
-            }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            files.extend(walkdir_proto_files(&path)?);
+        } else if path.extension().is_some_and(|ext| ext == "proto") {
+            files.push(path);
         }
     }
-    files
+    Ok(files)
 }
