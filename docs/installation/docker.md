@@ -72,10 +72,24 @@ Stop the container:
 docker stop myferric
 ```
 
+Docker sends `SIGTERM` to Ferric, which then lets clients finish for 5 seconds. Docker ends the container after 10 seconds. If you set a longer [`shutdown_timeout`](/docs/configuration/server/core-directives#stopping-the-server), raise that limit as well:
+
+```sh
+docker stop --time 60 myferric
+```
+
+In Docker Compose, use `stop_grace_period: 60s`.
+
 Start it again:
 
 ```sh
 docker start myferric
+```
+
+Reload the configuration without a restart:
+
+```sh
+docker kill --signal HUP myferric
 ```
 
 Remove the container:
@@ -92,6 +106,10 @@ docker logs myferric
 
 > [!tip]
 > The Ferric Docker image writes structured JSON access logs by default. The logs carry trace IDs that correlate with error logs and are easy to search with `grep`.
+
+### Scripts and commands in the container
+
+Ferric is the first process (PID 1) of the container. It doesn't clean up after processes that others have left behind, such as background processes of a CGI script. They stay in the process list as zombies once they have ended. If you use such scripts, add `--init` to `docker run`, or `init: true` in Docker Compose. Docker then starts a small init process that cleans up and passes signals on to Ferric.
 
 ## Using Ferric with Docker Compose
 

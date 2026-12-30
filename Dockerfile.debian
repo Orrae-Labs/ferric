@@ -134,5 +134,8 @@ COPY --chown=nobody wwwroot /var/www/ferric/
 # Expose the port 80 (used for HTTP)
 EXPOSE 80
 
+# Ferric gets this signal itself, as the first process, and lets clients finish
+STOPSIGNAL SIGTERM
+
 # Set the command to run the binary
 CMD ["/usr/local/bin/ferric", "run", "-c", "/etc/ferric/ferric.conf"]
