@@ -4,11 +4,11 @@
 
 Apply the user's Rust standards to the whole fork, not only to new lines (user instruction, 2026-12-14). The standards are rust-practices.md (doc-version 6), formal-verification.md, clippy.toml and anti-ai-slop.md. They live in `.local/rust-standards/` in the user's checkout, which git excludes, so they are not in this repository. Existing code is brought up in small `refactor(<crate>): ...` commits, one crate and one rule each.
 
-The pass itself only changes structure. Behaviour bugs it finds are written down in [BUGS.md](BUGS.md); each needs its own `fix:` commit with docs/, CHANGELOG.md and a test. Bugs with a security impact are fixed first and are not listed there before the fix is pushed.
+The pass itself only changes structure. Each behaviour bug it finds needs its own `fix:` commit with docs/, CHANGELOG.md and a test. Bugs with a security impact are fixed first and are not written down in the repository before the fix is pushed.
 
 ## State on develop-3.x
 
-The fork was called Ferron until 2026-12-29. The names in this section are the new ones, but commits, tags and BUGS.md from before the rename use the old names.
+The fork was called Ferron until 2026-12-29. The names in this section are the new ones, but commits and tags from before the rename use the old names.
 
 | Step | Units | Commits | develop-3.x after |
 | --- | --- | --- | --- |
@@ -28,7 +28,9 @@ Checks run on each pushed tree: `cargo fmt --check`, clippy (default, `--all-fea
 
 After batch 3 came about 180 `fix:` commits for the security bugs of batches 1 to 3 and for what their reviews found: `client_auth` and mTLS to upstreams, cache keys and purging, forwarded headers, routing of encoded paths, forward proxy, basic and forwarded authentication, CGI-type gateways, admin and metrics endpoints, DNS, health checks, reload and signals. CHANGELOG.md describes each one. A second round fixed the older security entries of the list (rate limits, conditions, `tls false`, CGI, telemetry) and what a reload lost or left open.
 
-After batch 5, attack reviews of HTTP/1.1, HTTP/2, HTTP/3, the proxy, the CGI-type gateways, the configuration parser and the async runtime led to another round of fixes. For it, `zincio` 0.2.30 and the `cegla` crates came into `vendor/`. BUGS.md was not checked against this round: some of its entries may be fixed.
+After batch 5, attack reviews of HTTP/1.1, HTTP/2, HTTP/3, the proxy, the CGI-type gateways, the configuration parser and the async runtime led to another round of fixes. For it, `zincio` 0.2.30 and the `cegla` crates came into `vendor/`.
+
+The list of the behaviour bugs that the pass found (`BUGS.md`) was then worked off entry by entry: each one was fixed, or deleted because it was already fixed, wrong or a documented limit. The file is gone since.
 
 ## e2e baseline
 
@@ -40,10 +42,7 @@ Docker Hub rate-limits anonymous pulls (HTTP 429). In the cloud container, `/etc
 
 Every Rust file in the repository has had the pass, including the crates that the fork brought in (`vendor/zincio-http`, `vendor/zincio`, `vendor/cegla*`, `vendor/ferricconf`) and the tests. [units.json](units.json) lists the units of batches 1 to 5 only. Every protocol also had an audit against the latest version of its specification.
 
-What is left:
-
-- BUGS.md has not been checked against the fixes since batch 5. Many of its entries may be fixed.
-- New code has to meet the standards when it is written.
+New code has to meet the standards when it is written. `FIXME` comments mark the known weak points of the structure.
 
 ## How a batch runs
 
@@ -64,7 +63,7 @@ After the workflow:
 3. Check that the tree is identical to the pre-squash tree, that every commit has the footer, and that no commit has a `Co-Authored-By` or `Claude-Session` trailer.
 4. Build `ferric`, run every check above on that exact tree, then run e2e.
 5. Fast-forward develop-3.x: `git push origin standards:develop-3.x` after confirming `origin/develop-3.x` is an ancestor. Never force-push it.
-6. Add the batch's behaviour findings to BUGS.md.
+6. Fix the batch's behaviour findings.
 
 ## Lessons from the reviewers
 
@@ -88,5 +87,4 @@ The fixer prompt in standards-wf.js already carries these. They are the mistakes
 
 ## Open decisions for the user
 
-1. Which of the remaining bugs in BUGS.md to fix, and in what order.
-2. The `redesign` findings that the fixers skipped (per-configuration caches that the Stage API cannot hold, global statics with no owner, typed error classes across crates). They are listed in the workflow results, not in BUGS.md; most need a change to the Stage or loader API first.
+The `redesign` findings that the fixers skipped (per-configuration caches that the Stage API cannot hold, global statics with no owner, typed error classes across crates). Most need a change to the Stage or loader API first.
