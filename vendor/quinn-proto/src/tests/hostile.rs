@@ -405,3 +405,31 @@ fn server_discards_small_initial() {
         assert_eq!(stats.frame_rx.ping, count);
     }
 }
+
+/// RFC 9001 section 4.9.3: a server discards the 0-RTT keys soon after the first 1-RTT packet,
+/// however many follow.
+#[test]
+fn early_data_keys_do_not_stay() {
+    let _guard = subscribe();
+    let (mut pair, config) = pair_with_ticket();
+    let client_ch = pair.begin_connect(config);
+    let now = pair.time;
+    let late = pair
+        .client_conn_mut(client_ch)
+        .encode_packet(now, SpaceId::Data, PING, SMALL);
+    pair.latency = Duration::from_millis(10);
+    let stream = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
+    for _ in 0..60 {
+        pair.client_send(client_ch, stream).write(b"data").unwrap();
+        pair.time += Duration::from_millis(20);
+        pair.drive_client();
+        pair.drive_server();
+    }
+    let server_ch = pair.server.assert_accept();
+    let before = pair.server_conn_mut(server_ch).stats().frame_rx.ping;
+    pair.server.inbound.clear();
+    let (now, client) = (pair.time, pair.client.addr);
+    deliver(&mut pair.server, now, client, late);
+    let after = pair.server_conn_mut(server_ch).stats().frame_rx.ping;
+    assert_eq!(after, before);
+}

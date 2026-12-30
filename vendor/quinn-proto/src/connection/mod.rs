@@ -1987,8 +1987,11 @@ impl Connection {
                 // A server stops sending and processing Initial packets when it receives its first Handshake packet.
                 self.discard_space(now, SpaceId::Initial);
             }
-            if self.zero_rtt_crypto.is_some() && is_1rtt {
-                // Discard 0-RTT keys soon after receiving a 1-RTT packet
+            if self.zero_rtt_crypto.is_some()
+                && is_1rtt
+                && self.timers.get(Timer::KeyDiscard).is_none()
+            {
+                // Discard 0-RTT keys soon after receiving the first 1-RTT packet
                 self.set_key_discard_timer(now, space_id);
             }
         }
