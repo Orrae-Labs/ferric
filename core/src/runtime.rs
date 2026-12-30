@@ -54,9 +54,13 @@ type PrimaryTaskFactory =
 ///
 /// Modules receive a `&mut Runtime` in
 /// [`Module::start`](crate::Module::start) and use it to spawn tasks.
+///
+/// Dropping it cancels the tasks on the primary threads, and waits until these
+/// threads have ended.
 pub struct Runtime {
     primary_task_channels: Vec<tokio::sync::mpsc::UnboundedSender<PrimaryTaskFactory>>,
-    secondary_runtime: tokio::runtime::Runtime,
+    primary_thread_handles: Vec<std::thread::JoinHandle<()>>,
+    secondary: tokio::runtime::Runtime,
 }
 
 /// Cores to pin primary threads to, after applying the `cpu_affinity`
@@ -126,6 +130,7 @@ fn build_primary_runtime(
 /// A primary thread whose runtime is up.
 struct StartedPrimaryThread {
     channel: tokio::sync::mpsc::UnboundedSender<PrimaryTaskFactory>,
+    handle: std::thread::JoinHandle<()>,
     /// Whether the runtime came up with completion-based I/O.
     runs_on_io_uring: bool,
 }
@@ -140,7 +145,7 @@ fn spawn_primary_thread(
 ) -> Result<StartedPrimaryThread, std::io::Error> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<PrimaryTaskFactory>();
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<bool, std::io::Error>>(1);
-    std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .name("Primary runtime".to_string())
         .spawn(move || {
             if let Some(core_id) = core_id {
@@ -167,6 +172,7 @@ fn spawn_primary_thread(
     })??;
     Ok(StartedPrimaryThread {
         channel: tx,
+        handle,
         runs_on_io_uring,
     })
 }
@@ -219,12 +225,14 @@ impl Runtime {
             runtime_metrics.io_uring_enabled = io_uring_enabled;
         }
 
+        let (primary_task_channels, primary_thread_handles) = primary_threads
+            .into_iter()
+            .map(|thread| (thread.channel, thread.handle))
+            .unzip();
         Ok(Self {
-            primary_task_channels: primary_threads
-                .into_iter()
-                .map(|thread| thread.channel)
-                .collect(),
-            secondary_runtime: tokio::runtime::Builder::new_multi_thread()
+            primary_task_channels,
+            primary_thread_handles,
+            secondary: tokio::runtime::Builder::new_multi_thread()
                 .thread_name("Secondary runtime".to_string())
                 .worker_threads((available_parallelism / 2).max(1))
                 .enable_all()
@@ -278,7 +286,7 @@ impl Runtime {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        self.secondary_runtime.spawn(task);
+        self.secondary.spawn(task);
     }
 
     /// Block the current thread and execute a future to completion.
@@ -289,7 +297,19 @@ impl Runtime {
     where
         F: Future + 'static,
     {
-        self.secondary_runtime.block_on(task)
+        self.secondary.block_on(task)
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // A primary thread ends once it has no channel left.
+        self.primary_task_channels.clear();
+        for handle in self.primary_thread_handles.drain(..) {
+            if handle.join().is_err() {
+                log_warn!("A primary thread had ended early, because a task on it panicked");
+            }
+        }
     }
 }
 
@@ -369,10 +389,36 @@ mod tests {
                 ..RuntimeSettings::default()
             })
             .unwrap();
-            let metrics = crate::admin::ADMIN_METRICS.runtime_metrics.read();
-            assert_eq!(metrics.io_uring_supported, supported);
-            assert!(!metrics.io_uring_enabled || io_uring_enabled);
+            let (reported, enabled) = {
+                let metrics = crate::admin::ADMIN_METRICS.runtime_metrics.read();
+                (metrics.io_uring_supported, metrics.io_uring_enabled)
+            };
+            assert_eq!(reported, supported);
+            assert!(!enabled || io_uring_enabled);
         }
+    }
+
+    // Requirement: once a runtime is dropped, none of its primary tasks runs, also
+    // if a task has panicked.
+    #[test]
+    fn dropping_the_runtime_ends_the_primary_threads() {
+        let mut runtime = Runtime::new(&RuntimeSettings::default()).unwrap();
+        let held = Arc::new(());
+        let held_by_tasks = Arc::clone(&held);
+        runtime.spawn_primary_task(move || {
+            let held = Arc::clone(&held_by_tasks);
+            Box::pin(async move {
+                std::future::pending::<()>().await;
+                drop(held);
+            })
+        });
+        runtime
+            .primary_threads()
+            .next()
+            .unwrap()
+            .spawn(|| Box::pin(async { panic!("expected by the test") }));
+        drop(runtime);
+        assert_eq!(Arc::strong_count(&held), 1);
     }
 
     #[test]
