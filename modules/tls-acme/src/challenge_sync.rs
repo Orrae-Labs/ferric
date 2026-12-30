@@ -25,6 +25,7 @@ pub const CHALLENGE_TTL_SECS: u64 = 15 * 60;
 
 /// Shared HTTP-01 challenge file payload.
 #[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Http01ChallengeFile {
     key_authorization: String,
     expires_at_unix: u64,
@@ -32,6 +33,7 @@ struct Http01ChallengeFile {
 
 /// Shared TLS-ALPN-01 challenge file payload.
 #[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TlsAlpn01ChallengeFile {
     certificate_chain_pem: String,
     private_key_pem: String,
@@ -211,7 +213,7 @@ pub async fn remove_tlsalpn01_challenge(dir: &Path, server_name: &str) {
         tokio::fs::remove_file(dir.join(get_challenge_tls_key(server_name))).await;
 }
 
-/// Removes expired challenge files. Returns the number removed.
+/// Removes expired and corrupt challenge files. Returns the number removed.
 ///
 /// Called opportunistically from the provisioning loop; never fails the loop.
 pub async fn prune_expired_challenges(dir: &Path) -> usize {
@@ -225,23 +227,29 @@ pub async fn prune_expired_challenges(dir: &Path) -> usize {
         if name.starts_with('.') {
             continue;
         }
-        let is_challenge =
-            name.starts_with("challenge_http_") || name.starts_with("challenge_tls_");
-        if !is_challenge {
+        let expires_at: fn(&[u8]) -> Option<u64> = if name.starts_with("challenge_http_") {
+            |bytes| {
+                Some(
+                    serde_json::from_slice::<Http01ChallengeFile>(bytes)
+                        .ok()?
+                        .expires_at_unix,
+                )
+            }
+        } else if name.starts_with("challenge_tls_") {
+            |bytes| {
+                Some(
+                    serde_json::from_slice::<TlsAlpn01ChallengeFile>(bytes)
+                        .ok()?
+                        .expires_at_unix,
+                )
+            }
+        } else {
             continue;
-        }
+        };
         let Ok(bytes) = tokio::fs::read(entry.path()).await else {
             continue;
         };
-        // Both payload shapes share `expires_at_unix`; try TLS shape first
-        // (superset), then HTTP shape.
-        let expired = serde_json::from_slice::<TlsAlpn01ChallengeFile>(&bytes).map_or_else(
-            |_| {
-                serde_json::from_slice::<Http01ChallengeFile>(&bytes)
-                    .map_or(true, |p| p.expires_at_unix <= now)
-            },
-            |p| p.expires_at_unix <= now,
-        );
+        let expired = expires_at(&bytes).is_none_or(|expires_at| expires_at <= now);
         if expired {
             let _best_effort_removal = tokio::fs::remove_file(entry.path()).await;
             removed += 1;
@@ -379,5 +387,28 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(load_http01(dir, "fresh"), Some("fresh.auth".to_string()));
+    }
+
+    // Requirement: the name of a challenge file says what it has to contain, so
+    // the content of the other kind is corrupt.
+    #[tokio::test]
+    async fn a_challenge_file_of_the_other_kind_is_removed() {
+        let fixture = tempfile::TempDir::new().unwrap();
+        let dir = fixture.path();
+        publish_http01_challenge(dir, "token", "token.auth")
+            .await
+            .unwrap();
+        publish_tlsalpn01_challenge(dir, "example.com", "chain", "key")
+            .await
+            .unwrap();
+        assert_eq!(prune_expired_challenges(dir).await, 0);
+
+        std::fs::copy(
+            dir.join(get_challenge_http_key("token")),
+            dir.join(get_challenge_tls_key("copied.example.com")),
+        )
+        .unwrap();
+        assert_eq!(prune_expired_challenges(dir).await, 1);
+        assert_eq!(load_http01(dir, "token"), Some("token.auth".to_string()));
     }
 }

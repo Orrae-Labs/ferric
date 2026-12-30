@@ -44,6 +44,7 @@ pub const FUTURE_SKEW_TOLERANCE_SECS: u64 = 300;
 
 /// Lockfile payload.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct LockHeader {
     /// Unique owner token (`host-pid-nanos`), used to avoid deleting peers' locks.
     pub owner: String,
