@@ -18,7 +18,7 @@ const HALF_CLOSED_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct TunnelLimits {
     /// While both sides are open. `None` for no limit.
     pub idle: Option<Duration>,
-    /// After one side has ended.
+    /// After one side has ended, or the client has left.
     pub half_closed: Duration,
 }
 
@@ -194,6 +194,10 @@ impl<S: AsyncWrite + Unpin, C: Clock> AsyncWrite for Watched<'_, S, C> {
 /// Copies in both directions until both sides have ended, one fails, or no byte
 /// comes for as long as `limits` allow.
 ///
+/// While the backend takes nothing, nobody reads from the client, so that its
+/// end does not show there. `client_left` tells it. What it had sent before still
+/// has the time to arrive.
+///
 /// Only [`EndCause::Closed`] is a regular end of the data in both directions.
 /// After any other, the caller has to reset the streams that did not get all of
 /// it.
@@ -204,9 +208,10 @@ impl<S: AsyncWrite + Unpin, C: Clock> AsyncWrite for Watched<'_, S, C> {
 pub async fn copy_tunnel(
     client: impl AsyncRead + AsyncWrite + Unpin,
     backend: impl AsyncRead + AsyncWrite + Unpin,
+    client_left: impl Future<Output = ()>,
     limits: TunnelLimits,
 ) -> TunnelEnd {
-    copy_with_clock(client, backend, limits, &RuntimeClock).await
+    copy_with_clock(client, backend, client_left, limits, &RuntimeClock).await
 }
 
 #[expect(
@@ -216,6 +221,7 @@ pub async fn copy_tunnel(
 async fn copy_with_clock<C: Clock>(
     client: impl AsyncRead + AsyncWrite + Unpin,
     backend: impl AsyncRead + AsyncWrite + Unpin,
+    client_left: impl Future<Output = ()>,
     limits: TunnelLimits,
     clock: &C,
 ) -> TunnelEnd {
@@ -237,6 +243,7 @@ async fn copy_with_clock<C: Clock>(
         activity: &activity,
     };
     let mut copy = pin!(tokio::io::copy_bidirectional(&mut client, &mut backend));
+    let mut client_left = pin!(client_left);
     // It can be early, because later bytes only move the deadline.
     let mut timer: Option<(Instant, Pin<Box<C::Sleep>>)> = None;
     let cause = std::future::poll_fn(|cx| {
@@ -248,6 +255,11 @@ async fn copy_with_clock<C: Clock>(
                     error,
                 }),
             });
+        }
+        // Once this is so, it is not polled any more.
+        if !activity.is_half_closed.get() && client_left.as_mut().poll(cx).is_ready() {
+            activity.is_half_closed.set(true);
+            activity.record();
         }
         loop {
             let Some(deadline) = activity.deadline(limits) else {
@@ -276,6 +288,7 @@ async fn copy_with_clock<C: Clock>(
 
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -379,7 +392,8 @@ mod tests {
             let (backend, near_backend) = duplex(1024);
             let start = clock.now();
             let copy = async {
-                let end = copy_with_clock(near_client, near_backend, limits, &clock).await;
+                let end =
+                    copy_with_clock(near_client, near_backend, pending(), limits, &clock).await;
                 (end, clock.now() - start)
             };
             let (end, _open_until_the_end) =
@@ -447,6 +461,40 @@ mod tests {
         }
     }
 
+    // Requirement: a client that has left does not hold a tunnel whose backend
+    // takes nothing, but what it has sent arrives as long as the backend takes it.
+    #[test]
+    fn a_tunnel_of_a_client_that_left_ends_once_it_is_silent() {
+        let limits = TunnelLimits {
+            idle: None,
+            half_closed: SHORT,
+        };
+        let clock = ManualClock::new();
+        let end = clock.run(async {
+            let (mut client, near_client) = duplex(1 << 20);
+            let (mut backend, near_backend) = duplex(4);
+            client.write_all(&vec![7; 1 << 16]).await.unwrap();
+            let left = clock.sleep(SHORT * 2);
+            let copy = copy_with_clock(near_client, near_backend, left, limits, &clock);
+            let start = clock.now();
+            let copy = async { (copy.await, clock.now() - start) };
+            let taken = async {
+                clock.sleep(SHORT * 2).await;
+                let mut taken = [0; 4];
+                for _ in 0..4 {
+                    clock.sleep(SHORT / 2).await;
+                    backend.read_exact(&mut taken).await.unwrap();
+                    assert_eq!(taken, [7; 4]);
+                }
+                backend
+            };
+            tokio::join!(copy, taken).0
+        });
+        std::assert_matches!(end.0.cause, EndCause::Silent, "{end:?}");
+        assert!(!end.0.is_upload_complete);
+        assert_eq!(end.1, SHORT * 5);
+    }
+
     // Requirement: a tunnel that both sides end is closed at once.
     #[test]
     fn a_tunnel_ends_with_both_sides() {
@@ -506,8 +554,12 @@ mod tests {
             let limits = TunnelLimits::new(None);
             let end = clock.run(async {
                 match side {
-                    TunnelSide::Client => copy_with_clock(full, sending, limits, &clock).await,
-                    TunnelSide::Backend => copy_with_clock(sending, full, limits, &clock).await,
+                    TunnelSide::Client => {
+                        copy_with_clock(full, sending, pending(), limits, &clock).await
+                    }
+                    TunnelSide::Backend => {
+                        copy_with_clock(sending, full, pending(), limits, &clock).await
+                    }
                 }
             });
             let EndCause::Failed(failure) = &end.cause else {

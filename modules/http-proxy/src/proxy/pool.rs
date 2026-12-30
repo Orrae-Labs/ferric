@@ -962,7 +962,8 @@ fn handle_upgrade(
                 let backend = ZincioIo::new(upgraded_backend);
                 match client.await {
                     Some(mut client) => {
-                        let end = copy_tunnel(&mut client, backend, limits).await;
+                        let client_left = client.client_left();
+                        let end = copy_tunnel(&mut client, backend, client_left, limits).await;
                         let silent = match end.cause {
                             EndCause::Closed => return,
                             EndCause::Silent => Ok(()),

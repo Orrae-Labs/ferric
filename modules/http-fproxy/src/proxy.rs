@@ -311,7 +311,8 @@ where
         return;
     };
 
-    let end = copy_tunnel(&mut upgraded, &mut target, limits).await;
+    let client_left = upgraded.client_left();
+    let end = copy_tunnel(&mut upgraded, &mut target, client_left, limits).await;
     if !matches!(end.cause, EndCause::Closed) {
         // The client may not take this for the end of the data (RFC 9113 section 8.5).
         upgraded.abort();
