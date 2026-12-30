@@ -376,6 +376,7 @@ mod tests {
     #[inline]
     fn test_retry() -> RetryConfig {
         RetryConfig {
+            export_timeout: Duration::from_secs(30),
             max_attempts: 3,
             initial_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(200),
@@ -639,6 +640,7 @@ mod tests {
         // The backoff alone would wait at least 15 s (30 s with jitter in
         // [0.5, 1.5)), so finishing within 5 s shows the zero hint replaced it.
         let slow_backoff = RetryConfig {
+            export_timeout: Duration::from_mins(2),
             max_attempts: 2,
             initial_backoff: Duration::from_secs(30),
             max_backoff: Duration::from_secs(30),

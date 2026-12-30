@@ -164,8 +164,7 @@ impl BatchTraceExporter {
         }
     }
 
-    /// Export one batch, dropping and counting it on persistent failure or
-    /// when the export timeout elapses.
+    /// Export one batch, dropping and counting it on persistent failure.
     #[inline]
     async fn export(&mut self, spans: Vec<Span>) {
         let count = u64::try_from(spans.len()).unwrap_or(u64::MAX);
@@ -231,7 +230,7 @@ impl TracePipeline {
             exporter,
             resource: build_resource(service_name),
             scope: build_scope("ferric"),
-            runner: ExportRunner::new("so spans are lost", config.export_timeout),
+            runner: ExportRunner::new("so spans are lost"),
             config,
         };
         Self {
@@ -266,7 +265,6 @@ mod tests {
             batch_size: 16,
             queue_capacity: 64,
             interval: Duration::from_secs(3600),
-            export_timeout: Duration::from_secs(5),
         }
     }
 
@@ -507,28 +505,6 @@ mod tests {
         pipeline.buffer.push(span("b"));
         pipeline.buffer.push(span("c"));
         pipeline.buffer.push(span("d"));
-
-        wait_until(|| async { pipeline.buffer.dropped() == 4 }).await;
-        cancel.cancel();
-        pipeline.wait_done().await;
-        assert_eq!(mock.request_count().await, 1);
-    }
-
-    #[tokio::test]
-    async fn hung_export_is_bounded_by_timeout() {
-        let mock = Arc::new(MockExporter::default());
-        let mut config = test_config();
-        config.batch_size = 4;
-        config.export_timeout = Duration::from_millis(100);
-        let (pipeline, cancel) = spawn_test(mock.clone(), config);
-
-        // Block the export forever; the pipeline must give up after the
-        // export timeout and count the batch as dropped.
-        let (_block_tx, block_rx) = oneshot::channel();
-        *mock.gate.lock().await = Some(block_rx);
-        for i in 0..4 {
-            pipeline.buffer.push(span(&format!("s{i}")));
-        }
 
         wait_until(|| async { pipeline.buffer.dropped() == 4 }).await;
         cancel.cancel();

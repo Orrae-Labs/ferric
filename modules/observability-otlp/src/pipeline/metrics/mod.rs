@@ -802,7 +802,6 @@ impl MetricPipeline {
         service_name: String,
         cancel: tokio_util::sync::CancellationToken,
         interval: Duration,
-        export_timeout: Duration,
         store: MetricStore,
     ) -> Self {
         let reader = MetricReader {
@@ -810,7 +809,7 @@ impl MetricPipeline {
             exporter,
             resource: build_resource(service_name),
             interval,
-            runner: ExportRunner::new("the next one has these metrics too", export_timeout),
+            runner: ExportRunner::new("the next one has these metrics too"),
         };
         Self {
             store,

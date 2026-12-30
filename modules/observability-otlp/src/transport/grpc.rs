@@ -434,6 +434,7 @@ mod tests {
     #[inline]
     fn test_retry() -> RetryConfig {
         RetryConfig {
+            export_timeout: Duration::from_secs(30),
             max_attempts: 3,
             initial_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(200),
@@ -490,11 +491,11 @@ mod tests {
 
     // Requirement: OTLP specification, "OTLP/gRPC Throttling": the client waits for `retry_delay`
     // before it retries. The delay is longer than any backoff of `test_retry`.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn grpc_retry_info_sets_the_delay() {
         for code in [tonic::Code::ResourceExhausted, tonic::Code::Unavailable] {
             let state = Arc::new(FakeState::default());
-            let retry_delay = Duration::from_secs(20);
+            let retry_delay = Duration::from_millis(500);
             let (signal, _addr) = new_test_signal(
                 &state,
                 FakeMode::Throttled {

@@ -96,7 +96,6 @@ fn spawn_pipeline_with(
         "test-service".into(),
         cancel.clone(),
         interval,
-        Duration::from_secs(5),
         MetricStore::new(exemplar_capture, histogram_layout, Box::new(Vec::new)),
     );
     (pipeline, cancel)

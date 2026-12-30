@@ -44,12 +44,6 @@ const DEFAULT_QUEUE_CAPACITY: usize = 2048;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
-/// Default upper bound on one export round (including transport retries).
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) const DEFAULT_EXPORT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default interval at which the metric reader collects and exports all
 /// series (parity with the SDK `PeriodicReader`).
 #[expect(
@@ -71,8 +65,6 @@ pub(crate) struct BatchConfig {
     pub queue_capacity: usize,
     /// Interval at which a partially full buffer is flushed.
     pub interval: Duration,
-    /// Upper bound on one export round (including transport retries).
-    pub export_timeout: Duration,
 }
 
 impl Default for BatchConfig {
@@ -82,7 +74,6 @@ impl Default for BatchConfig {
             batch_size: DEFAULT_BATCH_SIZE,
             queue_capacity: DEFAULT_QUEUE_CAPACITY,
             interval: DEFAULT_FLUSH_INTERVAL,
-            export_timeout: DEFAULT_EXPORT_TIMEOUT,
         }
     }
 }
@@ -91,40 +82,33 @@ impl Default for BatchConfig {
 struct ExportRunner {
     /// What a failed export means for the data, with the name of the signal.
     consequence: &'static str,
-    /// The upper bound on one export, including transport retries.
-    timeout: Duration,
     failures: FailureLog,
 }
 
 impl ExportRunner {
-    fn new(consequence: &'static str, timeout: Duration) -> Self {
+    fn new(consequence: &'static str) -> Self {
         Self {
             consequence,
-            timeout,
             failures: FailureLog::new(),
         }
     }
 
     /// Returns whether the receiver accepted the data.
     async fn run(&mut self, export: impl Future<Output = ExportResult>) -> bool {
-        let Some(failure) = self.failure(export).await else {
+        let Some(failure) = self.failure(&export.await) else {
             return true;
         };
         self.failures.report(&failure);
         false
     }
 
-    async fn failure(&self, export: impl Future<Output = ExportResult>) -> Option<String> {
-        let consequence = self.consequence;
-        match tokio::time::timeout(self.timeout, export).await {
-            Ok(ExportResult::Success | ExportResult::PartialSuccess { .. }) => None,
-            Ok(ExportResult::Failure(failure)) => Some(format!(
-                "OTLP export failed, {consequence}: {}",
+    fn failure(&self, result: &ExportResult) -> Option<String> {
+        match result {
+            ExportResult::Success | ExportResult::PartialSuccess { .. } => None,
+            ExportResult::Failure(failure) => Some(format!(
+                "OTLP export failed, {}: {}",
+                self.consequence,
                 failure.reason()
-            )),
-            Err(_) => Some(format!(
-                "OTLP export failed, {consequence}: no attempt succeeded within {:?}",
-                self.timeout
             )),
         }
     }
@@ -143,9 +127,9 @@ mod tests {
     use crate::transport::client::{ExportFailure, FailureReason, TransportFailure};
 
     // Requirement: the log says why an export failed and what happens to the data.
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_export_has_a_reason() {
-        let runner = ExportRunner::new("so logs are lost", Duration::from_secs(30));
+    #[test]
+    fn a_failed_export_has_a_reason() {
+        let runner = ExportRunner::new("so logs are lost");
         let reason = FailureReason::Transport(TransportFailure::Request {
             detail: "connection refused".to_owned(),
         });
@@ -154,19 +138,15 @@ mod tests {
             reason,
         });
         assert_eq!(
-            runner.failure(std::future::ready(failed)).await.as_deref(),
+            runner.failure(&failed).as_deref(),
             Some("OTLP export failed, so logs are lost: the request failed: connection refused")
-        );
-        assert_eq!(
-            runner.failure(std::future::pending()).await.as_deref(),
-            Some("OTLP export failed, so logs are lost: no attempt succeeded within 30s")
         );
         let partial = ExportResult::PartialSuccess {
             rejected: 1,
             message: String::new(),
         };
         for accepted in [ExportResult::Success, partial] {
-            assert_eq!(runner.failure(std::future::ready(accepted)).await, None);
+            assert_eq!(runner.failure(&accepted), None);
         }
     }
 }

@@ -101,6 +101,12 @@ pub(crate) enum FailureReason {
     ResponseDecode { detail: String },
     /// The receiver answered with a gRPC error status.
     Grpc { code: tonic::Code, message: String },
+    /// The export ended before an attempt succeeded.
+    OutOfTime {
+        limit: Duration,
+        /// Why the last attempt that ended has failed.
+        last: Option<Box<Self>>,
+    },
 }
 
 impl fmt::Display for FailureReason {
@@ -132,6 +138,11 @@ impl fmt::Display for FailureReason {
                 } else {
                     write!(f, ": {body_excerpt:?}")
                 }
+            }
+            Self::OutOfTime { limit, last } => {
+                write!(f, "no attempt succeeded within {limit:?}")?;
+                last.as_ref()
+                    .map_or(Ok(()), |reason| write!(f, ", the last failure: {reason}"))
             }
             Self::ResponseDecode { detail } => {
                 write!(f, "the response could not be decoded: {detail}")
@@ -226,6 +237,8 @@ impl ExportResponse for ExportTraceServiceResponse {
 /// "Retry" section).
 #[derive(Debug, Clone)]
 pub(super) struct RetryConfig {
+    /// Most time for one export, with all attempts and the waits between them.
+    pub export_timeout: Duration,
     /// Total number of attempts, including the first one.
     pub max_attempts: u32,
     /// Backoff delay before the first retry.
@@ -238,6 +251,7 @@ impl Default for RetryConfig {
     #[inline]
     fn default() -> Self {
         Self {
+            export_timeout: Duration::from_secs(30),
             max_attempts: 3,
             initial_backoff: Duration::from_secs(1),
             max_backoff: DEFAULT_MAX_BACKOFF,
@@ -245,15 +259,38 @@ impl Default for RetryConfig {
     }
 }
 
-/// Run a single export attempt up to `max_attempts` times.
+/// Run a single export attempt up to `max_attempts` times, and no longer than
+/// `export_timeout`.
 ///
 /// Attempts are spaced according to the backoff policy. `attempt` returns the outcome of
 /// one try; a server-provided retry hint (`Retry-After` for HTTP,
 /// `RetryInfo.retry_delay` for gRPC) overrides the exponential backoff for
-/// that attempt, however long it is. The caller limits the time of the whole
-/// export; an attempt before the hint has passed would add to the overload.
+/// that attempt, however long it is, because an attempt before the hint has
+/// passed would add to the overload.
 #[inline]
-pub(super) async fn retry_with_backoff<F, Fut>(config: &RetryConfig, mut attempt: F) -> ExportResult
+pub(super) async fn retry_with_backoff<F, Fut>(config: &RetryConfig, attempt: F) -> ExportResult
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ExportResult>,
+{
+    let mut last_failure = None;
+    let attempts = attempts(config, attempt, &mut last_failure);
+    if let Ok(result) = tokio::time::timeout(config.export_timeout, attempts).await {
+        return result;
+    }
+    ExportResult::Failure(ExportFailure::Permanent(FailureReason::OutOfTime {
+        limit: config.export_timeout,
+        last: last_failure.map(Box::new),
+    }))
+}
+
+/// The attempts of [`retry_with_backoff`] without a limit for their time. Stores
+/// why the last one failed before it waits for the next.
+async fn attempts<F, Fut>(
+    config: &RetryConfig,
+    mut attempt: F,
+    last_failure: &mut Option<FailureReason>,
+) -> ExportResult
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = ExportResult>,
@@ -262,20 +299,20 @@ where
     let mut attempt_number = 0;
     loop {
         attempt_number += 1;
-        let result = attempt().await;
-        match &result {
-            ExportResult::Success
-            | ExportResult::PartialSuccess { .. }
-            | ExportResult::Failure(ExportFailure::Permanent(_)) => return result,
-            ExportResult::Failure(ExportFailure::Retryable { retry_after, .. }) => {
-                if attempt_number >= config.max_attempts {
-                    return result;
-                }
+        match attempt().await {
+            ExportResult::Failure(ExportFailure::Retryable {
+                retry_after,
+                reason,
+            }) if attempt_number < config.max_attempts => {
+                *last_failure = Some(reason);
                 let delay =
                     retry_after.unwrap_or_else(|| jittered(backoff).min(config.max_backoff));
                 tokio::time::sleep(delay).await;
                 backoff = (backoff * 2).min(config.max_backoff);
             }
+            result @ (ExportResult::Success
+            | ExportResult::PartialSuccess { .. }
+            | ExportResult::Failure(_)) => return result,
         }
     }
 }
@@ -524,10 +561,13 @@ mod tests {
     // attempt comes before the time that the receiver gave, also when the export ends first.
     #[tokio::test(start_paused = true)]
     async fn a_long_retry_hint_is_not_cut_short() {
-        let config = RetryConfig::default();
         for (export_timeout, attempts) in [(30, 1), (299, 1), (301, 2)] {
+            let config = RetryConfig {
+                export_timeout: Duration::from_secs(export_timeout),
+                ..RetryConfig::default()
+            };
             let attempted = AtomicU32::new(0);
-            let export = retry_with_backoff(&config, || async {
+            let result = retry_with_backoff(&config, || async {
                 if attempted.fetch_add(1, Ordering::Relaxed) > 0 {
                     return ExportResult::Success;
                 }
@@ -535,10 +575,48 @@ mod tests {
                     retry_after: Some(Duration::from_mins(5)),
                     reason: FailureReason::Transport(TransportFailure::Timeout),
                 })
-            });
-            let result = tokio::time::timeout(Duration::from_secs(export_timeout), export).await;
-            assert_eq!(result.is_ok(), attempts == 2, "{export_timeout}");
+            })
+            .await;
+            assert_eq!(
+                result == ExportResult::Success,
+                attempts == 2,
+                "{export_timeout}"
+            );
             assert_eq!(attempted.load(Ordering::Relaxed), attempts);
         }
+    }
+
+    // Requirement: an export that never ends is given up, and its reason names the
+    // last failure if there was one.
+    #[tokio::test(start_paused = true)]
+    async fn an_export_out_of_time_names_the_last_failure() {
+        let config = RetryConfig::default();
+        let reason = async |failures: u32| {
+            let attempted = AtomicU32::new(0);
+            let result = retry_with_backoff(&config, || async {
+                let number = attempted.fetch_add(1, Ordering::Relaxed);
+                if number == failures {
+                    return std::future::pending().await;
+                }
+                ExportResult::Failure(ExportFailure::Retryable {
+                    retry_after: None,
+                    reason: FailureReason::Transport(TransportFailure::Request {
+                        detail: format!("refused {number}"),
+                    }),
+                })
+            })
+            .await;
+            match result {
+                ExportResult::Failure(failure) => failure.reason().to_string(),
+                ExportResult::Success | ExportResult::PartialSuccess { .. } => {
+                    panic!("no failure")
+                }
+            }
+        };
+        assert_eq!(reason(0).await, "no attempt succeeded within 30s");
+        assert_eq!(
+            reason(2).await,
+            "no attempt succeeded within 30s, the last failure: the request failed: refused 1"
+        );
     }
 }

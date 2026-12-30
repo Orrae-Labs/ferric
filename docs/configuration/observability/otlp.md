@@ -303,7 +303,7 @@ Ferric writes the reason of a failed export to its own log, not to the `observab
 | `OTLP log records dropped`                                            | WARN  | Too many log records wait for an export. For traces, it says `trace spans`    |
 | `OTLP cannot export <signal>, because the exporter could not be set up: <reason>` | ERROR | Nothing is exported for this signal until the `otlp` block changes |
 
-The reason has the cause, such as a refused connection, an untrusted certificate, or the status and the start of the response of the collector. Ferric logs the same failure at most once a minute.
+The reason has the cause, such as a refused connection, an untrusted certificate, or the status and the start of the response of the collector. For an export that ended after 30 seconds, it names the last failed attempt. Ferric logs the same failure at most once a minute.
 
 ## Best practices
 

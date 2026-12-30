@@ -77,8 +77,7 @@ use crate::pipeline::metrics::{
 };
 use crate::pipeline::traces::{TraceExporter, TracePipeline};
 use crate::pipeline::{
-    BatchConfig, DEFAULT_BATCH_SIZE, DEFAULT_EXPORT_TIMEOUT, DEFAULT_FLUSH_INTERVAL,
-    DEFAULT_READ_INTERVAL,
+    BatchConfig, DEFAULT_BATCH_SIZE, DEFAULT_FLUSH_INTERVAL, DEFAULT_READ_INTERVAL,
 };
 use crate::transport::client::OtlpTransport;
 
@@ -242,7 +241,6 @@ impl MetricPipelineEntry {
                         config.service_name.clone(),
                         cancel_token,
                         signal.read_interval.unwrap_or(DEFAULT_READ_INTERVAL),
-                        DEFAULT_EXPORT_TIMEOUT,
                         MetricStore::new(
                             if signal.exemplars.unwrap_or(true) {
                                 ExemplarCapture::Enabled
