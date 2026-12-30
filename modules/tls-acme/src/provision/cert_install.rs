@@ -1,12 +1,13 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-use tokio::io::AsyncWriteExt;
 
 use crate::cache::CertificateCacheData;
 use crate::config::AcmeConfig;
 use crate::emit_log;
+use crate::provision::save::{Content, Replacement};
 
 /// Installs a certified key into the config and optionally saves to disk.
 #[expect(
@@ -69,11 +70,7 @@ pub(crate) async fn install_certified_key(
     );
 
     if let Some((cert_path, key_path)) = &config.save_paths {
-        // Opened first, so that a refused key does not leave the new certificate
-        // with the old key.
-        let key_file = open_private_key(key_path).await?;
-        tokio::fs::write(cert_path, &cache_data.certificate_chain_pem).await?;
-        write_private_key(key_file, &cache_data.private_key_pem).await?;
+        save_pair(cert_path, key_path, cache_data).await?;
 
         if let Some(command) = &config.post_obtain_command {
             run_post_obtain_command(config, command, cert_path, key_path, &domains, event_sink)
@@ -84,42 +81,28 @@ pub(crate) async fn install_certified_key(
     Ok(())
 }
 
-/// Opens a private key file that users other than the owner and the group cannot
-/// access. The file is written in place, because it can be a symbolic link, and
-/// its owner and group can be set up for another program that reads the key.
-async fn open_private_key(key_path: &std::path::Path) -> std::io::Result<tokio::fs::File> {
-    let mut open_options = tokio::fs::OpenOptions::new();
-    // `write_private_key` truncates, so the old key stays if the permissions
-    // are refused.
-    open_options.write(true).create(true).truncate(false);
-
-    #[cfg(unix)]
-    open_options.mode(0o600);
-
-    let file = open_options.open(key_path).await?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let metadata = file.metadata().await?;
-        let mode = metadata.permissions().mode();
-        if metadata.is_file() && mode & 0o007 != 0 {
-            file.set_permissions(std::fs::Permissions::from_mode(mode & 0o770))
-                .await?;
-        }
-    }
-    Ok(file)
-}
-
-/// Replaces the content of a file from [`open_private_key`].
-async fn write_private_key(mut file: tokio::fs::File, key_pem: &str) -> std::io::Result<()> {
-    if file.metadata().await?.is_file() {
-        file.set_len(0).await?;
-    }
-    file.write_all(key_pem.as_bytes()).await?;
-    // `write_all` can return before the write reaches the file. Only the flush
-    // reports an error such as a full disk.
-    file.flush().await
+/// Replaces the saved certificate and its key. Both are prepared first, so that
+/// a refused key does not leave the new certificate with the old key.
+async fn save_pair(
+    cert_path: &Path,
+    key_path: &Path,
+    cache_data: &CertificateCacheData,
+) -> std::io::Result<()> {
+    let cert_path = cert_path.to_path_buf();
+    let key_path = key_path.to_path_buf();
+    let cache_data = cache_data.clone();
+    tokio::task::spawn_blocking(move || {
+        let certificate = Replacement::prepare(
+            &cert_path,
+            Content::Certificate,
+            &cache_data.certificate_chain_pem,
+        )?;
+        let key =
+            Replacement::prepare(&key_path, Content::PrivateKey, &cache_data.private_key_pem)?;
+        certificate.commit(Content::Certificate)?;
+        key.commit(Content::PrivateKey)
+    })
+    .await?
 }
 
 /// Runs the configured post-obtain command after the certificate and key were
@@ -127,8 +110,8 @@ async fn write_private_key(mut file: tokio::fs::File, key_pem: &str) -> std::io:
 async fn run_post_obtain_command(
     config: &AcmeConfig,
     command: &str,
-    cert_path: &std::path::Path,
-    key_path: &std::path::Path,
+    cert_path: &Path,
+    key_path: &Path,
     domains: &str,
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) {
@@ -212,40 +195,7 @@ async fn run_post_obtain_command(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
-
     use super::*;
-
-    // Requirement: other users cannot read a saved key, whatever permissions the
-    // file had. Access for a group and symbolic links keep working.
-    #[tokio::test]
-    async fn saved_keys_are_not_readable_by_others() {
-        let dir = tempfile::tempdir().unwrap();
-        for (before, after) in [
-            (None, 0o600),
-            (Some(0o644), 0o640),
-            (Some(0o666), 0o660),
-            (Some(0o640), 0o640),
-            (Some(0o600), 0o600),
-        ] {
-            let target = dir.path().join(format!("{before:?}.key"));
-            let link = dir.path().join(format!("{before:?}.link"));
-            if let Some(before) = before {
-                std::fs::write(&target, "a longer old key").unwrap();
-                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(before)).unwrap();
-            }
-            std::os::unix::fs::symlink(&target, &link).unwrap();
-
-            let file = open_private_key(&link).await.unwrap();
-            write_private_key(file, "new key").await.unwrap();
-
-            assert_eq!(std::fs::read_to_string(&target).unwrap(), "new key");
-            let mode = std::fs::metadata(&target).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, after);
-            assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
-        }
-    }
 
     // Requirement: the OCSP response of an installed certificate is fetched at
     // once, not after the next handshake.

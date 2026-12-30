@@ -896,6 +896,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **No failed handshakes while Ferric installs an ACME certificate**: a TLS handshake that arrived at the moment when Ferric replaced a certificate, or added a hostname or a challenge, got no certificate.
 - **A huge `Retry-After` from a CA does not stop ACME**: a number of seconds that the clock cannot hold ended the background task, and Ferric issued and renewed no certificates until the next reload.
 - **A reload waits for on-demand certificate requests**: the ACME task of the old configuration counted as ended while it still handled on-demand requests, and nothing stopped one that hung.
+- **Files of `save` are replaced at once**: Ferric wrote a renewed certificate and key into the existing files, so another program could read an incomplete one, and a full disk or a crash could leave an empty file.
 
 #### Configuration formatter
 

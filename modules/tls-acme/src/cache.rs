@@ -234,7 +234,7 @@ pub fn is_valid_key(key: &str) -> bool {
     true
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct CertificateCacheData {
     pub certificate_chain_pem: String,
     pub private_key_pem: String,

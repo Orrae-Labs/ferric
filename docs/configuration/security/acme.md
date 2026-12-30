@@ -288,6 +288,8 @@ example.com {
 
 With one path, the key path is the certificate path with a `.key` extension. The two paths can also be in two `save` directives. More than two in one `tls` block are a configuration error. After issuance, Ferric creates the private key file with `0600` permissions on Unix. If the file already exists, Ferric keeps its owner, group, and group permissions, and removes any access for other users. To let another program read the key, create the file in advance with the group of that program and `0640` permissions.
 
+Ferric replaces the files, so another program never reads a part of a new one. If a path is a symbolic link, the link stays and its target is replaced. Ferric writes into the existing file only if it cannot replace it, for example because it is a mount point, or because Ferric cannot create a file with the same owner and group in that directory.
+
 If Ferric cannot write a file or remove that access, it logs the error and does not run `post_obtain_command`.
 
 ## Verify certificates

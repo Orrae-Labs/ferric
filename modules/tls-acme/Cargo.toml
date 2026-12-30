@@ -76,6 +76,7 @@ parking_lot = "0.12"
 tokio-util = "0.7.18"
 tld = "2.37.0"
 shlex = "2.0.1"
+tempfile = "3"
 arc-swap = "1.9.3"
 
 [target.'cfg(unix)'.dependencies]
@@ -84,7 +85,6 @@ nix = { version = "0.32", features = ["dir"] }
 [dev-dependencies]
 webpki-roots = "1"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "test-util", "time"] }
-tempfile = "3"
 
 [lints]
 workspace = true
