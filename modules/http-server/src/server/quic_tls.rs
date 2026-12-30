@@ -17,7 +17,7 @@ use quinn::crypto::{
     UnsupportedVersion,
 };
 use quinn_proto::transport_parameters::TransportParameters;
-use quinn_proto::{ConnectionId, Side, TransportError, TransportErrorCode};
+use quinn_proto::{ConnectionId, Side, SpaceId, TransportError, TransportErrorCode};
 use rustls::server::{Accepted, Acceptor};
 use rustls::{AlertDescription, CipherSuite};
 
@@ -305,9 +305,9 @@ impl Session for HostSession {
         self.tls.is_handshaking()
     }
 
-    fn read_handshake(&mut self, buf: &[u8]) -> Result<bool, TransportError> {
+    fn read_handshake(&mut self, space: SpaceId, buf: &[u8]) -> Result<bool, TransportError> {
         let pending = match &mut self.phase {
-            Phase::HostChosen(_) => return self.tls.read_handshake(buf),
+            Phase::HostChosen(_) => return self.tls.read_handshake(space, buf),
             Phase::ClientHello(pending) => pending,
         };
         let Some(chosen) = pending.receive(buf)? else {
@@ -316,7 +316,7 @@ impl Session for HostSession {
         let received = std::mem::take(&mut pending.received);
         self.tls = chosen.session;
         self.phase = Phase::HostChosen(chosen.handshake);
-        self.tls.read_handshake(&received)
+        self.tls.read_handshake(space, &received)
     }
 
     fn transport_parameters(&self) -> Result<Option<TransportParameters>, TransportError> {
@@ -453,7 +453,11 @@ mod tests {
             let mut parts = hello.chunks(part_length).peekable();
             while let Some(part) = parts.next() {
                 let is_last = parts.peek().is_none();
-                assert_eq!(session.read_handshake(part), Ok(is_last), "{part_length}");
+                assert_eq!(
+                    session.read_handshake(SpaceId::Initial, part),
+                    Ok(is_last),
+                    "{part_length}"
+                );
                 let mut answer = Vec::new();
                 let keys = session.write_handshake(&mut answer);
                 assert_eq!(keys.is_some(), is_last, "{part_length}");
@@ -489,7 +493,9 @@ mod tests {
             hosts.insert(Some(ip), Some("both.test"), host(&[], Some("/both.pem")));
             let mut session = session(hosts, local_ip);
             let hello = client_hello(server_name, &TlsCryptoConfig::default());
-            let result = session.read_handshake(&hello).map_err(|error| error.code);
+            let result = session
+                .read_handshake(SpaceId::Initial, &hello)
+                .map_err(|error| error.code);
             let policy = handshake(&*session).map(|handshake| handshake.client_auth.to_string());
             let context = format!("{local_ip} {server_name}");
             if let Some(ca) = expected {
@@ -556,7 +562,9 @@ mod tests {
             ),
         ] {
             let mut session = session(one_host(), LISTENER_IP);
-            let result = session.read_handshake(bytes).map_err(|error| error.code);
+            let result = session
+                .read_handshake(SpaceId::Initial, bytes)
+                .map_err(|error| error.code);
             assert_eq!(result, expected, "{name}");
         }
     }
@@ -602,7 +610,9 @@ mod tests {
                 kx_groups: vec![TlsKxGroup::X25519Mlkem768],
             };
             let hello = client_hello("host.test", &crypto);
-            let result = session.read_handshake(&hello).map_err(|error| error.code);
+            let result = session
+                .read_handshake(SpaceId::Initial, &hello)
+                .map_err(|error| error.code);
             let suite = result.map(|_| {
                 let mut answer = Vec::new();
                 assert!(session.write_handshake(&mut answer).is_some());

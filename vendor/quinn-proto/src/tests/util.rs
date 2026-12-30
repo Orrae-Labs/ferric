@@ -580,7 +580,7 @@ fn configured_provider() -> Arc<CryptoProvider> {
     Arc::new(default_provider())
 }
 
-pub(super) fn server_crypto() -> QuicServerConfig {
+pub(crate) fn server_crypto() -> QuicServerConfig {
     server_crypto_inner(None, None)
 }
 
@@ -653,7 +653,7 @@ pub(super) fn client_config_with_small_hello(
     )))
 }
 
-pub(super) fn client_crypto() -> QuicClientConfig {
+pub(crate) fn client_crypto() -> QuicClientConfig {
     client_crypto_inner(None, None)
 }
 

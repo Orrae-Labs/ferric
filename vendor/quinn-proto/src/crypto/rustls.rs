@@ -3,15 +3,14 @@ use std::{any::Any, io, str, sync::Arc};
 use aws_lc_rs::aead;
 use bytes::BytesMut;
 pub use rustls::Error;
-use rustls::NamedGroup;
 use rustls::{
-    self, CipherSuite,
+    self, CipherSuite, NamedGroup,
     pki_types::{CertificateDer, ServerName},
-    quic::{Connection, HeaderProtectionKey, KeyChange, PacketKey, Secrets, Suite, Version},
+    quic::{Connection, HeaderProtectionKey, KeyChange, PacketKey, Secrets, Space, Suite, Version},
 };
 
 use crate::{
-    ConnectError, ConnectionId, QUIC_V1, Side, TransportError, TransportErrorCode,
+    ConnectError, ConnectionId, QUIC_V1, Side, SpaceId, TransportError, TransportErrorCode,
     crypto::{
         self, CryptoError, ExportKeyingMaterialError, HeaderKey, KeyPair, Keys, UnsupportedVersion,
     },
@@ -95,8 +94,13 @@ impl crypto::Session for TlsSession {
         self.inner.is_handshaking()
     }
 
-    fn read_handshake(&mut self, buf: &[u8]) -> Result<bool, TransportError> {
-        self.inner.read_hs(buf).map_err(|e| {
+    fn read_handshake(&mut self, space: SpaceId, buf: &[u8]) -> Result<bool, TransportError> {
+        let space = match space {
+            SpaceId::Initial => Space::Initial,
+            SpaceId::Handshake => Space::Handshake,
+            SpaceId::Data => Space::ApplicationData,
+        };
+        self.inner.read_hs_in_space(buf, space).map_err(|e| {
             if let Some(alert) = self.inner.alert() {
                 TransportError {
                     code: TransportErrorCode::crypto(alert.into()),
@@ -574,5 +578,47 @@ const fn check_version(version: u32) -> Result<(), UnsupportedVersion> {
         Ok(())
     } else {
         Err(UnsupportedVersion)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::{ClientConfig, ServerConfig};
+    use crate::tests::util::{client_crypto, server_crypto};
+
+    fn params(side: Side) -> TransportParameters {
+        TransportParameters {
+            initial_src_cid: Some(ConnectionId::new(&[1; 8])),
+            original_dst_cid: side.is_server().then(|| ConnectionId::new(&[2; 8])),
+            ..TransportParameters::default()
+        }
+    }
+
+    /// The rest of a client hello, sent in `rest_space` after a first part in Initial packets
+    fn receive_split_hello(rest_space: SpaceId) -> Result<bool, TransportError> {
+        let mut client = Arc::new(client_crypto())
+            .start_session(1, "localhost", &params(Side::Client))
+            .unwrap();
+        let mut hello = Vec::new();
+        assert!(client.write_handshake(&mut hello).is_none());
+        let (first, rest) = hello.split_at(100);
+
+        let mut server = Arc::new(server_crypto()).start_session(&params(Side::Server));
+        assert_eq!(server.read_handshake(SpaceId::Initial, first), Ok(false));
+        server.read_handshake(rest_space, rest)
+    }
+
+    #[test]
+    fn handshake_message_in_two_packets() {
+        assert_eq!(receive_split_hello(SpaceId::Initial), Ok(true));
+    }
+
+    /// RFC 9001, section 4.1.3
+    #[test]
+    fn handshake_message_across_encryption_levels() {
+        let error = receive_split_hello(SpaceId::Handshake).unwrap_err();
+        // unexpected_message
+        assert_eq!(error.code, TransportErrorCode::crypto(10));
     }
 }

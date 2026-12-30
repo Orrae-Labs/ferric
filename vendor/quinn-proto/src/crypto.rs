@@ -13,7 +13,7 @@ use std::{any::Any, str, sync::Arc};
 use bytes::BytesMut;
 
 use crate::{
-    ConnectError, Side, TransportError, shared::ConnectionId,
+    ConnectError, Side, SpaceId, TransportError, shared::ConnectionId,
     transport_parameters::TransportParameters,
 };
 
@@ -57,8 +57,11 @@ pub trait Session: Send + Sync + 'static {
     /// to send to the peer. This method will only return `true` the first time that
     /// handshake data is available. Future calls will always return false.
     ///
+    /// `space` is the packet number space of the packets that carried the data. A handshake message
+    /// must not continue in another space (RFC 9001, section 4.1.3).
+    ///
     /// On success, returns `true` iff `self.handshake_data()` has been populated.
-    fn read_handshake(&mut self, buf: &[u8]) -> Result<bool, TransportError>;
+    fn read_handshake(&mut self, space: SpaceId, buf: &[u8]) -> Result<bool, TransportError>;
 
     /// The peer's QUIC transport parameters
     ///
