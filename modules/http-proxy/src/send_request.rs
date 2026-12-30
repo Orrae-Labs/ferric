@@ -256,11 +256,17 @@ impl hyper::body::Body for ProxyBody {
                     inner.recycleable = false;
                     inner.is_broken_off = true;
                 }
+                None if inner.missing.is_some_and(|missing| missing > 0) => {
+                    inner.recycleable = false;
+                    inner.is_broken_off = true;
+                    // An end would look like that of the whole body to an HTTP/2 or
+                    // HTTP/3 backend that does not check the length.
+                    return Poll::Ready(Some(Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "the body is shorter than its declared length",
+                    ))));
+                }
                 None => {
-                    if inner.missing.is_some_and(|missing| missing > 0) {
-                        inner.recycleable = false;
-                        inner.is_broken_off = true;
-                    }
                     if inner.recycleable {
                         // The body was empty. The next attempt cannot ask one
                         // that has ended again, and can say so from the start.
@@ -1660,6 +1666,27 @@ mod tests {
             let sent_at = body.sent_at(start);
             assert_eq!(sent_at.is_some(), is_sent, "{length:?} {polls}");
             assert_eq!(sent_at == Some(start), polls == 0, "{length:?} {polls}");
+        }
+    }
+
+    // Requirement: the end of a body that lacks a part of its declared length is an
+    // error, because an HTTP/2 or HTTP/3 backend would take the end of the stream for
+    // that of the body (RFC 9113 section 8.1.1, RFC 9114 section 4.1.2).
+    #[test]
+    fn a_body_that_ends_too_early_has_an_error() {
+        use futures_util::FutureExt as _;
+
+        for (length, is_whole) in [(None, true), (Some(4), true), (Some(5), false)] {
+            let body = TestBody::new(vec![Bytes::from_static(b"part")]).boxed_unsync();
+            let mut body = ProxyBody::with_length(body, length);
+            assert!(body.frame().now_or_never().unwrap().unwrap().is_ok());
+            let end = body.frame().now_or_never().unwrap();
+            assert_eq!(end.is_none(), is_whole, "{length:?}");
+            assert_eq!(body.is_broken_off(), !is_whole, "{length:?}");
+            if let Some(end) = end {
+                let kind = end.unwrap_err().kind();
+                assert_eq!(kind, std::io::ErrorKind::UnexpectedEof);
+            }
         }
     }
 
