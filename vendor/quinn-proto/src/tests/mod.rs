@@ -4876,3 +4876,52 @@ fn client_config_with_split_client_hello() -> ClientConfig {
         .collect();
     ClientConfig::new(Arc::new(client_crypto_with_alpn(alpn)))
 }
+
+/// RFC 9002, section 6.2.2.1: a client whose packets are all acknowledged still has to probe until it
+/// knows that the server has validated its address, as the server could be blocked by the
+/// anti-amplification limit
+#[test]
+fn client_probes_when_only_the_hello_is_acknowledged() {
+    let _guard = subscribe();
+    let mut server = server_config();
+    let mut transport = TransportConfig::default();
+    // The server repeats its lost flight later than the client probes
+    transport.initial_rtt(Duration::from_secs(5));
+    server.transport = Arc::new(transport);
+    let mut pair = Pair::new(Arc::default(), server);
+
+    pair.begin_connect(client_config());
+    pair.drive_client();
+    pair.drive_server();
+    // The first flight of the server is lost
+    pair.client.inbound.clear();
+    pair.time = pair.client.next_wakeup().unwrap();
+    pair.drive_client();
+    pair.drive_server();
+    assert!(!pair.client.inbound.is_empty());
+    pair.drive_client();
+
+    let probe_in = pair.client.next_wakeup().unwrap() - pair.time;
+    assert!(probe_in < Duration::from_secs(10), "{probe_in:?}");
+}
+
+/// RFC 9002, section 6.2.2.1: a client with a confirmed handshake and nothing in flight does not probe
+#[test]
+fn idle_client_does_not_probe_after_the_handshake() {
+    let _guard = subscribe();
+    let mut endpoint = EndpointConfig::default();
+    // Without connection IDs and probes of the MTU, the client sends nothing that needs an
+    // acknowledgement
+    endpoint.cid_generator(|| Box::new(RandomConnectionIdGenerator::new(0)));
+    let mut pair = Pair::new(Arc::new(endpoint), server_config());
+    let mut client = client_config();
+    let mut transport = TransportConfig::default();
+    transport.mtu_discovery_config(None);
+    client.transport_config(Arc::new(transport));
+
+    let (client_ch, _) = pair.connect_with(client);
+    assert!(!pair.drive_bounded());
+    let idle_in = pair.client.next_wakeup().unwrap() - pair.time;
+    assert!(idle_in > Duration::from_secs(20), "{idle_in:?}");
+    assert!(!pair.client_conn_mut(client_ch).is_closed());
+}
