@@ -5,7 +5,6 @@ use std::sync::Arc;
 use rand::{RngExt, SeedableRng};
 use rand_pcg::Pcg32;
 
-use crate::congestion::ControllerMetrics;
 use crate::congestion::bbr::bw_estimation::BandwidthEstimation;
 use crate::congestion::bbr::min_max::MinMax;
 use crate::connection::RttEstimator;
@@ -489,14 +488,6 @@ impl Controller for Bbr {
             return self.cwnd.min(self.recovery_window);
         }
         self.cwnd
-    }
-
-    fn metrics(&self) -> ControllerMetrics {
-        ControllerMetrics {
-            congestion_window: self.window(),
-            ssthresh: None,
-            pacing_rate: Some(self.pacing_rate * 8),
-        }
     }
 
     fn clone_box(&self) -> Box<dyn Controller> {

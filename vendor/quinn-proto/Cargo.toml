@@ -45,7 +45,6 @@ default = [
     "bloom",
 ]
 log = ["tracing/log"]
-qlog = ["dep:qlog"]
 ring = ["dep:ring"]
 rustls = ["rustls-ring"]
 rustls-aws-lc-rs = [
@@ -88,10 +87,6 @@ default-features = false
 
 [dependencies.lru-slab]
 version = "0.1.2"
-
-[dependencies.qlog]
-version = "0.15.2"
-optional = true
 
 [dependencies.rand]
 version = "0.10.1"

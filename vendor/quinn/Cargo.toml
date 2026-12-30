@@ -50,7 +50,6 @@ log = [
     "proto/log",
     "udp/log",
 ]
-qlog = ["proto/qlog"]
 ring = ["proto/ring"]
 runtime-tokio = [
     "tokio/time",

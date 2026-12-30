@@ -63,8 +63,6 @@ mod paths;
 pub use paths::RttEstimator;
 use paths::{PathData, PathResponses};
 
-pub(crate) mod qlog;
-
 mod send_buffer;
 
 mod spaces;
@@ -935,13 +933,6 @@ impl Connection {
             self.path
                 .congestion
                 .on_sent(now, buf.len() as u64, last_packet_number);
-
-            self.config.qlog_sink.emit_recovery_metrics(
-                self.pto_count,
-                &mut self.path,
-                now,
-                self.orig_rem_cid,
-            );
         }
 
         self.app_limited = buf.is_empty() && !congestion_blocked;
@@ -1062,7 +1053,7 @@ impl Connection {
         // sending a datagram of this size
         builder.pad_to(MIN_INITIAL_SIZE);
 
-        builder.finish(self, now, buf);
+        builder.finish(self, buf);
         self.stats.udp_tx.on_sent(1, buf.len());
 
         Some(Transmit {
@@ -1151,13 +1142,6 @@ impl Connection {
                     self.handle_coalesced(now, remote, ecn, data);
                 }
 
-                self.config.qlog_sink.emit_recovery_metrics(
-                    self.pto_count,
-                    &mut self.path,
-                    now,
-                    self.orig_rem_cid,
-                );
-
                 if was_anti_amplification_blocked {
                     // A prior attempt to set the loss detection timer may have failed due to
                     // anti-amplification, so ensure it's set now. Prevents a handshake deadlock if
@@ -1208,13 +1192,6 @@ impl Connection {
                 }
                 Timer::LossDetection => {
                     self.on_loss_detection_timeout(now);
-
-                    self.config.qlog_sink.emit_recovery_metrics(
-                        self.pto_count,
-                        &mut self.path,
-                        now,
-                        self.orig_rem_cid,
-                    );
                 }
                 Timer::KeyDiscard => {
                     self.zero_rtt_crypto = None;
@@ -1775,14 +1752,6 @@ impl Connection {
 
             for &packet in &lost_packets {
                 let info = self.spaces[pn_space].take(packet).unwrap(); // safe: lost_packets is populated just above
-                self.config.qlog_sink.emit_packet_lost(
-                    packet,
-                    &info,
-                    loss_delay,
-                    pn_space,
-                    now,
-                    self.orig_rem_cid,
-                );
                 self.remove_in_flight(&info);
                 for frame in info.stream_frames {
                     self.streams.retransmit(frame);
@@ -1969,14 +1938,6 @@ impl Connection {
             // Update outgoing spin bit, inverting iff we're the client
             self.spin = self.side.is_client() ^ spin;
         }
-
-        self.config.qlog_sink.emit_packet_received(
-            packet,
-            space_id,
-            !is_1rtt,
-            now,
-            self.orig_rem_cid,
-        );
     }
 
     fn reset_idle_timeout(&mut self, now: Instant, space: SpaceId) {
@@ -2045,13 +2006,6 @@ impl Connection {
         if let Some(data) = remaining {
             self.handle_coalesced(now, remote, ecn, data);
         }
-
-        self.config.qlog_sink.emit_recovery_metrics(
-            self.pto_count,
-            &mut self.path,
-            now,
-            self.orig_rem_cid,
-        );
 
         Ok(())
     }
