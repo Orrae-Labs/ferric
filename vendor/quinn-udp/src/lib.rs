@@ -46,7 +46,7 @@ mod send_error_log;
     reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
 )]
 #[cfg(unix)]
-#[path = "unix.rs"]
+#[path = "unix/mod.rs"]
 mod imp;
 
 #[expect(
