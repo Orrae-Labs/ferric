@@ -5,11 +5,7 @@ edition = "2024"
 
 [dependencies]
 rustc-hash = "2.1"
-async-trait = "0.1.89"
 anyhow = "1"
-notify = "9.0"
-notify-debouncer-full = "0.8"
-tokio = { version = "1", features = ["sync"] }
 ferricconf = { path = "../../vendor/ferricconf" }
 glob = "0.3.3"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }

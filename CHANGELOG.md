@@ -103,6 +103,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Post-quantum TLS builders in `ferron_tls::builder`**: `post_quantum_provider()`, `client_config_builder()` and `server_config_builder()` return the aws-lc-rs provider restricted to ML-KEM groups and TLS 1.3. Modules that open TLS connections should start from them. `TlsKxGroup` loses `Secp256r1`, `Secp384r1` and `X25519` and gains `Secp256r1Mlkem768`, `Secp384r1Mlkem1024` and `Mlkem1024`. `TlsCipherSuite` loses its TLS 1.2 variants, and `TlsVersion` and `resolve_protocol_versions()` are gone.
 - **`ModuleLoader` requires `Send`**: the Windows service moves the loader list to its service thread. All loaders in this repository already are `Send`. This removes an unsafe raw-pointer hand-off in the entrypoint.
 - **`ModuleLoader::prepare_configuration`**: a new step for work that can fail, such as reading files. It runs for every module before the first `register_modules`, so that a refused reload changes nothing.
+- **Configuration adapters return a `ConfigurationSource`**: Ferric calls its `watch` once it uses the configuration, so an adapter starts no thread before `ferric daemon` forks. `ConfigurationMetadata::config_files` holds the time of each file, `ConfigurationMetadata::modified()` replaces `config_mtime`, and `ferric_core::config::file_source` reads and watches files.
 
 #### OCSP stapling
 
@@ -1048,6 +1049,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A `*` inside a host name is an error for every protocol, with its position**: Ferric refused names such as `www.*.org` and `*.*.example.org` only in blocks for HTTP. In a block for another protocol, such as `tcp`, such a name was accepted. `ferric-fmt` now refuses them too.
 - **Host names that are not ASCII are an error**: `münchen.example { ... }` was accepted, but no request ever matched it, because clients send such a name in its `xn--` form. The error asks for this form: `xn--mnchen-3ya.example`. **Check your configuration** with `ferric validate`.
 - **`{{` can be text in a string with quotes**: a normal string always read `{{` as the start of a variable, and a raw string cannot have quotes, so text with both could not be written. `\{` is now a brace that starts no variable, as in `"\{{name}} is \"text\""`. It was a syntax error before. In a condition, `"\{{request.host}}"` is this text and not the variable.
+- **Hot reload sees every change, and only changes**: with `watch=1`, reading the configuration, for example with `cat` or a backup, reloaded it. A new file that matches an `include`, such as a new site in `conf.d`, did not. After a refused reload, Ferric no longer saw changes to a file that an editor replaces when it saves. An edit while Ferric read the configuration could be lost. All of this works now.
+- **Unknown values of `watch` are errors**: `watch=yes` or `watch=TRUE` in `--config-params` turned hot reload off without a message. The values are `true`, `1`, `false` and `0`.
+- **A deleted configuration file is drift**: Ferric did not report configuration drift when an included file was deleted or could no longer be read, or when it was replaced by an older one, although the next reload would fail or change the configuration.
+- **An unknown modification time is not 1970**: if the system does not tell the modification time of a configuration file, `config_file_mtime` in `GET /status` is `null`, and the metric `ferric.admin.config_mtime` is missing.
 
 #### Abuse protection
 

@@ -77,7 +77,7 @@ Ferric uses two runtimes:
 
 ## Configuration lifecycle
 
-- Adapters (`ConfigurationAdapter`) load `ServerConfiguration` from a source (file, database, or API). They return a `ConfigurationWatcher` plus `ConfigurationMetadata` (hash, modification time, and files). Ferric selects the adapter through `--config-adapter` or by file extension.
+- Adapters (`ConfigurationAdapter`) load `ServerConfiguration` from a source (file, database, or API). They return a `ConfigurationSource`, which can be watched for changes, plus `ConfigurationMetadata` (hash and files). Ferric selects the adapter through `--config-adapter` or by file extension.
 - Validators (`ConfigurationValidator`) run against each block. Scoped validators (`config_validator_scoped_key!(ns, name)`) run when a block selects a provider. For example, `tls { provider selfsigned }` runs the `tls.selfsigned` validator.
 - At runtime, handlers read `LayeredConfiguration`. It merges global, host, and location blocks, and a child value overrides a parent value.
 

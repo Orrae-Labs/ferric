@@ -14,8 +14,9 @@ pub(super) struct StatusResponse {
     pub observability_event_queue_len: u64,
     /// Content hash of the loaded configuration (xxh3 hex).
     pub config_file_hash: String,
-    /// Last modification time of the configuration source (epoch seconds).
-    pub config_file_mtime: u64,
+    /// Last modification time of the configuration source (epoch seconds), if
+    /// the system tells it.
+    pub config_file_mtime: Option<u64>,
     pub config_drift: bool,
     pub config_drift_hints_enabled: bool,
 }
@@ -23,13 +24,11 @@ pub(super) struct StatusResponse {
 impl StatusResponse {
     pub(super) fn from_global() -> Self {
         let loaded_configuration = ADMIN_METRICS.loaded_configuration();
-        let mtime_epoch = loaded_configuration.as_ref().map_or(0, |loaded| {
-            loaded
-                .metadata
-                .config_mtime
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs())
-        });
+        let mtime_epoch = loaded_configuration
+            .as_ref()
+            .and_then(|loaded| loaded.metadata.modified())
+            .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since_epoch| since_epoch.as_secs());
         let config_hash = loaded_configuration
             .map_or_else(String::new, |loaded| loaded.metadata.config_hash.clone());
 

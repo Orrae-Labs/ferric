@@ -6,8 +6,10 @@ edition = "2024"
 [dependencies]
 aws-lc-rs = { version = "1", features = ["bindgen"] }
 async-trait = "0.1"
+notify = "9.0"
+notify-debouncer-full = "0.8"
 parking_lot = "0.12"
-tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "sync", "time"] }
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 arc-swap = "1.9.0"
 tokio-util = "0.7.18"
@@ -29,6 +31,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
+tempfile = "3.27.0"
 tokio = { version = "1", features = ["macros", "test-util"] }
 
 [lints]

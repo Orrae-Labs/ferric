@@ -270,6 +270,8 @@ Ferric detects a change to a `.conf` file and reloads the configuration graceful
 ferric run --config-params 'watch=1;file=ferric.conf' --config-adapter ferricconf
 ```
 
+Included files count too, and so does a new or removed file that matches the pattern of an `include`, such as `conf.d/*.conf`. To turn `watch` on, use `1` or `true`. To turn it off, use `0` or `false`. Any other value is an error.
+
 On Unix, a `SIGHUP` signal also reloads it.
 
 Ferric accepts connections without a break during a reload. The ports and sockets that the new configuration still has stay open. Existing connections go on with the previous configuration, but only for a short time:
@@ -298,7 +300,7 @@ When Ferric starts, an HTTP, HTTPS or HTTP/3 port, a `unix` socket or an address
 
 With hot reload off (the default), Ferric still detects a changed configuration file that has not been loaded. This state is configuration drift: the running configuration may not match the file on disk.
 
-Ferric compares file modification times on a timer and does not re-parse the file. It emits a WARN log and sets the `ferric.admin.config_drift` gauge to `1`. When a reload resolves the drift, Ferric emits an INFO log and resets the gauge to `0`.
+Ferric compares file modification times on a timer and does not re-parse the files. A loaded file that is gone counts as changed. A new file that matches an `include` pattern does not count. It emits a WARN log and sets the `ferric.admin.config_drift` gauge to `1`. When a reload resolves the drift, Ferric emits an INFO log and resets the gauge to `0`.
 
 Drift hints are on by default. To disable them:
 

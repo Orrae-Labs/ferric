@@ -1116,15 +1116,11 @@ name = "ferric-config-ferricconf"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
- "async-trait",
  "ferric-core",
  "ferricconf",
  "glob",
- "notify",
- "notify-debouncer-full",
  "rustc-hash",
  "tempfile",
- "tokio",
  "xxhash-rust",
 ]
 
@@ -1133,12 +1129,9 @@ name = "ferric-config-json"
 version = "3.0.0-rc.11"
 dependencies = [
  "anyhow",
- "async-trait",
  "ferric-core",
- "notify",
- "notify-debouncer-full",
  "serde_json",
- "tokio",
+ "tempfile",
  "xxhash-rust",
 ]
 
@@ -1152,10 +1145,13 @@ dependencies = [
  "aws-lc-rs",
  "chrono",
  "core_affinity",
+ "notify",
+ "notify-debouncer-full",
  "parking_lot",
  "rustc-hash",
  "serde",
  "socket2",
+ "tempfile",
  "tokio",
  "tokio-util",
  "windows",

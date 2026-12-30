@@ -323,10 +323,10 @@ ferric validate -c myconfig.conf --config-adapter ferricconf
 
 Adapters implement the `ConfigurationAdapter` trait, which defines:
 
-- `adapt(params)`: loads and parses configuration, and returns a `ServerConfiguration` with a `ConfigurationWatcher`.
+- `adapt(params)`: loads and parses configuration, and returns a `ServerConfiguration` with a `ConfigurationSource`.
 - `file_extensions()`: lists the file extensions this adapter handles.
 
-The `ConfigurationWatcher` watches the configuration source and triggers hot reload when it changes.
+The `ConfigurationSource` starts a `ConfigurationWatcher`, which watches the source and triggers hot reload when it changes.
 
 A JSON configuration with no span information looks like this:
 

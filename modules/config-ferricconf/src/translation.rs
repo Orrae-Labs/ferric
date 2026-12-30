@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::error::{
     CrossFileHost, MAX_INCLUDE_DEPTH, PlainStringUse, SourcePosition, TranslationError,
 };
+use ferric_core::config::file_source::{ConfigurationFile, IncludedPaths};
 use ferric_core::config::{
     ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
     ServerConfigurationHostFilters, ServerConfigurationInterpolatedStringPart,
@@ -185,6 +186,9 @@ pub(crate) fn load_configuration(path: &Path) -> Result<LoadedSource, Translatio
     Ok(LoadedSource {
         statements,
         files: loader.loaded_files,
+        hash: loader.hasher.digest(),
+        included: loader.included,
+        include_patterns: loader.include_patterns,
     })
 }
 
@@ -195,13 +199,70 @@ pub(crate) fn load_configuration(path: &Path) -> Result<LoadedSource, Translatio
 pub(crate) struct LoadedSource {
     pub(crate) statements: Vec<SourceStatement>,
     /// Every file read, main file first, each listed once.
-    pub(crate) files: Vec<PathBuf>,
+    pub(crate) files: Vec<ConfigurationFile>,
+    /// Of the texts of the files, in their order.
+    pub(crate) hash: u64,
+    /// What the patterns matched.
+    pub(crate) included: IncludedPaths,
+    pub(crate) include_patterns: IncludePatterns,
+}
+
+/// The absolute glob patterns of the `include` directives.
+#[derive(Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct IncludePatterns(Vec<String>);
+
+impl IncludePatterns {
+    /// What the patterns match now.
+    pub(crate) fn find(&self) -> Result<IncludedPaths, TranslationError> {
+        let mut included = IncludedPaths::default();
+        for pattern in &self.0 {
+            included.files.extend(matching_paths(pattern)?);
+            included.directories.extend(pattern_directories(pattern)?);
+        }
+        Ok(included)
+    }
+}
+
+/// The directories in which a new entry can lead to a match of `pattern`: those that match
+/// its parents, up to the first parent without a wildcard that exists.
+fn pattern_directories(pattern: &str) -> Result<BTreeSet<PathBuf>, TranslationError> {
+    let mut directories = BTreeSet::new();
+    for parent in Path::new(pattern).ancestors().skip(1) {
+        let Some(parent) = parent.to_str().filter(|parent| !parent.is_empty()) else {
+            break;
+        };
+        let mut matches = matching_paths(parent)?;
+        matches.retain(|path| path.is_dir());
+        let is_end = !matches.is_empty() && !has_wildcard(parent);
+        directories.extend(matches);
+        if is_end {
+            break;
+        }
+    }
+    Ok(directories)
+}
+
+/// Whether a glob pattern has more than characters that [`glob::Pattern::escape`] has escaped.
+fn has_wildcard(pattern: &str) -> bool {
+    ["[[]", "[]]", "[?]", "[*]"]
+        .into_iter()
+        .fold(pattern.to_owned(), |rest, escaped| {
+            rest.replace(escaped, "")
+        })
+        .contains(['*', '?', '['])
 }
 
 #[derive(Default)]
 struct SourceLoader {
     include_stack: Vec<PathBuf>,
-    loaded_files: Vec<PathBuf>,
+    loaded_files: Vec<ConfigurationFile>,
+    hasher: xxhash_rust::xxh3::Xxh3Default,
+    include_patterns: IncludePatterns,
+    included: IncludedPaths,
 }
 
 impl SourceLoader {
@@ -225,14 +286,14 @@ impl SourceLoader {
             return Err(TranslationError::IncludeTooDeep { path });
         }
 
-        if !self.loaded_files.iter().any(|loaded| loaded == &path) {
-            self.loaded_files.push(path.clone());
-        }
-
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
+        let (file, text) = match ConfigurationFile::read(path.clone()) {
+            Ok(read) => read,
             Err(source) => return Err(TranslationError::ReadFile { path, source }),
         };
+        if !self.loaded_files.iter().any(|loaded| loaded.path() == path) {
+            self.loaded_files.push(file);
+            self.hasher.update(text.as_bytes());
+        }
         let config = match Config::from_str(&text) {
             Ok(config) => config,
             Err(source) => return Err(TranslationError::Parse { path, source }),
@@ -249,7 +310,14 @@ impl SourceLoader {
                     let is_pattern = include_path.contains(['*', '?', '['])
                         && !directory.join(&include_path).is_file();
                     let include_paths = if is_pattern {
-                        matching_paths(absolute_pattern(directory, include_path)?)?
+                        let pattern = absolute_pattern(directory, include_path)?;
+                        let paths = matching_paths(&pattern)?;
+                        self.included.files.extend(paths.iter().cloned());
+                        self.included
+                            .directories
+                            .extend(pattern_directories(&pattern)?);
+                        self.include_patterns.0.push(pattern);
+                        paths
                     } else {
                         // `load` reports a file that does not exist.
                         vec![directory.join(include_path)]
@@ -305,14 +373,17 @@ fn absolute_pattern(directory: &Path, pattern: String) -> Result<String, Transla
 
 /// The files that `pattern` matches, by name. There can be none, for example in an
 /// empty `conf.d` directory.
-fn matching_paths(pattern: String) -> Result<Vec<PathBuf>, TranslationError> {
-    let paths = match glob::glob(&pattern) {
-        Ok(paths) => paths,
-        Err(source) => return Err(TranslationError::IncludePattern { pattern, source }),
-    };
-    let mut paths = paths
+fn matching_paths(pattern: &str) -> Result<Vec<PathBuf>, TranslationError> {
+    let mut paths = glob::glob(pattern)
+        .map_err(|source| TranslationError::IncludePattern {
+            pattern: pattern.to_owned(),
+            source,
+        })?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|source| TranslationError::IncludeEntry { pattern, source })?;
+        .map_err(|source| TranslationError::IncludeEntry {
+            pattern: pattern.to_owned(),
+            source,
+        })?;
     paths.sort_unstable();
     Ok(paths)
 }

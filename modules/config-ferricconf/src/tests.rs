@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::error::{CrossFileHost, PlainStringUse, SourcePosition, TranslationError};
+use ferric_core::config::ServerConfiguration;
+use ferric_core::config::adapter::ConfigurationAdapterError;
 use ferric_core::config::{ServerConfigurationHostFilters, ServerConfigurationMatcherOperand};
 
 struct TestDir {
@@ -881,5 +883,59 @@ fn adapt_reads_escaped_braces_of_a_condition_as_text() {
         let (_, block) = &config.ports["http"][0].hosts[0];
         let operand = &block.matchers["m"].exprs[0].right;
         assert_eq!(format!("{operand:?}"), format!("{expected:?}"));
+    }
+}
+
+// Requirement: docs/configuration/fundamentals/syntax.md, "Hot reload": a new file that matches
+// an `include` counts as a change, also in a new directory that a wildcard matches.
+#[test]
+fn a_new_file_can_match_an_include_pattern() {
+    let dir = TestDir::new();
+    fs::create_dir(dir.path().join("sites")).unwrap();
+    let main = dir.write(
+        "ferric.conf",
+        "include \"conf.d/*.conf\"\ninclude \"sites/*/site.conf\"\nserver_id 1\n",
+    );
+    let load = || load_configuration(&main).unwrap();
+    let loaded = load();
+    assert!(loaded.included.files.is_empty());
+    assert_eq!(loaded.include_patterns.find().unwrap(), loaded.included);
+
+    // Neither pattern matches a file in the end, but the directories can get one.
+    for directory in ["conf.d", "sites/example"] {
+        let before = load();
+        fs::create_dir(dir.path().join(directory)).unwrap();
+        assert_ne!(before.include_patterns.find().unwrap(), before.included);
+        assert_eq!(load().included.files.len(), 0);
+    }
+    for file in ["conf.d/a.conf", "sites/example/site.conf"] {
+        let before = load();
+        dir.write("conf.d/not-matched", "");
+        assert_eq!(before.include_patterns.find().unwrap(), before.included);
+        let path = dir.write(file, "log_level 1\n");
+        let parent = fs::canonicalize(path.parent().unwrap()).unwrap();
+        assert!(before.included.directories.contains(&parent), "{file}");
+        assert_ne!(before.include_patterns.find().unwrap(), before.included);
+    }
+    assert_eq!(load().files.len(), 3);
+}
+
+// Requirement: `watch` is on or off, so a value that is neither is an error.
+#[test]
+fn an_unknown_watch_value_is_refused() {
+    let dir = TestDir::new();
+    let main = dir.write("ferric.conf", "server_id 1\n");
+    for (value, accepted) in [
+        ("1", true),
+        ("false", true),
+        ("yes", false),
+        ("TRUE", false),
+    ] {
+        let params = HashMap::from([
+            ("file".to_string(), main.display().to_string()),
+            ("watch".to_string(), value.to_string()),
+        ]);
+        let adapted = FerricConfConfigurationAdapter::new().adapt(&params);
+        assert_eq!(adapted.is_ok(), accepted, "{value}");
     }
 }

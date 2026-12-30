@@ -85,15 +85,16 @@ An error from `start` ends the process when the server starts. After a reload, t
 
 Read `SHUTDOWN_TOKEN` (from `core/src/shutdown.rs`) to handle a graceful stop. For a task that belongs to one configuration, call `CONFIGURATION_TOKEN.load_full()` in `register_modules` or `start` and end the task when that token is cancelled. This happens once another configuration has replaced the one of the task. `RELOAD_TOKEN` only requests a reload, which Ferric can still refuse, so don't stop work because of it.
 
-## `ConfigurationAdapter` and `ConfigurationWatcher`
+## `ConfigurationAdapter` and `ConfigurationSource`
 
-Traits: `ferric_core::config::adapter::{ConfigurationAdapter, ConfigurationWatcher}` (`core/src/config/adapter.rs`).
+Traits: `ferric_core::config::adapter::{ConfigurationAdapter, ConfigurationSource, ConfigurationWatcher}` (`core/src/config/adapter.rs`).
 
-- `adapt(&self, params: &HashMap<String,String>) -> AdaptResult` returns `(ServerConfiguration, Box<dyn ConfigurationWatcher>, ConfigurationMetadata)`.
+- `adapt(&self, params: &HashMap<String,String>) -> AdaptResult` returns `(ServerConfiguration, Box<dyn ConfigurationSource>, ConfigurationMetadata)`. It starts no thread or task, because `ferric daemon` forks after it.
 - `file_extensions() -> &'static [&'static str]` selects the adapter by file suffix.
-- The watcher implements `watch(&mut self) -> Future`.
+- `ConfigurationSource::watch(self: Box<Self>)` starts a `ConfigurationWatcher`, whose `watch(&mut self)` waits for a change. Ferric calls it once it uses the configuration. Return `Unwatched` for a source that is not watched.
+- `core/src/config/file_source.rs` has a `ConfigurationSource` for files.
 
-Drift detection uses `ConfigurationMetadata` (`config_hash`, `config_mtime`, `config_files`) and `ADMIN_METRICS.has_config_drift()`.
+Drift detection uses `ConfigurationMetadata` (`config_hash`, `config_files`) and `ADMIN_METRICS.has_config_drift()`.
 
 ## Configuration helpers
 

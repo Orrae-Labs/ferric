@@ -176,19 +176,15 @@ fn emit_runtime_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics)
 }
 
 fn emit_config_metrics(event_sink: &CompositeEventSink, metrics: &AdminMetrics) {
-    {
-        let mtime_epoch = metrics.loaded_configuration().map_or(0.0, |loaded| {
-            loaded
-                .metadata
-                .config_mtime
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0.0, |d| d.as_secs_f64())
-        });
-
+    let modified = metrics
+        .loaded_configuration()
+        .and_then(|loaded| loaded.metadata.modified())
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok());
+    if let Some(modified) = modified {
         event_sink.emit(Event::Metric(MetricEvent {
             name: "ferric.admin.config_mtime",
             attributes: vec![],
-            measurement: Measurement::Gauge(MetricValue::F64(mtime_epoch)),
+            measurement: Measurement::Gauge(MetricValue::F64(modified.as_secs_f64())),
             unit: Some("s"),
             description: Some(
                 "Last modification time of the configuration source (epoch seconds).",
@@ -258,6 +254,7 @@ mod tests {
     use std::time::SystemTime;
 
     use ferric_core::config::adapter::ConfigurationMetadata;
+    use ferric_core::config::file_source::ConfigurationFile;
     use ferric_observability::EventSink;
 
     use super::*;
@@ -278,11 +275,9 @@ mod tests {
     fn drift_is_logged_until_the_reload_that_resolves_it() {
         let file = std::env::temp_dir().join(format!("ferric-drift-{}", std::process::id()));
         std::fs::write(&file, "a").unwrap();
-        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
-        let load = |config_mtime| ConfigurationMetadata {
+        let load = || ConfigurationMetadata {
             config_hash: String::new(),
-            config_mtime,
-            config_files: vec![file.clone()],
+            config_files: vec![ConfigurationFile::read(file.clone()).unwrap().0],
         };
         let metrics = AdminMetrics::new();
         metrics
@@ -297,15 +292,20 @@ mod tests {
             summaries.try_iter().collect::<Vec<_>>()
         };
 
-        metrics.set_loaded_configuration(load(modified));
+        metrics.set_loaded_configuration(load());
         assert_eq!(step(), [""; 0]);
 
-        metrics.set_loaded_configuration(load(SystemTime::UNIX_EPOCH));
+        std::fs::File::options()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
         let before_reload = metrics.loaded_configuration().unwrap();
         assert_eq!(step(), ["Configuration drift detected"]);
         assert!(metrics.has_config_drift());
 
-        metrics.set_loaded_configuration(load(modified));
+        metrics.set_loaded_configuration(load());
         assert!(!metrics.has_config_drift());
         // A check of the old configuration that ends after the reload.
         assert!(before_reload.check_drift());

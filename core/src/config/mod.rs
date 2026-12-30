@@ -36,6 +36,7 @@
 
 pub mod adapter;
 mod duration;
+pub mod file_source;
 pub mod layer;
 mod macros;
 mod secret;

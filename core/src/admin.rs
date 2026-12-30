@@ -14,6 +14,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Instant, SystemTime};
 
 use crate::config::adapter::ConfigurationMetadata;
+use crate::config::file_source::ConfigurationFile;
 
 /// Metrics for the configuration reload process.
 #[non_exhaustive]
@@ -149,25 +150,15 @@ pub struct LoadedConfiguration {
 }
 
 impl LoadedConfiguration {
-    /// Compares the modification times of the files with the recorded one, and returns whether a
-    /// file has changed. [`AdminMetrics::has_config_drift`] tells the result as well.
+    /// Returns whether a file is gone or has another modification time than when it was read. [`AdminMetrics::has_config_drift`] tells the result as well.
     #[must_use]
     pub fn check_drift(&self) -> bool {
-        let has_drifted = has_config_drift(&self.metadata);
+        let has_drifted = self
+            .metadata
+            .config_files
+            .iter()
+            .any(ConfigurationFile::has_changed);
         self.has_drifted.store(has_drifted, Ordering::Relaxed);
         has_drifted
     }
-}
-
-fn has_config_drift(metadata: &ConfigurationMetadata) -> bool {
-    let mut latest_mtime = std::time::UNIX_EPOCH;
-    for file_path in &metadata.config_files {
-        if let Ok(m) = std::fs::metadata(file_path)
-            && let Ok(mtime) = m.modified()
-            && mtime > latest_mtime
-        {
-            latest_mtime = mtime;
-        }
-    }
-    latest_mtime != metadata.config_mtime
 }

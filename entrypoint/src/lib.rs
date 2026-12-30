@@ -1208,7 +1208,7 @@ fn load_modules_config(
     scoped_validator_registry: &ScopedValidators,
     module_registry: &Arc<Registry>,
 ) -> Result<LoadedConfiguration, Box<dyn std::error::Error>> {
-    let (config, watcher, metadata) = config_adapter
+    let (config, source, metadata) = config_adapter
         .adapt(config_adapter_params)
         .map_err(|e| anyhow::anyhow!("Failed to load configuration: {e}"))?;
     let config = Arc::new(config);
@@ -1232,6 +1232,9 @@ fn load_modules_config(
     for loader in loaders {
         loader.register_modules(module_registry.clone(), &mut modules, config.clone())?;
     }
+    let watcher = source
+        .watch()
+        .map_err(|e| anyhow::anyhow!("Failed to watch the configuration for changes: {e}"))?;
     load.accept();
 
     Ok((config, watcher, modules, metadata))
