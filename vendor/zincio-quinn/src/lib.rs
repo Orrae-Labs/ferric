@@ -78,7 +78,7 @@ use zincio::io::{AsyncReadPoll, AsyncWritePoll};
 use zincio::net::PollUdpSocket;
 
 use thread_bound::ThreadBound;
-use wakers::WriteWakers;
+use wakers::{WaiterId, WriteWakers};
 
 /// A [`quinn::Runtime`] implementation for the `zincio` async runtime.
 ///
@@ -188,7 +188,7 @@ impl AsyncUdpSocket for ZincioUdpSocket {
     #[inline]
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
         Box::pin(ZincioUdpPoller {
-            id: self.writers.new_id(),
+            waiter: self.writers.new_waiter(),
             socket: self,
         })
     }
@@ -240,13 +240,12 @@ impl AsyncUdpSocket for ZincioUdpSocket {
 
 struct ZincioUdpPoller {
     socket: Arc<ZincioUdpSocket>,
-    /// The identity of this poller among those of the socket
-    id: u64,
+    waiter: WaiterId,
 }
 
 impl Drop for ZincioUdpPoller {
     fn drop(&mut self) {
-        self.socket.writers.remove(self.id);
+        self.socket.writers.remove(self.waiter);
     }
 }
 
@@ -267,8 +266,8 @@ impl UdpPoller for ZincioUdpPoller {
             .io()?
             .poll_writable(&mut Context::from_waker(&waker));
         if result.is_pending() {
-            // As in `poll_recv`, the driver cannot wake the tasks before this.
-            writers.wait(self.id, cx);
+            // The driver runs on this thread, so it cannot have woken the tasks in between.
+            writers.wait(self.waiter, cx);
         }
         result
     }
