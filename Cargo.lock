@@ -1283,6 +1283,7 @@ dependencies = [
  "rand 0.10.4",
  "rasn",
  "rasn-pkix",
+ "regex",
  "rustc-hash",
  "rustls-pki-types",
  "tempfile",
@@ -1575,7 +1576,6 @@ dependencies = [
  "ferric-observability",
  "http",
  "http-body-util",
- "regex",
  "rustc-hash",
  "tokio",
 ]
@@ -1833,7 +1833,6 @@ dependencies = [
  "ferric-observability",
  "http",
  "http-body-util",
- "regex",
  "rustc-hash",
  "tokio",
 ]

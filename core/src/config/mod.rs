@@ -88,6 +88,31 @@ pub struct ServerConfiguration {
     pub ports: BTreeMap<String, Vec<ServerConfigurationPort>>,
 }
 
+impl ServerConfiguration {
+    /// The entries of `directive` in all blocks, those of nested blocks too, in no particular
+    /// order.
+    #[must_use]
+    pub fn entries_in_all_blocks(
+        &self,
+        directive: &str,
+    ) -> Vec<&ServerConfigurationDirectiveEntry> {
+        let hosts = self.ports.values().flatten().flat_map(|port| &port.hosts);
+        let mut blocks: Vec<_> = hosts.map(|(_, block)| block).collect();
+        blocks.push(&self.global_config);
+
+        let mut found = Vec::new();
+        while let Some(block) = blocks.pop() {
+            for (name, entries) in block.directives.iter() {
+                if name == directive {
+                    found.extend(entries);
+                }
+                blocks.extend(entries.iter().filter_map(|entry| entry.children.as_ref()));
+            }
+        }
+        found
+    }
+}
+
 /// Configuration for a specific port and its associated host blocks.
 ///
 /// Each port entry binds a port number (or inherits the protocol default)
@@ -573,8 +598,10 @@ impl<S: std::hash::BuildHasher> Variables for HashMap<String, String, S> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_DURATION, ServerConfigurationInterpolatedStringPart, ServerConfigurationMatcherOperand,
-        ServerConfigurationValue, Variables,
+        MAX_DURATION, ServerConfiguration, ServerConfigurationBlock,
+        ServerConfigurationDirectiveEntry, ServerConfigurationInterpolatedStringPart,
+        ServerConfigurationMatcherOperand, ServerConfigurationPort, ServerConfigurationValue,
+        Variables,
     };
 
     struct FixedVariables;
@@ -609,6 +636,49 @@ mod tests {
                 assert_eq!(operand == other, index == other_index);
             }
         }
+    }
+
+    #[test]
+    fn entries_are_found_in_all_blocks() {
+        let entry = |name: &str, children| {
+            let value = ServerConfigurationValue::String(name.to_string(), None);
+            ServerConfigurationDirectiveEntry {
+                args: vec![value],
+                children,
+                span: None,
+            }
+        };
+        let block = |directive: &str, entries| ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                std::iter::once((directive.to_string(), entries)).collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        let location = block("map", vec![entry("location", None)]);
+        let configuration = ServerConfiguration {
+            global_config: std::sync::Arc::new(block(
+                "map",
+                vec![entry("first", None), entry("second", None)],
+            )),
+            ports: [(
+                "http".to_string(),
+                vec![ServerConfigurationPort {
+                    port: None,
+                    hosts: vec![(
+                        super::ServerConfigurationHostFilters::default(),
+                        block("location", vec![entry("/", Some(location))]),
+                    )],
+                }],
+            )]
+            .into(),
+        };
+        let mut found: Vec<_> = configuration
+            .entries_in_all_blocks("map")
+            .into_iter()
+            .filter_map(|entry| entry.args.first()?.as_str())
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, ["first", "location", "second"]);
     }
 
     // Requirement: a client cannot change which group the configuration refers to.

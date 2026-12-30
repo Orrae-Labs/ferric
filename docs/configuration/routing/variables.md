@@ -33,6 +33,8 @@ The source is the name of a variable, or an interpolated string such as `"{{requ
 - a regex with variables. Write one that contains `{{` as a raw string, such as `r"a{{2}}"`.
 - a variable name that is not a letter followed by letters, digits, `_`, `-`, and single dots, or that starts with `request.`, `server.`, `remote.`, `auth.`, `trace.`, `mtls.`, or `env.`
 
+Ferric compiles the regular expressions when it loads the configuration, not for each request.
+
 ## `log_field`
 
 `log_field <field: string> <source: string>` maps a variable or interpolated value to a custom access log field. Ferric evaluates the field after it generates the response, so response-time variables are available. If several rules have the same field, the last one of the innermost block wins. The field name cannot have variables. Default: none.

@@ -131,6 +131,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **Breaking: `basic_auth` reads `Proxy-Authorization` for the forward proxy**: a client such as `curl -x http://user:password@proxy.example.com` could not log in, because `basic_auth` read only `Authorization`. For a request with a full URL, only `Proxy-Authorization` counts now, and a failed login gets a 407 instead of a 401. Such a request can now carry `Authorization` for the origin, and Ferric passes it on. A client that sent the credentials for the proxy in `Authorization` now gets a 407 and has to send them in `Proxy-Authorization`. For CONNECT requests, both headers work.
 
+#### Variable mapping
+
+- **Breaking: `$` in the result of a `map` regex works as in `rewrite`**: `$name`, `${name}` and `${1}` refer to groups, and `$$` is the character `$`, so that a result can have the text `$1`. In `$1a`, the group is now `1a`. A reference to a group that the pattern does not have is a configuration error. It stayed in the result as text before.
+
 ### Fixed
 
 #### Installation
@@ -1216,11 +1220,11 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`//` in the query stays**: a request for `/login?next=https://example.com` that a rule changed got the query `next=https:/example.com`. A rule that does not match no longer changes the slashes for the rules after it.
 - **`OPTIONS *` with `rewrite`**: Ferric answered it with `400`, also when no rule matches it.
 - **Invalid results name their rule**: a rewrite to a URL that is not valid, for example with a space, gave a `400` without a metric or a span attribute. `rewrite_log` now logs it, too.
+- **A group reference ends before a variable**: in the replacement of a `rewrite` such as `/$1{{request.header.x}}`, the first characters of the value counted as a part of the name of the group. With the value `a`, Ferric looked for a group `1a`, and the path lost what `$1` stands for. The same applied to `map`.
 
 #### Variable setting
 
 - **`set_var` and `log_field` of inner blocks win**: of several rules for one variable or field, the one of the outermost block won, so a `location` could not change a value of its host.
-- **A group reference ends before a variable**: in the replacement of a `rewrite` such as `/$1{{request.header.x}}`, the first characters of the value counted as a part of the name of the group. With the value `a`, Ferric looked for a group `1a`, and the path lost what `$1` stands for. The same applied to `map`.
 - **`value` can have variables**: `value "{{request.host}}"` set the variable to `1`. The source of `set_var` can now be an interpolated string, too.
 - **Rules that never worked are configuration errors**: Ferric ignored a `set_var` whose regex or variable name has a variable, and a `log_field` whose field name has one. It also accepted a source such as `request.path`, which is always empty, and variables such as `request.host`, which only Ferric sets.
 
@@ -1230,6 +1234,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Results of `exact` and `regex` can have variables**: Ferric ignored an entry whose result has one, such as `exact /a "{{request.host}}"`. A variable in a pattern or in the destination, which was ignored too, is now a configuration error.
 - **The longest wildcard wins**: each `*` and each character with a meaning in regular expressions, such as `.`, counted twice, so a shorter pattern could win. `*` now also matches line breaks.
 - **Typing errors in variable names are configuration errors**: a source such as `request.path` was always empty, and a destination such as `request.host` was never used.
+- **`map` and `set_var` compile their regular expressions once**: Ferric compiled every expression for every request. It now does so when it loads the configuration. An expression that is too large with `case_insensitive` is a configuration error, and no longer a rule that never applies.
+- **The span of `map` names all variables**: `ferric.map.variable` had only the last of several. The attribute is now `ferric.map.variables`, with all names separated by a comma and a space.
 
 #### JSON errors
 

@@ -4,11 +4,11 @@ use std::cmp::Reverse;
 
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::{
-    ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
-    ServerConfigurationInterpolatedStringPart, ServerConfigurationValue, Variables,
+    ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+    ServerConfigurationValue, Variables,
 };
+use ferric_http::regexes::RegexTable;
 use ferric_http::variables::resolve_source;
-use regex::RegexBuilder;
 
 #[derive(Clone, Copy)]
 #[expect(
@@ -65,11 +65,12 @@ pub(crate) const CASE_INSENSITIVE: &str = "case_insensitive";
 pub(crate) fn evaluate_map_directives(
     config: &LayeredConfiguration,
     variables: &impl Variables,
+    regexes: &RegexTable,
 ) -> Vec<(String, String)> {
     config
         .get_entries_in_application_order("map", true)
         .into_iter()
-        .filter_map(|entry| evaluate_map(entry, variables))
+        .filter_map(|entry| evaluate_map(entry, variables, regexes))
         .collect()
 }
 
@@ -77,6 +78,7 @@ pub(crate) fn evaluate_map_directives(
 fn evaluate_map(
     entry: &ServerConfigurationDirectiveEntry,
     variables: &impl Variables,
+    regexes: &RegexTable,
 ) -> Option<(String, String)> {
     let [source, destination] = entry.args.as_slice() else {
         return None;
@@ -86,7 +88,7 @@ fn evaluate_map(
     let source = resolve_source(source, variables).unwrap_or_default();
     let value = exact_match(block, &source, variables)
         .or_else(|| wildcard_match(block, &source, variables))
-        .or_else(|| regex_match(block, &source, variables))
+        .or_else(|| regex_match(block, &source, variables, regexes))
         .or_else(|| {
             block
                 .get_value(MapBlockDirective::Default.name())
@@ -164,74 +166,41 @@ fn regex_match(
     block: &ServerConfigurationBlock,
     source: &str,
     variables: &impl Variables,
+    regexes: &RegexTable,
 ) -> Option<String> {
     pattern_entries(block, MapBlockDirective::Regex).find_map(|(pattern, result, entry)| {
-        let is_case_insensitive = entry
-            .children
-            .as_ref()
-            .is_some_and(|options| options.get_flag(CASE_INSENSITIVE));
-        let regex = RegexBuilder::new(pattern)
-            .case_insensitive(is_case_insensitive)
-            .build()
-            .ok()?;
+        let regex = regexes.get(pattern, is_case_insensitive(entry))?;
         let captures = regex.captures(source)?;
-        match result {
-            ServerConfigurationValue::String(text, _) => Some(resolve_captures(text, &captures)),
-            ServerConfigurationValue::InterpolatedString(parts, _) => Some(
-                parts
-                    .iter()
-                    .map(|part| match part {
-                        ServerConfigurationInterpolatedStringPart::String(text) => {
-                            resolve_captures(text, &captures)
-                        }
-                        // The value can come from the client, so `$1` in it is text.
-                        ServerConfigurationInterpolatedStringPart::Variable(_) => {
-                            part.resolve(variables).into_owned()
-                        }
-                    })
-                    .collect(),
-            ),
-            ServerConfigurationValue::Number(..)
-            | ServerConfigurationValue::Float(..)
-            | ServerConfigurationValue::Boolean(..) => None,
-        }
+        let mut text = String::new();
+        captures.expand(&result.as_regex_replacement(variables)?, &mut text);
+        Some(text)
     })
 }
 
-/// Resolve capture group references ($1, $2, etc.) in the result value.
-fn resolve_captures(value: &str, captures: &regex::Captures) -> String {
-    let mut result = String::new();
-    let mut chars = value.chars().peekable();
+/// Whether a `regex` entry matches without regard to case.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn is_case_insensitive(entry: &ServerConfigurationDirectiveEntry) -> bool {
+    let options = entry.children.as_ref();
+    options.is_some_and(|options| options.get_flag(CASE_INSENSITIVE))
+}
 
-    while let Some(c) = chars.next() {
-        if c == '$' {
-            let mut num_str = String::new();
-            while let Some(&d) = chars.peek() {
-                if d.is_ascii_digit() {
-                    num_str.push(d);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            if let Ok(idx) = num_str.parse::<usize>() {
-                if let Some(m) = captures.get(idx) {
-                    result.push_str(m.as_str());
-                } else {
-                    // Capture group doesn't exist, keep reference literally
-                    result.push('$');
-                    result.push_str(&num_str);
-                }
-            } else {
-                result.push('$');
-                result.push_str(&num_str);
-            }
-        } else {
-            result.push(c);
-        }
-    }
-
-    result
+/// The regular expressions of all `map` blocks, and whether each matches without regard to case.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn configured_patterns(
+    configuration: &ServerConfiguration,
+) -> impl Iterator<Item = (&str, bool)> {
+    configuration
+        .entries_in_all_blocks("map")
+        .into_iter()
+        .filter_map(|entry| entry.children.as_ref())
+        .flat_map(|block| pattern_entries(block, MapBlockDirective::Regex))
+        .map(|(pattern, _, entry)| (pattern, is_case_insensitive(entry)))
 }
 
 #[cfg(test)]

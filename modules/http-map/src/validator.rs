@@ -1,11 +1,15 @@
 use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
 };
-use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_core::config::{
+    ServerConfigurationBlock, ServerConfigurationInterpolatedStringPart, ServerConfigurationValue,
+};
+use ferric_http::regexes::{compile, unknown_group};
 use ferric_http::variables::{check_custom_name, check_source};
-use regex::Regex;
 
-use crate::config::{CASE_INSENSITIVE, MapBlockDirective, UnknownMapBlockDirective};
+use crate::config::{
+    CASE_INSENSITIVE, MapBlockDirective, UnknownMapBlockDirective, is_case_insensitive,
+};
 
 /// Validator for `map` configuration.
 #[derive(Default)]
@@ -172,15 +176,38 @@ impl MapValidator {
             .with_span(entry_span(entry)));
         }
 
-        if let Err(e) = Regex::new(pattern_text) {
-            return Err(ConfigurationValidationError::from(format!(
-                "Invalid `regex` inside map block — failed to compile regular expression: {e}"
-            ))
-            .with_span(pattern.span().cloned()));
-        }
-
         if let Some(ref children) = entry.children {
             Self::validate_regex_block_options(children)?;
+        }
+
+        let regex = compile(pattern_text, is_case_insensitive(entry)).map_err(|error| {
+            ConfigurationValidationError::from(format!(
+                "Invalid `regex` inside map block: failed to compile regular expression: {error}"
+            ))
+            .with_span(pattern.span().cloned())
+        })?;
+        let texts: Vec<&str> = match result {
+            ServerConfigurationValue::InterpolatedString(parts, _) => parts
+                .iter()
+                .filter_map(|part| match part {
+                    ServerConfigurationInterpolatedStringPart::String(text) => Some(text.as_str()),
+                    ServerConfigurationInterpolatedStringPart::Variable(_) => None,
+                })
+                .collect(),
+            ServerConfigurationValue::String(text, _) => vec![text.as_str()],
+            // Refused above.
+            ServerConfigurationValue::Number(..)
+            | ServerConfigurationValue::Float(..)
+            | ServerConfigurationValue::Boolean(..) => Vec::new(),
+        };
+        if let Some(group) = texts
+            .into_iter()
+            .find_map(|text| unknown_group(&regex, text))
+        {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `regex` inside map block: the pattern has no group `{group}`. Write `${{1}}` if text follows the number of a group, and `$$` for the character itself"
+            ))
+            .with_span(entry_span(entry)));
         }
 
         Ok(())
@@ -201,5 +228,39 @@ impl MapValidator {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ferric_core::config::ServerConfigurationDirectiveEntry;
+
+    use super::*;
+
+    // Requirement (map.md): a reference to a group that the pattern does not have is an error.
+    #[test]
+    fn a_result_refers_to_groups_of_its_pattern() {
+        let text = |text: &str| ServerConfigurationInterpolatedStringPart::String(text.to_owned());
+        let variable = ServerConfigurationInterpolatedStringPart::Variable("a".to_owned());
+        for (result, is_valid) in [
+            (vec![text("$0$1${name}$$3 $")], true),
+            (vec![text("$1"), variable.clone(), text("a")], true),
+            (vec![text("$3")], false),
+            (vec![text("$1a")], false),
+            (vec![text("a"), variable, text("$other")], false),
+        ] {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: vec![
+                    ServerConfigurationValue::String("(a)(?P<name>b)".to_owned(), None),
+                    ServerConfigurationValue::InterpolatedString(result.clone(), None),
+                ],
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            assert_eq!(
+                MapValidator::validate_regex_entry(&entry).is_ok(),
+                is_valid,
+                "{result:?}"
+            );
+        }
     }
 }

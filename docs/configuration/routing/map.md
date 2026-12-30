@@ -18,11 +18,11 @@ The destination name starts with a letter and has letters, digits, `_`, `-`, and
 | ------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------- | ------------ |
 | `default`     | `<value: string>`                    | Fallback value when no entry matches the source.                                                   | Empty string |
 | `exact`       | `<pattern: string> <result: string>` | Exact string match, or wildcard match when the pattern contains `*`.                               | None         |
-| `regex`       | `<pattern: string> <result: string>` | Regular expression match. Capture groups are available in the result as `$1`, `$2`, and so on.    | None         |
+| `regex`       | `<pattern: string> <result: string>` | Regular expression match. Capture groups are available in the result as `$1`, `$2`, and so on. | None         |
 
 If the source variable has no value, for example because the request does not have the header, the source is an empty string, as in NGINX. `exact "" <result>` matches it. A source such as `request.path`, which looks like a built-in variable but is none, is a configuration error.
 
-The results and `default` can contain variable interpolations (`{{name}}`), which Ferric resolves for each request. `$1` in the value of a variable is plain text. Patterns are constant: a pattern with a variable, or a regular expression that is not valid, is a configuration error. Write a regular expression that contains `{{` as a raw string, such as `r"a{{2}}"`.
+The results and `default` can contain variable interpolations (`{{name}}`), which Ferric resolves for each request. `$1` in the value of a variable is plain text. Patterns are constant: a pattern with a variable, or a regular expression that is not valid, is a configuration error. Ferric compiles the regular expressions when it loads the configuration. Write a regular expression that contains `{{` as a raw string, such as `r"a{{2}}"`.
 
 ### `regex` options
 
@@ -85,7 +85,7 @@ http * {
 }
 ```
 
-A request to `/users/42` sets `user_id` to `42`. If the pattern has no capture groups, or the referenced group does not exist, Ferric keeps the reference literally, for example `$1`.
+A request to `/users/42` sets `user_id` to `42`. `$0` is the whole match, and `$name` or `${name}` is the group `(?P<name>...)`. If a letter, a digit, or `_` follows the number, write it in braces, because `$1a` is a group with the name `1a`: `${1}a`. A group that takes no part in the match is empty. A reference to a group that the pattern does not have is a configuration error. For the character `$` in front of a letter or digit, write `$$`: the result `$$1` is the text `$1`.
 
 ### Match case-insensitively
 
@@ -170,5 +170,5 @@ The map stage sets these attributes on its `ferric.stage.map` span:
 
 | Attribute             | Type   | Description                                     |
 | --------------------- | ------ | ----------------------------------------------- |
-| `ferric.map.variable` | string | The variable name that Ferric maps.             |
+| `ferric.map.variables` | string | The variables that the maps set, separated by a comma and a space. |
 | `ferric.map.edited`   | bool   | Whether the mapping changed the variable value. |

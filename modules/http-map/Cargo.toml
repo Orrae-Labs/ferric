@@ -6,11 +6,10 @@ edition = "2024"
 [dependencies]
 rustc-hash = "2.1"
 async-trait = "0.1"
-regex = "1.13.1"
 http = "1"
 
 ferric-core = { path = "../../core" }
-ferric-http = { path = "../../types/http" }
+ferric-http = { path = "../../types/http", features = ["regexes"] }
 ferric-observability = { path = "../../types/observability" }
 
 [dev-dependencies]

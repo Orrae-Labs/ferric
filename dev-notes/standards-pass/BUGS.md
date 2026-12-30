@@ -42,7 +42,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-http-map
 
-- `modules/http-map/src/config.rs:147` (medium confidence): This hand-rolls the `$N` replacement grammar that the locked regex crate already implements (Captures::expand, regex-1.13.2/src/regex/string.rs:1885-1935). The hand-rolled version cannot write a literal `$1` (expand has `$$`), does not support named groups or `${1}a`, and keeps an unmatched reference literally, where expand gives an empty string. The contract is undocumented and untested on either side of the boundary.
 
 
 

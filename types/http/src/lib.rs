@@ -33,6 +33,8 @@ pub mod forwarding;
 #[cfg(feature = "mtls")]
 pub mod mtls;
 pub mod path;
+#[cfg(feature = "regexes")]
+pub mod regexes;
 pub mod span;
 pub mod status;
 pub mod trace_context;

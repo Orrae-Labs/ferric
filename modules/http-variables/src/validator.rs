@@ -2,9 +2,10 @@ use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
 };
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationValue};
+use ferric_http::regexes::compile;
 use ferric_http::variables::{check_custom_name, check_source};
 
-use crate::config::{SetVarOption, UnknownSetVarOption};
+use crate::config::{SetVarOption, UnknownSetVarOption, is_on};
 
 #[derive(Default)]
 #[expect(
@@ -59,12 +60,13 @@ impl VariablesValidator {
             )
             .with_span(entry_span(entry)));
         };
-        if let Err(e) = regex::Regex::new(pattern) {
-            return Err(ConfigurationValidationError::from(format!(
-                "Invalid `set_var` — failed to compile regular expression: {e}"
+        let is_case_insensitive = is_on(entry, SetVarOption::CaseInsensitive);
+        compile(pattern, is_case_insensitive).map_err(|error| {
+            ConfigurationValidationError::from(format!(
+                "Invalid `set_var`: failed to compile regular expression: {error}"
             ))
-            .with_span(regex.span().cloned()));
-        }
+            .with_span(regex.span().cloned())
+        })?;
         check_custom_name(variable).map_err(|error| {
             ConfigurationValidationError::from(format!("Invalid variable of `set_var`: {error}"))
                 .with_span(entry_span(entry))

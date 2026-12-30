@@ -19,14 +19,20 @@ use ferric_core::registry::RegistryBuilder;
 use ferric_core::registry::StageConstraint;
 use ferric_http::HttpContext;
 use ferric_http::access_log::{CustomAccessLogField, custom_access_log_fields};
+use ferric_http::regexes::ConfiguredRegexes;
 use ferric_http::span::HttpContextSpanExt;
 use ferric_observability::TraceAttributeValue;
 
-use crate::config::{SetVarOption, evaluate_log_field_rules, evaluate_set_var_rules};
+use crate::config::{
+    SetVarOption, configured_patterns, evaluate_log_field_rules, evaluate_set_var_rules,
+};
 use crate::validator::VariablesValidator;
 
 #[derive(Default)]
-pub struct HttpVariablesModuleLoader;
+pub struct HttpVariablesModuleLoader {
+    /// Shared with the stages, which stay the same when a configuration is loaded.
+    regexes: Arc<ConfiguredRegexes>,
+}
 
 impl ModuleLoader for HttpVariablesModuleLoader {
     fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
@@ -100,12 +106,30 @@ impl ModuleLoader for HttpVariablesModuleLoader {
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        registry.with_stage::<HttpContext, _>(|| Arc::new(VariablesStage))
+        let regexes = Arc::clone(&self.regexes);
+        registry.with_stage::<HttpContext, _>(move || {
+            Arc::new(VariablesStage {
+                regexes: Arc::clone(&regexes),
+            })
+        })
+    }
+
+    fn register_modules(
+        &mut self,
+        _registry: Arc<ferric_core::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.regexes.load(configured_patterns(&config))?;
+        Ok(())
     }
 }
 
 /// Pipeline stage that evaluates `set_var` and `log_field` directives.
-struct VariablesStage;
+#[derive(Default)]
+struct VariablesStage {
+    regexes: Arc<ConfiguredRegexes>,
+}
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for VariablesStage {
@@ -131,7 +155,7 @@ impl Stage<HttpContext> for VariablesStage {
     }
 
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        let mappings = evaluate_set_var_rules(&ctx.configuration, ctx);
+        let mappings = evaluate_set_var_rules(&ctx.configuration, ctx, &self.regexes.current());
         let set_count = mappings.len();
         for (name, value) in mappings {
             ctx.variables.insert(name, value);
@@ -274,7 +298,7 @@ mod tests {
     async fn sets_variable_on_match() {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "is_pdf", None);
         let mut ctx = make_test_context("/doc.pdf", Some(config));
-        let stage = VariablesStage;
+        let stage = VariablesStage::default();
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.variables.get("is_pdf"), Some(&"1".to_string()));
     }
@@ -283,7 +307,7 @@ mod tests {
     async fn does_not_set_variable_on_no_match() {
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "is_pdf", None);
         let mut ctx = make_test_context("/doc.txt", Some(config));
-        let stage = VariablesStage;
+        let stage = VariablesStage::default();
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert!(!ctx.variables.contains_key("is_pdf"));
     }
@@ -293,7 +317,7 @@ mod tests {
         let block = make_set_var_block(Some("document"), None, None);
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "file_type", Some(block));
         let mut ctx = make_test_context("/file.pdf", Some(config));
-        let stage = VariablesStage;
+        let stage = VariablesStage::default();
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(
             ctx.variables.get("file_type"),
@@ -306,7 +330,7 @@ mod tests {
         let block = make_set_var_block(None, Some(true), None);
         let config = make_set_var_config("request.uri.path", r"\.PDF$", "is_pdf", Some(block));
         let mut ctx = make_test_context("/doc.pdf", Some(config));
-        let stage = VariablesStage;
+        let stage = VariablesStage::default();
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.variables.get("is_pdf"), Some(&"1".to_string()));
     }
@@ -315,7 +339,7 @@ mod tests {
     async fn case_sensitive_no_match() {
         let config = make_set_var_config("request.uri.path", r"\.PDF$", "is_pdf", None);
         let mut ctx = make_test_context("/doc.pdf", Some(config));
-        let stage = VariablesStage;
+        let stage = VariablesStage::default();
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert!(!ctx.variables.contains_key("is_pdf"));
     }
@@ -325,7 +349,7 @@ mod tests {
         let block = make_set_var_block(None, None, Some(true));
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "not_pdf", Some(block));
         let mut ctx = make_test_context("/doc.txt", Some(config));
-        let stage = VariablesStage;
+        let stage = VariablesStage::default();
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.variables.get("not_pdf"), Some(&"1".to_string()));
     }
@@ -335,7 +359,7 @@ mod tests {
         let block = make_set_var_block(None, None, Some(true));
         let config = make_set_var_config("request.uri.path", r"\.pdf$", "not_pdf", Some(block));
         let mut ctx = make_test_context("/doc.pdf", Some(config));
-        let stage = VariablesStage;
+        let stage = VariablesStage::default();
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert!(!ctx.variables.contains_key("not_pdf"));
     }
@@ -345,7 +369,7 @@ mod tests {
         let config = make_set_var_config("remote.ip", r"^192\.168\.", "is_local", None);
         let mut ctx = make_test_context("/any", Some(config));
         ctx.remote_address = Some("192.168.1.100:12345".parse().unwrap());
-        let stage = VariablesStage;
+        let stage = VariablesStage::default();
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.variables.get("is_local"), Some(&"1".to_string()));
     }
@@ -359,7 +383,7 @@ mod tests {
             req.headers_mut()
                 .insert("user-agent", "Mozilla/5.0".parse().unwrap());
         }
-        let stage = VariablesStage;
+        let stage = VariablesStage::default();
         assert_eq!(stage.run(&mut ctx).await.unwrap(), StageOutcome::Continue);
         assert_eq!(ctx.variables.get("is_browser"), Some(&"1".to_string()));
     }
@@ -398,7 +422,10 @@ mod tests {
             None,
         )]);
         let mut ctx = make_test_context("/doc.pdf", Some(config));
-        VariablesStage.run_inverse(&mut ctx).await.unwrap();
+        VariablesStage::default()
+            .run_inverse(&mut ctx)
+            .await
+            .unwrap();
         assert_eq!(string_log_field(&mut ctx, "path"), Some("/doc.pdf"));
     }
 
@@ -417,7 +444,10 @@ mod tests {
             None,
         )]);
         let mut ctx = make_test_context("/doc.pdf", Some(config));
-        VariablesStage.run_inverse(&mut ctx).await.unwrap();
+        VariablesStage::default()
+            .run_inverse(&mut ctx)
+            .await
+            .unwrap();
         assert_eq!(string_log_field(&mut ctx, "path"), Some("path=/doc.pdf"));
     }
 
@@ -442,7 +472,10 @@ mod tests {
             ),
         ]);
         let mut ctx = make_test_context("/doc.pdf", Some(config));
-        VariablesStage.run_inverse(&mut ctx).await.unwrap();
+        VariablesStage::default()
+            .run_inverse(&mut ctx)
+            .await
+            .unwrap();
         assert!(!custom_access_log_fields(&mut ctx).contains_key("missing"));
         assert_eq!(string_log_field(&mut ctx, "path"), Some("/doc.pdf"));
     }
@@ -507,7 +540,7 @@ mod tests {
         args[1] = make_value_string("(");
         let error = validate("set_var", make_entry(args, None)).unwrap_err();
         assert!(
-            error.starts_with("Invalid `set_var` — failed to compile regular expression: "),
+            error.starts_with("Invalid `set_var`: failed to compile regular expression: "),
             "{error}"
         );
     }
@@ -626,7 +659,7 @@ mod tests {
         );
         let config = make_set_var_config("request.uri.path", "a", "x", Some(block));
         let mut ctx = make_test_context("/a", Some(config));
-        VariablesStage.run(&mut ctx).await.unwrap();
+        VariablesStage::default().run(&mut ctx).await.unwrap();
         assert_eq!(ctx.variables.get("x").map(String::as_str), Some("/a"));
     }
 
@@ -660,9 +693,12 @@ mod tests {
             config.add_layer(Arc::new(layer));
         }
         let mut ctx = make_test_context("/a", Some(config));
-        VariablesStage.run(&mut ctx).await.unwrap();
+        VariablesStage::default().run(&mut ctx).await.unwrap();
         assert_eq!(ctx.variables.get("x").map(String::as_str), Some("location"));
-        VariablesStage.run_inverse(&mut ctx).await.unwrap();
+        VariablesStage::default()
+            .run_inverse(&mut ctx)
+            .await
+            .unwrap();
         assert_eq!(string_log_field(&mut ctx, "scope"), Some("location"));
     }
 }

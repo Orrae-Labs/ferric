@@ -8,7 +8,7 @@
 mod config;
 mod validator;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ferric_core::loader::ModuleLoader;
@@ -16,14 +16,18 @@ use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
 use ferric_core::registry::RegistryBuilder;
 use ferric_core::registry::StageConstraint;
 use ferric_http::HttpContext;
+use ferric_http::regexes::ConfiguredRegexes;
 use ferric_http::span::HttpContextSpanExt;
 use ferric_observability::TraceAttributeValue;
 
-use crate::config::evaluate_map_directives;
+use crate::config::{configured_patterns, evaluate_map_directives};
 use crate::validator::MapValidator;
 
 #[derive(Default)]
-pub struct HttpMapModuleLoader;
+pub struct HttpMapModuleLoader {
+    /// Shared with the stages, which stay the same when a configuration is loaded.
+    regexes: Arc<ConfiguredRegexes>,
+}
 
 impl ModuleLoader for HttpMapModuleLoader {
     fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
@@ -102,12 +106,30 @@ impl ModuleLoader for HttpMapModuleLoader {
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        registry.with_stage::<HttpContext, _>(|| Arc::new(MapStage))
+        let regexes = Arc::clone(&self.regexes);
+        registry.with_stage::<HttpContext, _>(move || {
+            Arc::new(MapStage {
+                regexes: Arc::clone(&regexes),
+            })
+        })
+    }
+
+    fn register_modules(
+        &mut self,
+        _registry: Arc<ferric_core::registry::Registry>,
+        _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
+        config: Arc<ferric_core::config::ServerConfiguration>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.regexes.load(configured_patterns(&config))?;
+        Ok(())
     }
 }
 
 /// Pipeline stage that evaluates `map` directives and populates destination variables.
-struct MapStage;
+#[derive(Default)]
+struct MapStage {
+    regexes: Arc<ConfiguredRegexes>,
+}
 
 #[async_trait::async_trait(?Send)]
 impl Stage<HttpContext> for MapStage {
@@ -132,13 +154,15 @@ impl Stage<HttpContext> for MapStage {
 
     #[inline]
     async fn run(&self, ctx: &mut HttpContext) -> Result<StageOutcome, PipelineError> {
-        let mappings = evaluate_map_directives(&ctx.configuration, ctx);
+        let mappings = evaluate_map_directives(&ctx.configuration, ctx, &self.regexes.current());
         let edited = !mappings.is_empty();
-        for (name, value) in mappings {
-            ctx.variables.insert(name.clone(), value);
+        let names: BTreeSet<&str> = mappings.iter().map(|(name, _)| name.as_str()).collect();
+        let names = names.into_iter().collect::<Vec<_>>().join(", ");
+        if edited {
             ctx.get_span_attributes()
-                .insert("ferric.map.variable", TraceAttributeValue::String(name));
+                .insert("ferric.map.variables", TraceAttributeValue::String(names));
         }
+        ctx.variables.extend(mappings);
         ctx.get_span_attributes()
             .insert("ferric.map.edited", TraceAttributeValue::Bool(edited));
         Ok(StageOutcome::Continue)
@@ -293,10 +317,27 @@ mod tests {
             vec![],
         );
         let mut ctx = make_test_context("/api", Some(config));
-        let stage = MapStage;
+        let stage = MapStage::default();
         let result = stage.run(&mut ctx).await.unwrap();
         assert_eq!(result, StageOutcome::Continue);
         assert_eq!(ctx.variables.get("category"), Some(&"api".to_string()));
+    }
+
+    // Requirement (map.md): the span names every variable that a map sets.
+    #[tokio::test]
+    async fn the_span_names_all_variables() {
+        let mut config = LayeredConfiguration::new();
+        for name in ["second", "first", "second"] {
+            let source = make_value_string("request.uri.path");
+            config.add_layer(make_map_layer(source, name, None, vec![], vec![]));
+        }
+        let mut ctx = make_test_context("/", Some(config));
+        MapStage::default().run(&mut ctx).await.unwrap();
+        let names = ctx.get_span_attributes().get("ferric.map.variables");
+        assert_eq!(
+            names.and_then(TraceAttributeValue::as_str),
+            Some("first, second")
+        );
     }
 
     // Requirement (map.md): the innermost scope wins for one destination.
@@ -313,7 +354,7 @@ mod tests {
             ));
         }
         let mut ctx = make_test_context("/", Some(config));
-        MapStage.run(&mut ctx).await.unwrap();
+        MapStage::default().run(&mut ctx).await.unwrap();
         assert_eq!(ctx.variables.get("category"), Some(&"location".to_string()));
     }
 
@@ -330,7 +371,7 @@ mod tests {
             vec![],
         );
         let mut ctx = make_test_context("/api/users", Some(config));
-        let stage = MapStage;
+        let stage = MapStage::default();
         let result = stage.run(&mut ctx).await.unwrap();
         assert_eq!(result, StageOutcome::Continue);
         assert_eq!(ctx.variables.get("category"), Some(&"api".to_string()));
@@ -352,7 +393,7 @@ mod tests {
             )],
         );
         let mut ctx = make_test_context("/users/42", Some(config));
-        let stage = MapStage;
+        let stage = MapStage::default();
         let result = stage.run(&mut ctx).await.unwrap();
         assert_eq!(result, StageOutcome::Continue);
         assert_eq!(ctx.variables.get("user_id"), Some(&"42".to_string()));
@@ -371,7 +412,7 @@ mod tests {
             vec![],
         );
         let mut ctx = make_test_context("/blog", Some(config));
-        let stage = MapStage;
+        let stage = MapStage::default();
         let _ = stage.run(&mut ctx).await.unwrap();
         assert_eq!(
             ctx.variables.get("category"),
@@ -392,7 +433,7 @@ mod tests {
             vec![],
         );
         let mut ctx = make_test_context("/blog", Some(config));
-        let stage = MapStage;
+        let stage = MapStage::default();
         let _ = stage.run(&mut ctx).await.unwrap();
         assert_eq!(ctx.variables.get("category"), Some(&String::new()));
     }
@@ -443,7 +484,7 @@ mod tests {
         }));
 
         let mut ctx = make_test_context("/API/USERS", Some(config));
-        let stage = MapStage;
+        let stage = MapStage::default();
         let _ = stage.run(&mut ctx).await.unwrap();
         assert_eq!(ctx.variables.get("category"), Some(&"api".to_string()));
     }
@@ -460,7 +501,7 @@ mod tests {
         ));
         let mut ctx = make_test_context("/api", Some(config));
         assert_eq!(
-            MapStage.run(&mut ctx).await.unwrap(),
+            MapStage::default().run(&mut ctx).await.unwrap(),
             StageOutcome::Continue
         );
         assert_eq!(
@@ -484,7 +525,7 @@ mod tests {
         ));
         let mut ctx = make_test_context("/blog", Some(config));
         assert_eq!(
-            MapStage.run(&mut ctx).await.unwrap(),
+            MapStage::default().run(&mut ctx).await.unwrap(),
             StageOutcome::Continue
         );
         assert_eq!(
@@ -504,7 +545,7 @@ mod tests {
         );
         let mut ctx = make_test_context("/api/users", Some(config));
         assert_eq!(
-            MapStage.run(&mut ctx).await.unwrap(),
+            MapStage::default().run(&mut ctx).await.unwrap(),
             StageOutcome::Continue
         );
         assert_eq!(
@@ -524,7 +565,7 @@ mod tests {
         );
         let mut ctx = make_test_context("/api/v2/users", Some(config));
         assert_eq!(
-            MapStage.run(&mut ctx).await.unwrap(),
+            MapStage::default().run(&mut ctx).await.unwrap(),
             StageOutcome::Continue
         );
         assert_eq!(
@@ -562,7 +603,7 @@ mod tests {
             let mut ctx = make_test_context("/", Some(config));
             ctx.variables
                 .insert("source".to_string(), "...abcd".to_string());
-            MapStage.run(&mut ctx).await.unwrap();
+            MapStage::default().run(&mut ctx).await.unwrap();
             assert_eq!(
                 ctx.variables.get("category").map(String::as_str),
                 Some(expected)
@@ -604,7 +645,7 @@ mod tests {
             let config =
                 make_map_config("request.uri.path", "x", None, exact_entries, regex_entries);
             let mut ctx = make_test_context(path, Some(config));
-            MapStage.run(&mut ctx).await.unwrap();
+            MapStage::default().run(&mut ctx).await.unwrap();
             assert_eq!(ctx.variables.get("x").map(String::as_str), Some(expected));
         }
     }
@@ -675,7 +716,7 @@ mod tests {
         );
         let mut ctx = make_test_context("/api/users", Some(config));
         assert_eq!(
-            MapStage.run(&mut ctx).await.unwrap(),
+            MapStage::default().run(&mut ctx).await.unwrap(),
             StageOutcome::Continue
         );
         assert_eq!(
@@ -684,8 +725,9 @@ mod tests {
         );
     }
 
+    // Requirement (map.md): a result can have the text `$1`, and `${1}` ends before a letter.
     #[tokio::test]
-    async fn missing_capture_group_is_kept_literally() {
+    async fn a_result_can_contain_a_dollar_sign() {
         let config = make_map_config(
             "request.uri.path",
             "user_id",
@@ -694,19 +736,19 @@ mod tests {
             vec![make_map_entry(
                 vec![
                     make_value_string("^/users/([0-9]+)"),
-                    make_value_string("$1-$2"),
+                    make_value_string("$$1 ${1}a"),
                 ],
                 None,
             )],
         );
         let mut ctx = make_test_context("/users/42", Some(config));
         assert_eq!(
-            MapStage.run(&mut ctx).await.unwrap(),
+            MapStage::default().run(&mut ctx).await.unwrap(),
             StageOutcome::Continue
         );
         assert_eq!(
             ctx.variables.get("user_id").map(String::as_str),
-            Some("42-$2")
+            Some("$1 42a")
         );
     }
 }
