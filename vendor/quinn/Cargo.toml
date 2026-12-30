@@ -25,8 +25,6 @@ features = [
     "rustls-aws-lc-rs",
     "rustls-ring",
     "runtime-tokio",
-    "runtime-async-std",
-    "runtime-smol",
     "log",
     "rustls-log",
 ]
@@ -56,14 +54,6 @@ log = [
 platform-verifier = ["proto/platform-verifier"]
 qlog = ["proto/qlog"]
 ring = ["proto/ring"]
-runtime-async-std = [
-    "async-io",
-    "async-std",
-]
-runtime-smol = [
-    "async-io",
-    "smol",
-]
 runtime-tokio = [
     "tokio/time",
     "tokio/rt",
@@ -103,14 +93,6 @@ name = "post_quantum"
 path = "tests/post_quantum.rs"
 required-features = ["__rustls-post-quantum-test"]
 
-[dependencies.async-io]
-version = "2"
-optional = true
-
-[dependencies.async-std]
-version = "1.11"
-optional = true
-
 [dependencies.bytes]
 version = "1"
 
@@ -134,10 +116,6 @@ version = "0.23.5"
 features = ["std"]
 optional = true
 default-features = false
-
-[dependencies.smol]
-version = "2"
-optional = true
 
 [dependencies.thiserror]
 version = "2.0.3"
