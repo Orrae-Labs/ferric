@@ -720,11 +720,11 @@ async fn test_acme_tls_alpn_01() {
 #[tokio::test]
 async fn test_acme_broken_cache() {
     // Requirement: a cache that cannot be written does not stop issuance.
-    // Ferric runs as `nobody` in the test image, which has no access to /root.
+    // Ferric runs as `nobody` in the test image, which can only read /usr.
     let ferric_log = test_acme_common(
         Challenge::Http01,
         "ferric-brokencache",
-        "/root/cache",
+        "/usr/ferric-cache",
         "",
         CsrConfig::Unspecified,
     )
