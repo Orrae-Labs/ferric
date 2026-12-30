@@ -492,3 +492,63 @@ fn stateless_reset_after_failed_migration() {
         ))
     );
 }
+
+/// RFC 9002 section 6.2.2.1: a client sets the timer until the server has shown that it knows
+/// the address of the client, also with 0-RTT packets in flight.
+#[test]
+fn client_probes_blocked_server() {
+    let _guard = subscribe();
+    for has_early_data in [false, true] {
+        client_probes_server(has_early_data);
+    }
+}
+
+fn client_probes_server(has_early_data: bool) {
+    let (mut pair, config) = pair_with_ticket();
+    let client_ch = pair.begin_connect(config);
+    if has_early_data {
+        let stream = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
+        pair.client_send(client_ch, stream).write(b"data").unwrap();
+    }
+    pair.drive_client();
+    let (now, server) = (pair.time, pair.server.addr);
+    pair.server.drive(now, pair.client.addr);
+    let server_ch = pair.server.assert_accept();
+    // Only an ACK of the Initial packets 0 and 1 arrives
+    let packet = pair.server_conn_mut(server_ch).encode_packet(
+        now,
+        SpaceId::Initial,
+        &[0x02, 1, 0, 0, 1],
+        1200,
+    );
+    deliver(&mut pair.client, now, server, packet);
+    pair.client.drive(now + Duration::from_secs(3), server);
+    let sent = drain(&mut pair.client);
+    assert!(sent.iter().any(|&(_, size)| size >= 1200));
+}
+
+/// RFC 9002 section 6.2.1: no timer for 1-RTT packets before the handshake is confirmed.
+#[test]
+fn client_does_not_probe_with_1rtt_before_handshake_done() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let client_ch = pair.begin_connect(client_config());
+    pair.drive_client();
+    pair.drive_server();
+    let (now, server) = (pair.time, pair.server.addr);
+    pair.client.drive(now, server);
+    let conn = pair.client_conn_mut(client_ch);
+    assert!(!conn.is_handshaking());
+    let stream = conn.streams().open(Dir::Uni).unwrap();
+    conn.send_stream(stream).write(b"data").unwrap();
+    pair.client.drive(now, server);
+    drain(&mut pair.client);
+    let mut packets = Vec::new();
+    for second in 1..5 {
+        pair.client.drive(now + Duration::from_secs(second), server);
+        packets.extend(pair.client.outbound.drain(..).map(|(_, data)| data[0]));
+    }
+    assert_ne!(packets, [] as [u8; 0]);
+    // The packets of the handshake have a long header
+    assert!(packets.iter().all(|first| first & 0x80 != 0));
+}

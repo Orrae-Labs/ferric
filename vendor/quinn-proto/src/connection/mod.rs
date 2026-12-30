@@ -1346,7 +1346,7 @@ impl Connection {
     ///
     /// This can be useful for testing key updates, as they otherwise only happen infrequently.
     pub fn force_key_update(&mut self) {
-        if !self.state.is_established() {
+        if !self.is_handshake_confirmed() {
             debug!("ignoring forced key update in illegal state");
             return;
         }
@@ -1362,6 +1362,14 @@ impl Connection {
     /// Get a session reference
     pub fn crypto_session(&self) -> &dyn crypto::Session {
         &*self.crypto
+    }
+
+    /// Whether the handshake is confirmed (RFC 9001 section 4.1.2)
+    ///
+    /// A server discards the handshake keys when it completes the handshake, and a client when it
+    /// gets `HANDSHAKE_DONE`.
+    const fn is_handshake_confirmed(&self) -> bool {
+        self.state.is_established() && self.spaces.handshake.crypto.is_none()
     }
 
     /// Whether the connection is in the process of being established
@@ -1849,24 +1857,15 @@ impl Connection {
         let backoff = 2u32.pow(self.pto_count.min(MAX_BACKOFF_EXPONENT));
         let mut duration = self.path.rtt.pto_base() * backoff;
 
-        if self.path.in_flight.ack_eliciting == 0 {
-            debug_assert!(!self.peer_completed_address_validation());
-            let space = match self.highest_space {
-                SpaceId::Handshake => SpaceId::Handshake,
-                SpaceId::Initial | SpaceId::Data => SpaceId::Initial,
-            };
-            return Some((now + duration, space));
-        }
-
         let mut result = None;
         for space in SpaceId::iter() {
             if !self.spaces[space].has_in_flight() {
                 continue;
             }
             if space == SpaceId::Data {
-                // Skip ApplicationData until handshake completes.
-                if self.is_handshaking() {
-                    return result;
+                // Skip ApplicationData until the handshake is confirmed.
+                if !self.is_handshake_confirmed() {
+                    break;
                 }
                 // Include max_ack_delay and backoff for ApplicationData.
                 duration += self.ack_frequency.max_ack_delay_for_pto() * backoff;
@@ -1879,6 +1878,14 @@ impl Connection {
             if result.is_none_or(|(earliest_pto, _)| pto < earliest_pto) {
                 result = Some((pto, space));
             }
+        }
+        if result.is_none() && !self.peer_completed_address_validation() {
+            // The server may wait for a sign that it has the right address before it sends more
+            let space = match self.highest_space {
+                SpaceId::Initial => SpaceId::Initial,
+                SpaceId::Handshake | SpaceId::Data => SpaceId::Handshake,
+            };
+            return Some((now + duration, space));
         }
         result
     }
@@ -1893,8 +1900,7 @@ impl Connection {
             .largest_acked_packet
             .is_some()
             || self.spaces[SpaceId::Data].largest_acked_packet.is_some()
-            || (self.spaces[SpaceId::Data].crypto.is_none()
-                && self.spaces[SpaceId::Handshake].crypto.is_none())
+            || self.is_handshake_confirmed()
     }
 
     fn set_loss_detection_timer(&mut self, now: Instant) {
