@@ -86,7 +86,9 @@ If your module accepts requests from clients, return `true` from `Module::accept
 
 An error from `start` ends the process when the server starts. After a reload, the new configuration is in use already, so Ferric logs the error and keeps running. Do everything that can fail in `register_modules`, where an error refuses the reload. To listen on a TCP port, use the functions in `core/src/listeners.rs`, so that a port can move from one module to another.
 
-Read `SHUTDOWN_TOKEN` (from `core/src/shutdown.rs`) to handle a graceful stop. For a task that belongs to one configuration, call `CONFIGURATION_TOKEN.load_full()` in `register_modules` or `start` and end the task when that token is cancelled. This happens once another configuration has replaced the one of the task. `RELOAD_TOKEN` only requests a reload, which Ferric can still refuse, so don't stop work because of it.
+Await `shutdown_requested()` (from `core/src/shutdown.rs`) to handle a graceful stop. A task that lets clients in ends then. What serves a client holds a `ClientWork`, so that the stop waits for it, and breaks off when `client_work_aborted()` resolves. Work that has to be complete before the process ends, such as writing the last events, goes into a hook with `before_exit`.
+
+For a task that belongs to one configuration, call `CONFIGURATION_TOKEN.load_full()` in `register_modules` or `start` and end the task when that token is cancelled. This happens once another configuration has replaced the one of the task. `RELOAD_TOKEN` only requests a reload, which Ferric can still refuse, so don't stop work because of it.
 
 ## `ConfigurationAdapter` and `ConfigurationSource`
 
