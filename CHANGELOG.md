@@ -848,6 +848,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A QUIC connection that its first packet closes is freed soon**: the server kept it until the idle timeout, although the client had already closed it.
 - **HTTP/3 reports why a connection was closed**: when the peer had closed a connection and then answered a late packet with a reset, the log could name the reset instead of the reason that the peer gave.
 - **First HTTP/3 requests do not wait for a retransmission**: when the first request of a connection overtook the end of the handshake on the network, the server dropped it, and the client had to send it again after a timeout. It is now kept until the handshake is complete.
+- **HTTP/3 connections to backends start faster on networks that reorder packets**: a handshake packet that arrived before its keys was dropped, and the backend had to send it again after a timeout.
 
 #### HTTP basic authentication
 

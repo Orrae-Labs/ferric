@@ -200,6 +200,8 @@ pub struct Connection {
     authentication_failures: u64,
     /// Authenticated 1-RTT packets that wait for the end of the handshake
     early_1rtt: Vec<EarlyPacket>,
+    /// Packets of the server that wait for their keys
+    undecryptable: Vec<(Arrival, PartialDecode)>,
     /// Why the connection was lost, if it has been
     error: Option<ConnectionError>,
     /// Identifies Data-space packet numbers to skip. Not used in earlier spaces.
@@ -325,6 +327,7 @@ impl Connection {
             timers: TimerTable::default(),
             authentication_failures: 0,
             early_1rtt: Vec::new(),
+            undecryptable: Vec::new(),
             error: None,
             packet_number_filter: packet_number_filter(&config, &mut rng),
             path_responses: PathResponses::default(),
@@ -2360,6 +2363,40 @@ impl Connection {
             debug!("discarding 0-RTT packet that a server can't send");
             return;
         }
+        // RFC 9000 section 5.2.1: a client may keep packets that overtook the ones with their keys
+        if self.side.is_client()
+            && !self.has_reached(&partial_decode)
+            && self.undecryptable.len() < MAX_UNDECRYPTABLE_PACKETS
+        {
+            trace!("keeping packet that arrived before its keys");
+            self.undecryptable.push((arrival, partial_decode));
+            return;
+        }
+        self.unprotect_and_handle(arrival, partial_decode);
+
+        // That packet may have brought the keys
+        while let Some(index) = self
+            .undecryptable
+            .iter()
+            .position(|(_, packet)| self.has_reached(packet))
+        {
+            let (kept, packet) = self.undecryptable.remove(index);
+            let arrival = Arrival {
+                now: arrival.now,
+                ..kept
+            };
+            self.unprotect_and_handle(arrival, packet);
+        }
+    }
+
+    /// Whether the connection has got as far as the packet number space of `packet`
+    fn has_reached(&self, packet: &PartialDecode) -> bool {
+        packet
+            .space()
+            .is_none_or(|space| space <= self.highest_space)
+    }
+
+    fn unprotect_and_handle(&mut self, arrival: Arrival, partial_decode: PartialDecode) {
         if let Some(decoded) = packet_crypto::unprotect_header(
             partial_decode,
             &self.spaces,
@@ -4478,6 +4515,9 @@ struct EarlyPacket {
 
 /// How many [`EarlyPacket`]s a connection keeps
 const MAX_EARLY_1RTT_PACKETS: usize = 16;
+
+/// How many packets a client keeps until it has their keys
+const MAX_UNDECRYPTABLE_PACKETS: usize = 4;
 
 // Prevents overflow and improves behavior in extreme circumstances
 const MAX_BACKOFF_EXPONENT: u32 = 16;

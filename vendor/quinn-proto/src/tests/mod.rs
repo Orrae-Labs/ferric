@@ -4737,3 +4737,23 @@ fn server_closes_and_forgets(pair: &mut Pair, server_ch: ConnectionHandle, reaso
         *recv_time = pair.time;
     }
 }
+
+/// RFC 9000 section 5.2.1: a client can keep packets that overtook the ones with their keys
+#[test]
+fn first_datagram_of_server_arrives_last() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let client_ch = pair.begin_connect(client_config());
+    pair.drive_client();
+    pair.drive_server();
+    let server_ch = pair.server.assert_accept();
+
+    assert!(pair.client.inbound.len() > 1);
+    pair.client.inbound.rotate_left(1);
+    pair.drive_client();
+
+    // Nothing had to be sent again
+    assert!(!pair.client_conn_mut(client_ch).is_handshaking());
+    pair.drive();
+    assert!(!pair.server_conn_mut(server_ch).is_handshaking());
+}
