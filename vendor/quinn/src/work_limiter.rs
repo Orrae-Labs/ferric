@@ -208,8 +208,7 @@ mod tests {
             limiter.finish_cycle(get_time);
         }
 
-        // We now do more work per cycle, and expect the estimate of allowed
-        // work items to go up
+        // Cheaper work items raise the number that is allowed
         let time_per_work_items_2_nanos =
             nanos(CYCLE_TIME) / count(EXPECTED_INITIAL_BATCHES * BATCH_WORK_ITEMS_2);
 
