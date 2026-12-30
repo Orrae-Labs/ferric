@@ -302,65 +302,58 @@ impl quinn::AsyncUdpSocket for QuinnMTUdpSocket {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [quinn::udp::RecvMeta],
     ) -> Poll<io::Result<usize>> {
-        loop {
-            // Could have used `kanal`, but using that would cause too much packet loss...
-            if let Some(dgram) = self.queue.try_recv() {
-                return Poll::Ready(Ok(deliver(&dgram, bufs, meta)));
-            }
+        // Could have used `kanal`, but using that would cause too much packet loss...
+        if let Some(dgram) = self.queue.try_recv() {
+            return Poll::Ready(Ok(deliver(&dgram, bufs, meta)));
+        }
 
-            let n = match self.inner.poll_recv(cx, bufs, meta) {
-                Poll::Ready(Ok(n)) => n,
-                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                Poll::Pending => {
-                    // Register a waker on the channel so a datagram forwarded to
-                    // us wakes this task even when no new data arrives on the
-                    // underlying socket. `poll_recv` keeps the waker registered
-                    // (unlike a one-shot future), so it is safe to drop here.
-                    if let Poll::Ready(dgram) = self.queue.poll_recv(cx) {
-                        return Poll::Ready(Ok(deliver(&dgram, bufs, meta)));
-                    }
-                    return Poll::Pending;
+        let n = match self.inner.poll_recv(cx, bufs, meta) {
+            Poll::Ready(Ok(n)) => n,
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Pending => {
+                // Register a waker on the channel so a datagram forwarded to
+                // us wakes this task even when no new data arrives on the
+                // underlying socket. `poll_recv` keeps the waker registered
+                // (unlike a one-shot future), so it is safe to drop here.
+                if let Poll::Ready(dgram) = self.queue.poll_recv(cx) {
+                    return Poll::Ready(Ok(deliver(&dgram, bufs, meta)));
                 }
+                return Poll::Pending;
+            }
+        };
+
+        // Datagrams for other endpoints are forwarded. Buffers with some for
+        // this endpoint are moved to the front, so that one call returns all.
+        let mut keep = 0;
+        for src in 0..n {
+            // The inner socket fills `n` entries of both slices, each with
+            // `len` bytes at most its buffer's size. Entries outside that
+            // contract are dropped rather than indexed.
+            let (Some(&src_meta), Some((kept, rest))) =
+                (meta.get(src), bufs.split_at_mut_checked(src))
+            else {
+                break;
             };
-
-            // Datagrams for other endpoints are forwarded. Buffers with some for
-            // this endpoint are moved to the front, so that one call returns all.
-            let mut keep = 0;
-            for src in 0..n {
-                // The inner socket fills `n` entries of both slices, each with
-                // `len` bytes at most its buffer's size. Entries outside that
-                // contract are dropped rather than indexed.
-                let (Some(&src_meta), Some((kept, rest))) =
-                    (meta.get(src), bufs.split_at_mut_checked(src))
-                else {
-                    break;
-                };
-                let Some(packets) = rest.first_mut().and_then(|buf| buf.get_mut(..src_meta.len))
-                else {
-                    continue;
-                };
-                let own = self.endpoint.forward_others(packets, src_meta);
-                if own.is_empty() {
-                    continue;
-                }
-                if let Some(slot) = meta.get_mut(keep) {
-                    *slot = src_meta;
-                    slot.len = own.len();
-                }
-                if let Some(dst) = kept.get_mut(keep) {
-                    copy_prefix(dst, own);
-                }
-                keep += 1;
-            }
-
-            if keep == 0 {
-                // Every datagram in this batch belongs to another endpoint. The
-                // batch is already consumed from the socket, so loop to receive
-                // the next one rather than re-reading stale buffers.
+            let Some(packets) = rest.first_mut().and_then(|buf| buf.get_mut(..src_meta.len)) else {
+                continue;
+            };
+            let own = self.endpoint.forward_others(packets, src_meta);
+            if own.is_empty() {
                 continue;
             }
-            return Poll::Ready(Ok(keep));
+            if let Some(slot) = meta.get_mut(keep) {
+                *slot = src_meta;
+                slot.len = own.len();
+            }
+            if let Some(dst) = kept.get_mut(keep) {
+                copy_prefix(dst, own);
+            }
+            keep += 1;
         }
+
+        // With 0, every datagram of this batch belongs to other endpoints. The caller
+        // then decides when to go on, as other tasks of this thread must have their turn.
+        Poll::Ready(Ok(keep))
     }
 }
 
@@ -624,5 +617,80 @@ mod tests {
             data: b"datagram".to_smallvec(),
             meta: quinn::udp::RecvMeta::default(),
         }
+    }
+
+    /// A socket whose clients never stop to send
+    #[derive(Debug)]
+    struct FloodedSocket {
+        datagram: Vec<u8>,
+        receives: std::sync::atomic::AtomicUsize,
+    }
+
+    impl quinn::AsyncUdpSocket for FloodedSocket {
+        fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn quinn::UdpPoller>> {
+            panic!("nothing is sent")
+        }
+
+        fn try_send(&self, _transmit: &quinn::udp::Transmit) -> io::Result<()> {
+            panic!("nothing is sent")
+        }
+
+        fn poll_recv(
+            &self,
+            _cx: &mut Context,
+            bufs: &mut [IoSliceMut<'_>],
+            meta: &mut [quinn::udp::RecvMeta],
+        ) -> Poll<io::Result<usize>> {
+            let receives = self
+                .receives
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if receives > 100 {
+                return Poll::Pending;
+            }
+            meta[0].len = copy_prefix(&mut bufs[0], &self.datagram);
+            meta[0].stride = meta[0].len;
+            Poll::Ready(Ok(1))
+        }
+
+        fn local_addr(&self) -> io::Result<SocketAddr> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    // Requirement: a flood of datagrams for one endpoint must not occupy the
+    // threads of the others, which receive them too. So a call to receive
+    // returns after each batch.
+    #[test]
+    fn a_flood_for_another_endpoint_does_not_keep_the_thread() {
+        let endpoints: Vec<_> = quinn_mt_endpoints(2)
+            .map(|endpoint| {
+                let queue = Arc::new(QuinnMTDatagramQueue::new());
+                endpoint.register(queue.clone());
+                (Arc::new(endpoint), queue)
+            })
+            .collect();
+        let cid = QuinnMTConnectionIdGenerator {
+            endpoint: endpoints[1].0.clone(),
+        }
+        .generate_cid();
+        let socket = QuinnMTUdpSocket {
+            inner: Arc::new(FloodedSocket {
+                datagram: [&[0x40], &cid[..], b"payload"].concat(),
+                receives: std::sync::atomic::AtomicUsize::new(0),
+            }),
+            endpoint: endpoints[0].0.clone(),
+            queue: endpoints[0].1.clone(),
+        };
+
+        let mut buffer = [0; 64];
+        let received = quinn::AsyncUdpSocket::poll_recv(
+            &socket,
+            &mut Context::from_waker(Waker::noop()),
+            &mut [IoSliceMut::new(&mut buffer)],
+            &mut [quinn::udp::RecvMeta::default()],
+        );
+        std::assert_matches!(received, Poll::Ready(Ok(0)));
+        assert!(endpoints[1].1.try_recv().is_some());
+        assert!(endpoints[1].1.try_recv().is_none());
     }
 }
