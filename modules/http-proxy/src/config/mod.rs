@@ -11,6 +11,7 @@ mod types;
 mod upstream;
 
 use std::error::Error;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ferric_core::config::{
@@ -55,6 +56,7 @@ use self::resilience::{parse_circuit_breaker, parse_retry_budget};
 )]
 pub(crate) use self::upstream::parse_dns_servers;
 use self::upstream::parse_upstream_entry;
+use crate::proxy::UpstreamTls;
 use crate::types::lb::LoadBalancerAlgorithm;
 use crate::types::upstream::{ConnectionSetup, ProxyHeader, UpstreamProtocol};
 
@@ -169,6 +171,7 @@ fn upstreams_have_variables(proxy: &ServerConfigurationDirectiveEntry) -> bool {
 )]
 pub(crate) fn parse_proxy_config(
     ctx: &ferric_http::HttpContext,
+    tls: &Arc<UpstreamTls>,
 ) -> Result<Option<ProxyConfig>, Box<dyn Error + Send + Sync>> {
     let Some(entry) = ctx.configuration.get_entry("proxy", false) else {
         return Ok(None);
@@ -177,6 +180,7 @@ pub(crate) fn parse_proxy_config(
         // Before any file is read, so that a connection made with the files of
         // an earlier load is never taken for a current one.
         generation: crate::connections::current_generation(),
+        tls: Arc::clone(tls),
         ..ProxyConfig::default()
     };
 
@@ -391,7 +395,7 @@ fn parse_proxy_block(
                     cfg.retry_budget = Some(retry_budget);
                 }
             }
-            "ca" => cfg.ca_bundle = tls_files::ca_bundle(block, ctx)?,
+            "ca" => cfg.ca_bundle = tls_files::ca_bundle(cfg.tls.files(), block, ctx)?,
             "proxy_header" => {
                 if let Some(version) = last_str(entries) {
                     cfg.proxy_header = Some(parse_proxy_header(version)?);
@@ -570,7 +574,7 @@ mod tests {
             .collect();
         let mut ctx = ferric_http::HttpContext::default();
         ctx.configuration.add_layer(Arc::new(block_of(proxies)));
-        parse_proxy_config(&ctx).unwrap().unwrap()
+        parse_proxy_config(&ctx, &Arc::default()).unwrap().unwrap()
     }
 
     fn only_upstream(config: &ProxyConfig) -> String {

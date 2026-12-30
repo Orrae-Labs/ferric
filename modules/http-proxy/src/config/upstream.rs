@@ -202,7 +202,7 @@ pub(super) fn parse_upstream_entry(
     let mut mtls = None;
 
     if let Some(block) = &entry.children {
-        mtls = client_credentials(block, ctx)?;
+        mtls = client_credentials(cfg.tls.files(), block, ctx)?;
         for (name, entries) in block.directives.iter() {
             match name.as_str() {
                 "unix" => {
@@ -253,7 +253,7 @@ pub(super) fn parse_srv_entry(
     let mut options = CommonUpstreamOptions::new();
     let mut mtls = None;
     if let Some(block) = &entry.children {
-        mtls = client_credentials(block, ctx)?;
+        mtls = client_credentials(cfg.tls.files(), block, ctx)?;
         for (name, entries) in block.directives.iter() {
             options.apply(name, entries)?;
         }

@@ -96,6 +96,7 @@ type AlgorithmCache =
 /// connection pools, health tracking, and the load balancer algorithm (which
 /// must be shared for `RoundRobin` to work).
 pub struct ProxyState {
+    tls: Arc<self::proxy::UpstreamTls>,
     conn_manager: OnceLock<Arc<crate::connections::ConnectionManager>>,
     dns_caches: Arc<DnsCaches>,
     circuit_breaker_state: types::circuit::CircuitBreakerStateMap,
@@ -115,6 +116,7 @@ impl ProxyState {
     #[inline]
     fn new(dns_caches: Arc<DnsCaches>) -> Self {
         Self {
+            tls: Arc::default(),
             conn_manager: OnceLock::new(),
             dns_caches,
             circuit_breaker_state: Arc::new(DashMap::with_hasher(FxBuildHasher)),
@@ -205,6 +207,7 @@ impl ProxyState {
             let targets = Arc::new(health_check::ProbeTargets::new(
                 &config.upstreams,
                 crate::config::backends_depend_on_request(ctx),
+                Arc::clone(&self.tls),
             ));
             let task = health_check::spawn_health_check_task(
                 Arc::clone(&targets),
@@ -313,8 +316,9 @@ impl ModuleLoader for ReverseProxyModuleLoader {
             state.set_connection_limit(concurrent_connection_limit(&config.global_config));
         }
 
-        std::mem::take(&mut self.tls_files).install();
-        self::proxy::clear_tls_client_config_cache();
+        if let Some(ref state) = self.state {
+            state.tls.on_reload(std::mem::take(&mut self.tls_files));
+        }
         self::connections::retire_pooled_connections();
 
         if let Some(ref state) = self.state {

@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::proxy::UpstreamTls;
 use crate::types::lb::LoadBalancerAlgorithm;
 use crate::types::upstream::{ProxyHeader, Upstream};
 
@@ -76,6 +78,7 @@ impl Default for CircuitBreakerConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ProxyConfig {
+    pub tls: Arc<UpstreamTls>,
     pub upstreams: Vec<Upstream>,
     pub algorithm: LoadBalancerAlgorithm,
     /// `None` if the circuit breaker is disabled.
@@ -109,6 +112,7 @@ impl Default for ProxyConfig {
     #[inline]
     fn default() -> Self {
         Self {
+            tls: Arc::default(),
             upstreams: Vec::new(),
             algorithm: LoadBalancerAlgorithm::TwoRandomChoices,
             circuit_breaker: Some(CircuitBreakerConfig::default()),

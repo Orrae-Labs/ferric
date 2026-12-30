@@ -122,7 +122,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### FIXME left in code
 
-- `modules/http-proxy/src/config/tls_files.rs:21`: Not moved. `register_stages` creates a `ProxyState` per load, so with an owner there, requests of the previous load would keep using its files and TLS client cache after a reload. With the globals they use the replaced ones, so this would change observable behaviour. FIXMEs mark both statics.
 - `types/http/src/trace_context.rs:92`: Existing bug left in place with a FIXME: parse_traceparent accepts version ff, any text as the version, and ids of only zeros, which W3C Trace Context makes invalid. A fix changes which requests keep their trace.
 - `types/tls/src/config.rs:420`: Not in the audit list. `ocsp { enabled false }` is reported as disabled OCSP by the best-practice check, but OcspConfig::from_config ignores the nested directive and keeps stapling on. A fix would change behaviour, so it has a FIXME.
 

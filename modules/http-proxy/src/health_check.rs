@@ -14,6 +14,7 @@ use tokio::time::timeout_at;
 use ferric_core::cast::usize_to_f64;
 use ferric_core::config::ServerConfigurationBlock;
 
+use crate::proxy::UpstreamTls;
 use crate::types::dns_cache::DnsCaches;
 use crate::types::error::with_causes;
 use crate::types::health::{
@@ -258,7 +259,7 @@ impl std::error::Error for ProbeError {
 }
 
 #[inline]
-async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
+async fn probe_upstream(upstream: &Arc<ResolvedUpstream>, tls: &UpstreamTls) -> ProbeResult {
     let config = &upstream.inner.settings.health_check;
     let start = Instant::now();
 
@@ -276,6 +277,7 @@ async fn probe_upstream(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
             pinned: upstream.connect_to,
             unix_socket: upstream.proxy_unix.as_deref(),
             connection: &upstream.inner.settings.connection,
+            tls,
         },
     )
     .await;
@@ -293,6 +295,7 @@ struct ProbeClientOptions<'a> {
     /// Unix socket to connect to instead of an address.
     unix_socket: Option<&'a str>,
     connection: &'a ConnectionSetup,
+    tls: &'a UpstreamTls,
 }
 
 async fn execute_probe_request(
@@ -370,15 +373,17 @@ async fn send_probe(
         pinned,
         unix_socket,
         connection,
+        tls,
     } = options;
-    let mut tls_config = crate::proxy::cached_tls_config(
-        connection.protocol,
-        verification,
-        mtls,
-        connection.ca_bundle.clone(),
-    )?
-    .deref()
-    .to_owned();
+    let mut tls_config = tls
+        .client_config(
+            connection.protocol,
+            verification,
+            mtls,
+            connection.ca_bundle.clone(),
+        )?
+        .deref()
+        .to_owned();
     // The connector builder sets ALPN itself and panics on a config that has it.
     tls_config.alpn_protocols.clear();
     let mut client = Client::builder(TokioExecutor::new());
@@ -654,13 +659,19 @@ pub(crate) struct ProbeTargets {
     upstreams: Mutex<FxHashMap<Upstream, Instant>>,
     /// Whether each request can have other upstreams.
     depend_on_request: bool,
+    /// For connections to the upstreams.
+    tls: Arc<UpstreamTls>,
     /// Wakes the task for a new upstream.
     added: tokio::sync::Notify,
 }
 
 impl ProbeTargets {
     #[must_use]
-    pub(crate) fn new(upstreams: &[Upstream], depend_on_request: bool) -> Self {
+    pub(crate) fn new(
+        upstreams: &[Upstream],
+        depend_on_request: bool,
+        tls: Arc<UpstreamTls>,
+    ) -> Self {
         let now = Instant::now();
         let upstreams = upstreams
             .iter()
@@ -670,6 +681,7 @@ impl ProbeTargets {
         Self {
             upstreams: Mutex::new(upstreams),
             depend_on_request,
+            tls,
             added: tokio::sync::Notify::new(),
         }
     }
@@ -730,6 +742,7 @@ pub(crate) fn spawn_health_check_task(
 ) -> tokio::task::JoinHandle<()> {
     runtime_handle.spawn(async move {
         let run = ProbeRun {
+            tls: Arc::clone(&targets.tls),
             state_map,
             event_sink,
             metrics_resolved_ip,
@@ -883,6 +896,7 @@ impl ProbedConfiguration {
 }
 
 struct ProbeRun {
+    tls: Arc<UpstreamTls>,
     state_map: HealthCheckStateMap,
     event_sink: Arc<ferric_observability::CompositeEventSink>,
     metrics_resolved_ip: bool,
@@ -935,8 +949,9 @@ impl ProbeRun {
             let state_map = Arc::clone(&self.state_map);
             let aggregated_probe_results = Arc::clone(&aggregated_probe_results);
             let event_sink = self.event_sink.clone();
+            let tls = Arc::clone(&self.tls);
             probe_tasks.spawn(async move {
-                let result = probe_upstream(&probe_target).await;
+                let result = probe_upstream(&probe_target, &tls).await;
                 if metrics_resolved_ip {
                     process_probe_result(
                         &probe_target,
@@ -1236,12 +1251,16 @@ mod tests {
                 .unwrap();
         };
 
-        let (result, ()) = tokio::join!(probe_upstream(&upstream), serve);
+        let (result, ()) = tokio::join!(probe(&upstream), serve);
         assert_eq!(
             with_causes(&result.outcome.unwrap_err()),
             "Body read error: error reading a body from connection: \
              end of file before message length reached"
         );
+    }
+
+    async fn probe(upstream: &Arc<ResolvedUpstream>) -> ProbeResult {
+        probe_upstream(upstream, &UpstreamTls::default()).await
     }
 
     /// A probe that looks for `ok` in the body.
@@ -1285,7 +1304,7 @@ mod tests {
                 .unwrap();
             stream
         };
-        let probe = tokio::time::timeout(Duration::from_secs(30), probe_upstream(&upstream));
+        let probe = tokio::time::timeout(Duration::from_secs(30), probe(&upstream));
         let (result, _open_connection) = tokio::join!(probe, serve);
         assert_matches!(result.unwrap().outcome, Err(ProbeError::Timeout));
     }
@@ -1307,7 +1326,7 @@ mod tests {
             // Ends when the probe closes the connection.
             while stream.write_all(&filler).await.is_ok() {}
         };
-        let (result, ()) = tokio::join!(probe_upstream(&upstream), serve);
+        let (result, ()) = tokio::join!(probe(&upstream), serve);
         let config = &upstream.inner.settings.health_check;
         assert_matches!(check_probe(config, &result), Ok(()));
         let body = result.outcome.unwrap().body.unwrap();
@@ -1323,6 +1342,7 @@ mod tests {
         let upstream = backend_with_checked_body(address, Duration::from_hours(1));
         let task = tokio::spawn(async move {
             ProbeRun {
+                tls: Arc::default(),
                 state_map: Arc::default(),
                 event_sink: Arc::new(ferric_observability::CompositeEventSink::new(vec![])),
                 metrics_resolved_ip: true,
@@ -1588,7 +1608,7 @@ mod tests {
         let interval = Duration::from_hours(1);
         let [first_upstream, later_upstream] = [&first, &later]
             .map(|listener| probed_upstream(listener.local_addr().unwrap(), interval));
-        let targets = Arc::new(ProbeTargets::new(&[first_upstream], true));
+        let targets = Arc::new(ProbeTargets::new(&[first_upstream], true, Arc::default()));
         let task = spawn_health_check_task(
             Arc::clone(&targets),
             Arc::default(),
@@ -1618,13 +1638,14 @@ mod tests {
             )
         };
         let many: Vec<_> = (1..=2000).map(upstream).collect();
-        let targets = ProbeTargets::new(&many[..1], true);
+        let targets = ProbeTargets::new(&many[..1], true, Arc::default());
         targets.add_from_request(&many);
         let now = Instant::now();
         let probed = targets.current(now);
         assert_eq!(probed.len(), MAX_TARGETS);
 
         let run = ProbeRun {
+            tls: Arc::default(),
             state_map: Arc::default(),
             event_sink: Arc::new(ferric_observability::CompositeEventSink::new(vec![])),
             metrics_resolved_ip: true,
@@ -1643,7 +1664,7 @@ mod tests {
         run.update_backends(&mut backends, later, &dns_caches).await;
         assert!(run.state_map.is_empty());
 
-        let fixed = ProbeTargets::new(&many[..1], false);
+        let fixed = ProbeTargets::new(&many[..1], false, Arc::default());
         fixed.add_from_request(&many);
         assert_eq!(fixed.current(now + KEEP_PROBED * 2).len(), 1);
     }
@@ -1682,7 +1703,11 @@ mod tests {
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
         let hosts = [(); 2].map(|()| {
             spawn_health_check_task(
-                Arc::new(ProbeTargets::new(std::slice::from_ref(&upstream), false)),
+                Arc::new(ProbeTargets::new(
+                    std::slice::from_ref(&upstream),
+                    false,
+                    Arc::default(),
+                )),
                 state_map.clone(),
                 Arc::default(),
                 &tokio::runtime::Handle::current(),

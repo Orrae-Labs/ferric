@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::{fmt, io};
 
 use ferric_core::config::{
@@ -19,11 +19,10 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use crate::recent::RecentCache;
 use crate::types::upstream::{CaBundle, MtlsCredentials};
 
-/// The files in use, replaced as a whole on each configuration load.
-// FIXME: this has no owner, so all loads and tests share it. The proxy state of
-// a load could own it, but then requests of the previous load would keep using
-// their old files after a reload.
-static TLS_FILES: LazyLock<RwLock<TlsFiles>> = LazyLock::new(RwLock::default);
+/// The files in use, replaced as a whole on each configuration load. The proxy
+/// state owns them, which outlives a reload, so a request of the configuration
+/// before it uses the new files too.
+pub(crate) type TlsFileStore = RwLock<TlsFiles>;
 
 /// Why the certificate files of an upstream cannot be used.
 #[derive(Debug)]
@@ -190,11 +189,7 @@ impl TlsFiles {
     }
 
     /// Makes these the files that requests use.
-    pub(crate) fn install(self) {
-        self.replace(&TLS_FILES);
-    }
-
-    fn replace(mut self, files: &RwLock<Self>) {
+    pub(crate) fn install(mut self, files: &TlsFileStore) {
         let mut files = files.write();
         self.generation = files.generation.wrapping_add(1);
         *files = self;
@@ -252,14 +247,7 @@ impl<'config> CredentialEntries<'config> {
 /// When a configured certificate cannot be used. There is no fallback to a
 /// connection without one.
 pub(super) fn client_credentials(
-    block: &ServerConfigurationBlock,
-    variables: &impl Variables,
-) -> Result<Option<Arc<MtlsCredentials>>, TlsFileError> {
-    client_credentials_from(&TLS_FILES, block, variables)
-}
-
-fn client_credentials_from(
-    files: &RwLock<TlsFiles>,
+    files: &TlsFileStore,
     block: &ServerConfigurationBlock,
     variables: &impl Variables,
 ) -> Result<Option<Arc<MtlsCredentials>>, TlsFileError> {
@@ -313,14 +301,7 @@ pub(crate) fn fixed_ca_path(
 /// When a configured bundle cannot be used. There is no fallback to the
 /// public certificate authorities.
 pub(super) fn ca_bundle(
-    proxy: &ServerConfigurationBlock,
-    variables: &impl Variables,
-) -> Result<Option<Arc<CaBundle>>, TlsFileError> {
-    ca_bundle_from(&TLS_FILES, proxy, variables)
-}
-
-fn ca_bundle_from(
-    files: &RwLock<TlsFiles>,
+    files: &TlsFileStore,
     proxy: &ServerConfigurationBlock,
     variables: &impl Variables,
 ) -> Result<Option<Arc<CaBundle>>, TlsFileError> {
@@ -578,7 +559,7 @@ mod tests {
         );
         let load = |value: ServerConfigurationValue| {
             let proxy = block(vec![("ca", entry(vec![value], None))]);
-            let on_request = ca_bundle(&proxy, &HashMap::new());
+            let on_request = ca_bundle(&TlsFileStore::default(), &proxy, &HashMap::new());
             let config = ServerConfiguration {
                 global_config: Arc::new(block(vec![("proxy", entry(Vec::new(), Some(proxy)))])),
                 ..ServerConfiguration::default()
@@ -618,7 +599,7 @@ mod tests {
                 .to_string()
         });
         reasons.sort();
-        let on_request = client_credentials(upstream, &HashMap::new())
+        let on_request = client_credentials(&TlsFileStore::default(), upstream, &HashMap::new())
             .unwrap_err()
             .to_string();
         assert!(reasons.iter().all(|reason| *reason == on_request));
@@ -672,13 +653,16 @@ mod tests {
         let files = Files::new();
         let (cert, key) = files.identity("one");
         let upstream = credentials(Some(text(&cert)), Some(text(&key)));
-        TlsFiles::load(&configuration("upstream", upstream.clone())).unwrap();
+        let store = TlsFileStore::default();
+        TlsFiles::load(&configuration("upstream", upstream.clone()))
+            .unwrap()
+            .install(&store);
 
-        let first = client_credentials(&upstream, &HashMap::new()).unwrap();
-        let second = client_credentials(&upstream, &HashMap::new()).unwrap();
+        let first = client_credentials(&store, &upstream, &HashMap::new()).unwrap();
+        let second = client_credentials(&store, &upstream, &HashMap::new()).unwrap();
         assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
         assert!(
-            client_credentials(&credentials(None, None), &HashMap::new())
+            client_credentials(&store, &credentials(None, None), &HashMap::new())
                 .unwrap()
                 .is_none()
         );
@@ -700,16 +684,19 @@ mod tests {
         };
         assert_eq!((cert, key), (files.path("app.crt"), files.path("app.key")));
         let upstream = credentials(Some(interpolated(".crt")), Some(interpolated(".key")));
-        TlsFiles::load(&configuration("upstream", upstream.clone())).unwrap();
+        let store = TlsFileStore::default();
+        TlsFiles::load(&configuration("upstream", upstream.clone()))
+            .unwrap()
+            .install(&store);
 
         let host = |name: &str| HashMap::from([("request.host".to_owned(), name.to_owned())]);
         assert!(
-            client_credentials(&upstream, &host("app"))
+            client_credentials(&store, &upstream, &host("app"))
                 .unwrap()
                 .is_some()
         );
         std::assert_matches!(
-            client_credentials(&upstream, &host("other")),
+            client_credentials(&store, &upstream, &host("other")),
             Err(TlsFileError::Read { directive: "cert", path, .. })
                 if path == files.path("other.crt")
         );
@@ -741,7 +728,7 @@ mod tests {
         let loaded = RwLock::new(loaded);
         let request = |host: String| {
             let variables = HashMap::from([("request.host".to_owned(), host)]);
-            client_credentials_from(&loaded, &of_request, &variables)
+            client_credentials(&loaded, &of_request, &variables)
         };
 
         let in_use = request("app".to_owned()).unwrap();
@@ -756,7 +743,7 @@ mod tests {
         }
         assert_eq!(request("app".to_owned()).unwrap(), in_use);
         assert!(
-            client_credentials_from(&loaded, &fixed, &HashMap::new())
+            client_credentials(&loaded, &fixed, &HashMap::new())
                 .unwrap()
                 .is_some()
         );
@@ -792,18 +779,16 @@ mod tests {
         std::thread::scope(|scope| {
             let request = scope.spawn(|| {
                 let no_variables = HashMap::new();
-                client_credentials_from(&in_use, &upstream, &no_variables)
+                client_credentials(&in_use, &upstream, &no_variables)
                     .unwrap()
                     .unwrap();
-                ca_bundle_from(&in_use, &proxy, &no_variables)
-                    .unwrap()
-                    .unwrap();
+                ca_bundle(&in_use, &proxy, &no_variables).unwrap().unwrap();
             });
             for (fifo, content) in [(&slow_key, &key), (&slow_ca, &cert)] {
                 let content = std::fs::read(content).unwrap();
                 // Opens once the request has opened it as well.
                 let mut writer = std::fs::File::options().write(true).open(fifo).unwrap();
-                TlsFiles::default().replace(&in_use);
+                TlsFiles::default().install(&in_use);
                 std::io::Write::write_all(&mut writer, &content).unwrap();
             }
             request.join().unwrap();

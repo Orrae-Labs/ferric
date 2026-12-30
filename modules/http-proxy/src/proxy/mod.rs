@@ -48,12 +48,7 @@ pub(crate) use self::connect::{ProxiedConnection, build_proxy_protocol_header};
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use self::tls::cached_tls_config;
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) use self::tls::clear_tls_client_config_cache;
+pub(crate) use self::tls::UpstreamTls;
 
 const LOG_TARGET: &str = "ferric-http-proxy";
 

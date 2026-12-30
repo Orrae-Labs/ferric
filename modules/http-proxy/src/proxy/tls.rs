@@ -1,10 +1,11 @@
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use ferric_tls::client::ResumingClient;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 
+use crate::config::tls_files::{TlsFileStore, TlsFiles};
 use crate::recent::RecentCache;
 use crate::types::error::with_causes;
 use crate::types::upstream::{CaBundle, MtlsCredentials, ServerVerification, UpstreamProtocol};
@@ -30,10 +31,49 @@ struct TlsClientCache {
     default_roots: OnceLock<Arc<RootCertStore>>,
 }
 
-// FIXME: this has no owner, for the same reason as `TLS_FILES` in
-// `config::tls_files`.
-static TLS_CLIENT_CACHE: LazyLock<arc_swap::ArcSwap<TlsClientCache>> =
-    LazyLock::new(arc_swap::ArcSwap::default);
+/// The certificate files of upstreams and the TLS clients that use them.
+#[derive(Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct UpstreamTls {
+    files: TlsFileStore,
+    clients: arc_swap::ArcSwap<TlsClientCache>,
+}
+
+impl UpstreamTls {
+    pub(crate) const fn files(&self) -> &TlsFileStore {
+        &self.files
+    }
+
+    /// Uses `files`, those of a new configuration, and forgets the TLS sessions.
+    pub(crate) fn on_reload(&self, files: TlsFiles) {
+        files.install(&self.files);
+        self.clients.store(Arc::default());
+    }
+
+    /// The settings for a connection, with the sessions of earlier ones.
+    ///
+    /// # Errors
+    ///
+    /// When rustls rejects the crypto provider of Ferric.
+    pub(crate) fn client_config(
+        &self,
+        protocol: UpstreamProtocol,
+        verification: ServerVerification,
+        credentials: Option<Arc<MtlsCredentials>>,
+        ca_bundle: Option<Arc<CaBundle>>,
+    ) -> Result<Arc<ClientConfig>, rustls::Error> {
+        let key = TlsClientKey {
+            protocol,
+            verification,
+            credentials,
+            ca_bundle,
+        };
+        Ok(self.clients.load().client(key)?.config())
+    }
+}
 
 /// The certificate authorities of the operating system and of Mozilla, for
 /// upstreams without `ca`.
@@ -108,37 +148,6 @@ impl TlsClientCache {
         drop(clients);
         Ok(client)
     }
-}
-
-/// # Errors
-///
-/// When rustls rejects the crypto provider of Ferric.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn cached_tls_config(
-    protocol: UpstreamProtocol,
-    verification: ServerVerification,
-    credentials: Option<Arc<MtlsCredentials>>,
-    ca_bundle: Option<Arc<CaBundle>>,
-) -> Result<Arc<ClientConfig>, rustls::Error> {
-    let key = TlsClientKey {
-        protocol,
-        verification,
-        credentials,
-        ca_bundle,
-    };
-    Ok(TLS_CLIENT_CACHE.load().client(key)?.config())
-}
-
-#[inline]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
-pub(crate) fn clear_tls_client_config_cache() {
-    TLS_CLIENT_CACHE.store(Arc::default());
 }
 
 #[derive(Debug)]

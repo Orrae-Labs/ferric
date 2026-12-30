@@ -66,7 +66,7 @@ impl ferric_core::pipeline::Stage<HttpContext> for ReverseProxyStage {
         let config_key = config_key(ctx);
 
         // Here, the configuration wouldn't be cached, because of dynamic upstream resolution...
-        let mut config = match crate::config::parse_proxy_config(ctx) {
+        let mut config = match crate::config::parse_proxy_config(ctx, &self.state.tls) {
             Ok(Some(cfg)) => cfg,
             Ok(None) => return Ok(StageOutcome::Continue),
             Err(e) => {

@@ -19,7 +19,6 @@ use crate::ProxyMetrics;
 use crate::config::ProxyConfig;
 use crate::connections::{ConnectionManager, PoolKey, PooledConnection, Readiness};
 use crate::metrics::ConnectionOrigin;
-use crate::proxy::cached_tls_config;
 use crate::proxy::connect::{ProxiedConnection, build_proxy_protocol_header};
 use crate::send_net_io::SendTcpStreamPoll;
 #[cfg(unix)]
@@ -448,13 +447,16 @@ where
     let connection = &target.upstream.inner.settings.connection;
     let protocol = target.protocol();
     if target.is_https {
-        let tls_config = cached_tls_config(
-            protocol,
-            ServerVerification::from_no_verification(connection.no_verification),
-            target.upstream.inner.mtls.clone(),
-            connection.ca_bundle.clone(),
-        )
-        .map_err(ProxyError::TlsConfig)?;
+        let tls_config = target
+            .config
+            .tls
+            .client_config(
+                protocol,
+                ServerVerification::from_no_verification(connection.no_verification),
+                target.upstream.inner.mtls.clone(),
+                connection.ca_bundle.clone(),
+            )
+            .map_err(ProxyError::TlsConfig)?;
         let connector = TlsConnector::from(tls_config);
         // Always use the original hostname for TLS SNI, not a pre-resolved IP.
         let host = target
