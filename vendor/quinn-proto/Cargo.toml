@@ -19,49 +19,19 @@ categories = [
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/quinn-rs/quinn"
 
-[package.metadata.docs.rs]
-features = [
-    "rustls-aws-lc-rs",
-    "rustls-ring",
-    "log",
-    "rustls-log",
-]
-
 [features]
-__rustls-post-quantum-test = []
-aws-lc-rs = [
-    "dep:aws-lc-rs",
-    "aws-lc-rs?/aws-lc-sys",
-    "aws-lc-rs?/prebuilt-nasm",
-]
-aws-lc-rs-fips = [
-    "aws-lc-rs",
-    "aws-lc-rs?/fips",
-]
 bloom = ["dep:fastbloom"]
 default = [
-    "rustls-ring",
     "log",
     "bloom",
 ]
+# The validated module of AWS-LC
+fips = [
+    "aws-lc-rs/fips",
+    "rustls/fips",
+]
 log = ["tracing/log"]
-ring = ["dep:ring"]
-rustls = ["rustls-ring"]
-rustls-aws-lc-rs = [
-    "dep:rustls",
-    "rustls?/aws-lc-rs",
-    "aws-lc-rs",
-]
-rustls-aws-lc-rs-fips = [
-    "rustls-aws-lc-rs",
-    "aws-lc-rs-fips",
-]
-rustls-log = ["rustls?/logging"]
-rustls-ring = [
-    "dep:rustls",
-    "rustls?/ring",
-    "ring",
-]
+rustls-log = ["rustls/logging"]
 
 [lib]
 name = "quinn_proto"
@@ -69,7 +39,10 @@ path = "src/lib.rs"
 
 [dependencies.aws-lc-rs]
 version = "1.9"
-optional = true
+features = [
+    "aws-lc-sys",
+    "prebuilt-nasm",
+]
 default-features = false
 
 [dependencies.bytes]
@@ -89,17 +62,15 @@ version = "0.10.1"
 [dependencies.rand_pcg]
 version = "0.10"
 
-[dependencies.ring]
-version = "0.17"
-optional = true
-
 [dependencies.rustc-hash]
 version = "2"
 
 [dependencies.rustls]
 version = "0.23.5"
-features = ["std"]
-optional = true
+features = [
+    "aws_lc_rs",
+    "std",
+]
 default-features = false
 
 [dependencies.slab]

@@ -12,7 +12,6 @@ autotests = false
 autobenches = false
 description = "A compatibility layer for using `quinn` with the `zincio` async runtime"
 documentation = "https://docs.rs/zincio-quinn"
-readme = "README.md"
 keywords = [
     "async",
     "quinn",

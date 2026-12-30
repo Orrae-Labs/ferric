@@ -29,7 +29,7 @@ mod cid_queue;
 pub mod coding;
 mod constant_time;
 mod range_set;
-#[cfg(all(test, any(feature = "rustls-aws-lc-rs", feature = "rustls-ring")))]
+#[cfg(test)]
 mod tests;
 pub mod transport_parameters;
 mod varint;
@@ -48,9 +48,6 @@ pub use crate::connection::{
     SendDatagramError, SendStream, ShouldTransmit, StreamEvent, Streams, UdpStats, WriteError,
     Written,
 };
-
-#[cfg(feature = "rustls")]
-pub use rustls;
 
 mod config;
 pub use config::{

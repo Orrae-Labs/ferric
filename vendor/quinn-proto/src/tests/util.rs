@@ -15,8 +15,8 @@ use bytes::BytesMut;
 use lazy_static::lazy_static;
 use parking_lot::Mutex;
 use rustls::{
-    KeyLogFile,
-    client::WebPkiServerVerifier,
+    KeyLogFile, NamedGroup,
+    crypto::CryptoProvider,
     pki_types::{CertificateDer, PrivateKeyDer},
 };
 use tracing::{info_span, trace};
@@ -627,6 +627,23 @@ pub(super) fn client_config_with_certs(certs: Vec<CertificateDer<'static>>) -> C
     ClientConfig::new(Arc::new(client_crypto_inner(Some(certs), None)))
 }
 
+/// A client whose hello fits in one datagram, for tests that count datagrams
+///
+/// The hybrid key share that a client sends by default takes a second one.
+pub(super) fn client_config_with_small_hello(
+    cert: Option<CertificateDer<'static>>,
+) -> ClientConfig {
+    let mut provider = (*configured_provider()).clone();
+    provider
+        .kx_groups
+        .retain(|group| group.name() == NamedGroup::X25519);
+    ClientConfig::new(Arc::new(client_crypto_with_provider(
+        Arc::new(provider),
+        cert.map(|cert| vec![cert]),
+        None,
+    )))
+}
+
 pub(super) fn client_crypto() -> QuicClientConfig {
     client_crypto_inner(None, None)
 }
@@ -639,16 +656,25 @@ fn client_crypto_inner(
     certs: Option<Vec<CertificateDer<'static>>>,
     alpn: Option<Vec<Vec<u8>>>,
 ) -> QuicClientConfig {
+    client_crypto_with_provider(configured_provider(), certs, alpn)
+}
+
+fn client_crypto_with_provider(
+    provider: Arc<CryptoProvider>,
+    certs: Option<Vec<CertificateDer<'static>>>,
+    alpn: Option<Vec<Vec<u8>>>,
+) -> QuicClientConfig {
     let mut roots = rustls::RootCertStore::empty();
     for cert in certs.unwrap_or_else(|| vec![CERTIFIED_KEY.cert.der().clone()]) {
         roots.add(cert).unwrap();
     }
 
-    let mut inner = QuicClientConfig::inner(
-        WebPkiServerVerifier::builder_with_provider(Arc::new(roots), configured_provider())
-            .build()
-            .unwrap(),
-    );
+    let mut inner = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    inner.enable_early_data = true;
     inner.key_log = Arc::new(KeyLogFile::new());
     if let Some(alpn) = alpn {
         inner.alpn_protocols = alpn;
