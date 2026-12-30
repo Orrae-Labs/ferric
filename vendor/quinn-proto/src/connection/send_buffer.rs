@@ -25,6 +25,19 @@ pub(super) struct SendBuffer {
     acks: RangeSet,
     /// Previously transmitted ranges deemed lost
     retransmits: RangeSet,
+    /// Segment that `get` found last
+    ///
+    /// Data is mostly sent in order, so the next search starts there. Its offset is never below
+    /// the first unacknowledged one.
+    cursor: Cursor,
+}
+
+/// Position of a segment in `SendBuffer::unacked_segments`
+#[derive(Default, Debug, Clone, Copy)]
+struct Cursor {
+    index: usize,
+    /// Stream offset of the segment's first byte
+    offset: u64,
 }
 
 impl SendBuffer {
@@ -43,38 +56,56 @@ impl SendBuffer {
     /// Discard a range of acknowledged stream data
     pub(super) fn ack(&mut self, mut range: Range<u64>) {
         // Clamp the range to data which is still tracked
-        let base_offset = self.offset - self.unacked_len as u64;
+        let base_offset = self.base_offset();
         range.start = base_offset.max(range.start);
         range.end = base_offset.max(range.end);
 
+        if range.start == base_offset && self.acks.is_empty() {
+            // The usual case, in which the set of ranges is not needed
+            self.advance(to_usize(range.end - range.start));
+            return;
+        }
+
         self.acks.insert(range);
 
-        while self.acks.min() == Some(self.offset - self.unacked_len as u64)
+        while self.acks.min() == Some(self.base_offset())
             && let Some(prefix) = self.acks.pop_min()
         {
-            let mut to_advance = to_usize(prefix.end - prefix.start);
+            self.advance(to_usize(prefix.end - prefix.start));
+        }
+    }
 
-            self.unacked_len -= to_advance;
-            while to_advance > 0 {
-                let Some(front) = self.unacked_segments.front_mut() else {
-                    debug_assert_eq!(to_advance, 0, "expected buffered data");
-                    break;
-                };
+    /// The first offset that is not acknowledged
+    const fn base_offset(&self) -> u64 {
+        self.offset - self.unacked_len as u64
+    }
 
-                if front.len() <= to_advance {
-                    to_advance -= front.len();
-                    self.unacked_segments.pop_front();
-                    self.front_trimmed = 0;
+    /// Drops `to_advance` bytes from the front of the unacknowledged data
+    fn advance(&mut self, mut to_advance: usize) {
+        self.unacked_len -= to_advance;
+        while to_advance > 0 {
+            let Some(front) = self.unacked_segments.front_mut() else {
+                debug_assert_eq!(to_advance, 0, "expected buffered data");
+                break;
+            };
 
-                    if self.unacked_segments.len() * 4 < self.unacked_segments.capacity() {
-                        self.unacked_segments.shrink_to_fit();
-                    }
-                } else {
-                    front.advance(to_advance);
-                    self.front_trimmed += to_advance;
-                    to_advance = 0;
+            if front.len() <= to_advance {
+                to_advance -= front.len();
+                self.unacked_segments.pop_front();
+                self.front_trimmed = 0;
+                self.cursor.index = self.cursor.index.saturating_sub(1);
+
+                if self.unacked_segments.len() * 4 < self.unacked_segments.capacity() {
+                    self.unacked_segments.shrink_to_fit();
                 }
+            } else {
+                front.advance(to_advance);
+                self.front_trimmed += to_advance;
+                to_advance = 0;
             }
+        }
+        if self.cursor.index == 0 {
+            self.cursor.offset = self.base_offset();
         }
     }
 
@@ -141,19 +172,28 @@ impl SendBuffer {
     /// in noncontiguous fashion in the send buffer. In this case callers
     /// should call the function again with an incremented start offset to
     /// retrieve more data.
-    pub(super) fn get(&self, offsets: Range<u64>) -> &[u8] {
-        let base_offset = self.offset - self.unacked_len as u64;
-
-        let mut segment_offset = base_offset;
-        for segment in &self.unacked_segments {
-            if let Some(start) = offsets.start.checked_sub(segment_offset)
-                && start < segment.len() as u64
-            {
+    pub(super) fn get(&mut self, offsets: Range<u64>) -> &[u8] {
+        // New data follows the segment found last, and lost data can be before it
+        let mut cursor = if self.cursor.offset <= offsets.start {
+            self.cursor
+        } else {
+            Cursor {
+                index: 0,
+                offset: self.base_offset(),
+            }
+        };
+        while let Some(segment) = self.unacked_segments.get(cursor.index) {
+            let Some(start) = offsets.start.checked_sub(cursor.offset) else {
+                break;
+            };
+            if start < segment.len() as u64 {
+                self.cursor = cursor;
                 let data = segment.get(to_usize(start)..).unwrap_or_default();
                 let wanted = to_usize(offsets.end - offsets.start);
                 return data.get(..wanted).unwrap_or(data);
             }
-            segment_offset += segment.len() as u64;
+            cursor.offset += segment.len() as u64;
+            cursor.index += 1;
         }
 
         &[]
@@ -409,5 +449,81 @@ mod tests {
             result.extend_from_slice(&segment[..]);
         }
         result
+    }
+
+    #[test]
+    fn ack_in_and_out_of_order() {
+        let mut buf = SendBuffer::new();
+        let data: Vec<u8> = (0..20_000u32).map(|n| (n * 7 % 251) as u8).collect();
+        let mut written = 0;
+        let mut acked = 0;
+        for round in 0..400usize {
+            let len = 1 + round * 13 % 97;
+            if written + len <= data.len() {
+                buf.write(Bytes::copy_from_slice(&data[written..written + len]));
+                written += len;
+            }
+            let read = |buf: &mut SendBuffer, range: Range<u64>| {
+                let mut start = range.start;
+                let mut out = Vec::new();
+                while start < range.end {
+                    let piece = buf.get(start..range.end).to_vec();
+                    assert!(!piece.is_empty(), "round {round}: nothing at {start}");
+                    start += piece.len() as u64;
+                    out.extend_from_slice(&piece);
+                }
+                out
+            };
+            let ahead = (acked + round * 31 % 150).min(written);
+            assert_eq!(
+                read(&mut buf, acked as u64..ahead as u64),
+                &data[acked..ahead],
+                "round {round}: from the front"
+            );
+            let back = acked + (ahead - acked) / 3;
+            assert_eq!(
+                read(&mut buf, back as u64..ahead as u64),
+                &data[back..ahead],
+                "round {round}: behind the last lookup"
+            );
+            if round % 3 == 0 {
+                let skip = (acked + 5).min(written);
+                let end = (skip + 40).min(written);
+                buf.ack(skip as u64..end as u64);
+                buf.ack(acked as u64..skip as u64);
+                acked = end;
+            } else {
+                let end = (acked + round % 50).min(written);
+                buf.ack(acked as u64..end as u64);
+                acked = end;
+            }
+            assert_eq!(
+                aggregate_unacked(&buf),
+                &data[acked..written],
+                "round {round}"
+            );
+        }
+    }
+
+    #[test]
+    fn get_across_acks_and_retransmits() {
+        let mut buf = SendBuffer::new();
+        for segment in [&b"abc"[..], b"def", b"ghi", b"jkl"] {
+            buf.write(segment.into());
+        }
+        assert_eq!(buf.poll_transmit(64), (0..12, true));
+
+        assert_eq!(buf.get(7..12), b"hi");
+        assert_eq!(buf.get(1..12), b"bc");
+        assert_eq!(buf.get(10..12), b"kl");
+
+        buf.ack(0..4);
+        assert_eq!(buf.get(10..12), b"kl");
+        assert_eq!(buf.get(4..12), b"ef");
+
+        buf.ack(4..10);
+        assert_eq!(buf.get(10..12), b"kl");
+        buf.ack(10..11);
+        assert_eq!(buf.get(11..12), b"l");
     }
 }
