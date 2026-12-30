@@ -157,6 +157,24 @@ pub trait ModuleLoader: Send {
         Ok(Vec::new())
     }
 
+    /// The TCP addresses that the module listens on with this configuration.
+    ///
+    /// The server refuses a configuration in which two listeners need the same port of an
+    /// address.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an address that the module cannot use.
+    fn listen_addresses(
+        &self,
+        _config: &crate::config::ServerConfiguration,
+    ) -> Result<
+        Vec<crate::listeners::ListenAddress>,
+        crate::config::validator::ConfigurationValidationError,
+    > {
+        Ok(Vec::new())
+    }
+
     /// Register scoped configuration validators for nested blocks.
     ///
     /// Scoped validators are keyed by

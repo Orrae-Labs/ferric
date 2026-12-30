@@ -39,6 +39,7 @@ impl ferric_core::config::validator::ConfigurationValidator for HttpConfiguratio
         crate::server::check_tls_is_used(config)?;
         if is_global {
             validate_default_ports(config, ctx)?;
+            crate::server::TcpSettings::from_global(config)?;
             #[cfg(unix)]
             crate::server::UnixHttpModule::validate_listeners(config)
                 .map_err(|e| ConfigurationValidationError::from(e.to_string()))?;

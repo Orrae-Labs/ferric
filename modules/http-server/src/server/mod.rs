@@ -64,6 +64,7 @@ mod ignored_client_auth;
 mod native_sockets;
 mod quic;
 mod tcp;
+mod tcp_settings;
 mod tls_resolve;
 #[cfg(unix)]
 mod unix;
@@ -83,6 +84,11 @@ pub(crate) use client_auth_suppliers::{CheckedListener, ConfiguredBlocks, Suppli
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use ignored_client_auth::check_tls_is_used;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use tcp_settings::TcpSettings;
 
 type ObservabilityProviderEntry = (
     Arc<dyn ferric_core::providers::Provider<ObservabilityContext>>,
@@ -392,71 +398,6 @@ fn format_location(
 }
 
 #[inline]
-fn tcp_config(global_config: &ServerConfigurationBlock) -> Option<&ServerConfigurationBlock> {
-    global_config
-        .directives
-        .get("tcp")
-        .and_then(|entries| entries.last())
-        .and_then(|entry| entry.children.as_ref())
-}
-
-fn resolve_tcp_buffer_size(
-    tcp_config: Option<&ServerConfigurationBlock>,
-    directive: &str,
-) -> anyhow::Result<Option<usize>> {
-    let Some(value) = tcp_config.and_then(|config| config.get_value(directive)) else {
-        return Ok(None);
-    };
-
-    let Some(size) = value.as_number() else {
-        anyhow::bail!("tcp.{directive} must be a number");
-    };
-
-    Ok(Some(usize::try_from(size).map_err(|_| {
-        anyhow::anyhow!("tcp.{directive} must be a non-negative integer")
-    })?))
-}
-
-/// The addresses of all `listen` directives, without repeated ones, or every address of the
-/// system if there is no such directive.
-fn resolve_tcp_addresses(
-    tcp_config: Option<&ServerConfigurationBlock>,
-    port: u16,
-) -> anyhow::Result<Vec<SocketAddr>> {
-    let mut addresses = Vec::new();
-    let entries = tcp_config.and_then(|config| config.directives.get("listen"));
-    for value in entries.into_iter().flatten().flat_map(|entry| &entry.args) {
-        let listen = value
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("tcp.listen must be a string"))?;
-        let address = if let Ok(address) = listen.parse::<SocketAddr>() {
-            if address.port() != port {
-                anyhow::bail!(
-                    "tcp.listen address port {} does not match the configured HTTP port {}",
-                    address.port(),
-                    port
-                );
-            }
-            address
-        } else {
-            SocketAddr::new(
-                listen
-                    .parse::<IpAddr>()
-                    .map_err(|_| anyhow::anyhow!("Invalid tcp.listen address '{listen}'"))?,
-                port,
-            )
-        };
-        if !addresses.contains(&address) {
-            addresses.push(address);
-        }
-    }
-    if addresses.is_empty() {
-        let defaults = default_address::default_addresses().iter();
-        addresses.extend(defaults.map(|address| SocketAddr::new(*address, port)));
-    }
-    Ok(addresses)
-}
-
 /// The size of a listener's queue of new connections. `-1` is the largest that
 /// the system allows.
 fn backlog_size(value: &ServerConfigurationValue) -> anyhow::Result<i32> {
@@ -465,34 +406,6 @@ fn backlog_size(value: &ServerConfigurationValue) -> anyhow::Result<i32> {
         .and_then(|size| i32::try_from(size).ok())
         .filter(|size| *size >= -1)
         .ok_or_else(|| anyhow::anyhow!("must be an integer between -1 (no limit) and {}", i32::MAX))
-}
-
-/// The listeners of `port`, one for each address.
-fn resolve_tcp_listener_options(
-    global_config: &ServerConfigurationBlock,
-    port: u16,
-) -> anyhow::Result<Vec<tcp::TcpListenerOptions>> {
-    let tcp_config = tcp_config(global_config);
-
-    let multipath = tcp_config.is_some_and(|config| config.get_flag("multipath"));
-
-    let backlog = tcp_config
-        .and_then(|config| config.get_value("backlog"))
-        .map(backlog_size)
-        .transpose()
-        .map_err(|error| anyhow::anyhow!("tcp.backlog {error}"))?;
-
-    let send_buffer_size = resolve_tcp_buffer_size(tcp_config, "send_buf")?;
-    let recv_buffer_size = resolve_tcp_buffer_size(tcp_config, "recv_buf")?;
-    let options = |address| tcp::TcpListenerOptions {
-        address,
-        send_buffer_size,
-        recv_buffer_size,
-        backlog,
-        multipath,
-    };
-    let addresses = resolve_tcp_addresses(tcp_config, port)?;
-    Ok(addresses.into_iter().map(options).collect())
 }
 
 #[inline]
@@ -1845,7 +1758,9 @@ fn listener_options(
     config: &HttpServerConfig,
 ) -> anyhow::Result<(Vec<tcp::TcpListenerOptions>, u16)> {
     let port = config.port.filter(|port| *port != 0).unwrap_or(80);
-    let options = resolve_tcp_listener_options(&config.global_config, port)?;
+    let options = TcpSettings::from_global(&config.global_config)
+        .and_then(|settings| settings.listeners(port))
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
     Ok((options, port))
 }
 
@@ -2197,7 +2112,8 @@ mod tests {
                 .collect();
             let tcp = block(vec![("listen", entries)]);
             let global = block(vec![("tcp", entry(Vec::new(), Some(tcp)))]);
-            let options = resolve_tcp_listener_options(&global, 8080).unwrap();
+            let settings = TcpSettings::from_global(&global).unwrap();
+            let options = settings.listeners(8080).unwrap();
             options
                 .iter()
                 .map(|options| options.address.to_string())

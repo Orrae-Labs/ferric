@@ -3,7 +3,8 @@
 use std::sync::{Arc, LazyLock};
 
 use ferric_core::admin::ADMIN_METRICS;
-use ferric_core::listeners::bind_early;
+use ferric_core::config::validator::ConfigurationValidationError;
+use ferric_core::listeners::{ListenAddress, bind_early};
 use ferric_core::loader::ModuleLoader;
 
 use crate::config::AdminConfig;
@@ -108,6 +109,19 @@ impl ModuleLoader for AdminApiModuleLoader {
                 DirectiveSubblock::custom("admin"),
             );
         }
+    }
+
+    fn listen_addresses(
+        &self,
+        config: &ferric_core::config::ServerConfiguration,
+    ) -> Result<Vec<ListenAddress>, ConfigurationValidationError> {
+        let admin = AdminConfig::from_global(&config.global_config)
+            .map_err(|error| ConfigurationValidationError::from(error.to_string()))?;
+        let listen = admin.map(|admin| ListenAddress {
+            address: admin.listen,
+            user: "the admin API",
+        });
+        Ok(listen.into_iter().collect())
     }
 
     fn prepare_configuration(

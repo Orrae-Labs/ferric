@@ -10,6 +10,7 @@ use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationHostFilters, ServerConfigurationPort,
 };
 use ferric_core::directives::{Directive, DirectiveRegistry, DirectiveSubblock};
+use ferric_core::listeners::ListenAddress;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::registry::RegistryBuilder;
 use ferric_http::HttpContext;
@@ -20,7 +21,7 @@ use crate::config::{NormalizedPorts, ReplacedSettings, prepare_host_config};
 use crate::server::UnixHttpModule;
 use crate::server::{
     BasicHttpModule, BlockMerging, CheckedListener, ConfiguredBlocks, Listener, PendingReload,
-    SupplierCheck, TcpPort, add_hosts_with_tls, block_name, check_merged_client_auth,
+    SupplierCheck, TcpPort, TcpSettings, add_hosts_with_tls, block_name, check_merged_client_auth,
     check_tls_is_used, https_policies, turns_tls_off,
 };
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
@@ -627,6 +628,29 @@ impl ModuleLoader for BasicHttpModuleLoader {
         diagnostics.extend(replaced_settings(config, &normalized_ports)?);
         diagnostics.extend(hosts_without_tls(config, &normalized_ports)?);
         Ok(diagnostics)
+    }
+
+    fn listen_addresses(
+        &self,
+        config: &ferric_core::config::ServerConfiguration,
+    ) -> Result<Vec<ListenAddress>, ConfigurationValidationError> {
+        let Some(port_configs) = config.ports.get("http") else {
+            return Ok(Vec::new());
+        };
+        #[cfg(unix)]
+        if uses_unix_sockets(config) {
+            return Ok(Vec::new());
+        }
+        let settings = TcpSettings::from_global(&config.global_config)?;
+        let mut addresses = Vec::new();
+        for listener in served_listeners(config, &NormalizedPorts::new(port_configs)?) {
+            let listened = settings.addresses(listener.port.number())?;
+            addresses.extend(listened.into_iter().map(|address| ListenAddress {
+                address,
+                user: "the HTTP server",
+            }));
+        }
+        Ok(addresses)
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {

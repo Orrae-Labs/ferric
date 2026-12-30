@@ -24,11 +24,12 @@ use clap::Parser;
 use ferric_core::config::adapter::ConfigurationAdapter;
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::validator::{
-    ConfigurationValidatorContext, ConfigurationValidatorDiagnostic,
+    ConfigurationValidationError, ConfigurationValidatorContext, ConfigurationValidatorDiagnostic,
     ConfigurationValidatorDiagnosticKind,
 };
 use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationSpan};
 use ferric_core::directives::{DirectiveRegistry, DirectiveSubblock};
+use ferric_core::listeners::check_addresses;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::logging::LogLevel;
 use ferric_core::registry::{Registry, RegistryBuilder};
@@ -655,6 +656,16 @@ fn validate_global_block(
     Ok(())
 }
 
+/// The diagnostic for an error that belongs to no single block.
+fn diagnostic_of(error: ConfigurationValidationError) -> ConfigurationValidatorDiagnostic {
+    ConfigurationValidatorDiagnostic {
+        kind: ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
+        message: error.to_string(),
+        span: error.span,
+        scope: None,
+    }
+}
+
 fn run_configuration_validators(
     loaders: &mut [Box<dyn ModuleLoader>],
     config: &ferric_core::config::ServerConfiguration,
@@ -732,22 +743,21 @@ fn run_configuration_validators(
         }
     }
 
+    let mut listen_addresses = Vec::new();
     for loader in loaders {
-        match loader.validate_configuration(config) {
-            Ok(diagnostics) => all_diagnostics.extend(diagnostics),
-            Err(err) => {
-                all_diagnostics.push(ConfigurationValidatorDiagnostic {
-                    kind: ConfigurationValidatorDiagnosticKind::InvalidConfiguration,
-                    message: err.to_string(),
-                    span: err.span,
-                    scope: None,
-                });
-                return ConfigurationValidationResult {
-                    valid: false,
-                    diagnostics: all_diagnostics,
-                };
-            }
+        let checked = loader
+            .validate_configuration(config)
+            .and_then(|diagnostics| {
+                all_diagnostics.extend(diagnostics);
+                listen_addresses.extend(loader.listen_addresses(config)?);
+                Ok(())
+            });
+        if let Err(error) = checked {
+            return ConfigurationValidationResult::refused(all_diagnostics, diagnostic_of(error));
         }
+    }
+    if let Err(error) = check_addresses(&listen_addresses) {
+        return ConfigurationValidationResult::refused(all_diagnostics, diagnostic_of(error));
     }
 
     ConfigurationValidationResult {
@@ -818,6 +828,7 @@ pub(crate) fn run(
         registry_builder = loader.register_providers(registry_builder);
     }
     let registry = registry_builder.build();
+    registry.check().map_err(anyhow::Error::from)?;
 
     let ResolvedAdapter {
         adapter: config_adapter,
@@ -828,7 +839,6 @@ pub(crate) fn run(
         loaders,
         &registry,
         config_adapter.as_ref(),
-    registry.check().map_err(anyhow::Error::from)?;
         &config_adapter_params,
         &global_validator_registry,
         &per_protocol_validator_registry,
@@ -1516,6 +1526,42 @@ mod tests {
             assert_eq!(result.valid, is_valid);
             assert_eq!(result.diagnostics.len(), 1);
             assert_eq!(result.diagnostics[0].message, "a block is public");
+        }
+    }
+
+    // Requirement: two modules that need one port are an error of the configuration.
+    #[test]
+    fn modules_with_one_port_are_refused() {
+        struct Listens(&'static str, u16);
+
+        impl ModuleLoader for Listens {
+            fn listen_addresses(
+                &self,
+                _config: &ferric_core::config::ServerConfiguration,
+            ) -> Result<Vec<ferric_core::listeners::ListenAddress>, ConfigurationValidationError>
+            {
+                Ok(vec![ferric_core::listeners::ListenAddress {
+                    address: ([127, 0, 0, 1], self.1).into(),
+                    user: self.0,
+                }])
+            }
+        }
+
+        let mut config = ferric_core::config::ServerConfiguration::default();
+        config.ports.insert("http".to_owned(), Vec::new());
+        for (second_port, is_valid) in [(8081, false), (8082, true)] {
+            let result = run_configuration_validators(
+                &mut [
+                    Box::new(Listens("the first module", 8081)),
+                    Box::new(Listens("the second module", second_port)),
+                ],
+                &config,
+                &[],
+                &HashMap::new(),
+                &std::rc::Rc::default(),
+            );
+            assert_eq!(result.valid, is_valid);
+            assert_eq!(result.diagnostics.len(), usize::from(!is_valid));
         }
     }
 

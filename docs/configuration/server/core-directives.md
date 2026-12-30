@@ -115,13 +115,15 @@ Default: all available CPU cores.
 
 The global `tcp` block holds these directives. There can be only one, so put all of them in it.
 
-`listen <address: string>...` sets the bind addresses for TCP listeners. It accepts one or more IP addresses or full socket addresses. If `listen` is there several times, Ferric listens on the addresses of all of them. A socket address must use the same port that Ferric starts. To change the default HTTP ports, use `default_http_port` and `default_https_port` instead.
+`listen <address: string>...` sets the bind addresses for TCP listeners. It accepts one or more IP addresses or full socket addresses. If `listen` is there several times, Ferric listens on the addresses of all of them. A socket address must use the same port as the host blocks, so leave out the port if there are several. To change the default HTTP ports, use `default_http_port` and `default_https_port` instead.
 
 Default: all IPv4 and IPv6 addresses, which is `[::]:<http-port>` on most systems. If IPv6 is turned off, Ferric listens on `0.0.0.0:<http-port>`.
 
-`send_buf <size: integer>` sets the TCP send buffer size. The value must resolve to a non-negative integer at runtime. Default: OS default.
+The HTTP ports, the admin API and the endpoints for Prometheus cannot share a port of an address. On Linux, a listener for all addresses, such as `[::]:8081`, uses the port of every address, and `[::]` includes the IPv4 addresses. Ferric refuses a configuration in which two of them need the same port.
 
-`recv_buf <size: integer>` sets the TCP receive buffer size. The value must resolve to a non-negative integer at runtime. Default: OS default.
+`send_buf <size: integer>` sets the TCP send buffer size in bytes, from `0` to `2147483647`. Default: OS default.
+
+`recv_buf <size: integer>` sets the TCP receive buffer size in bytes, from `0` to `2147483647`. Default: OS default.
 
 `backlog <size: integer>` sets the maximum number of pending connections on the listener socket, and `-1` sets no limit. Default: `-1` unlimited on Windows, BSD, and macOS, and `4096` elsewhere.
 
@@ -146,7 +148,7 @@ Default: disabled.
 
 `unix <path: string> { ... }` creates a Unix domain socket listener. Repeat the directive to listen on several sockets. Each directive takes a filesystem path and an optional block with `backlog`, `mode`, `owner`, and `group`.
 
-The path can be absolute (`/run/ferric.sock`) or relative (`ferric.sock`, `tmp/ferric.sock`). A relative path resolves against the server working directory. The absolute path can have at most 107 bytes. Two `unix` directives cannot name the same socket file, also not through a symbolic link.
+The path can be absolute (`/run/ferric.sock`) or relative (`ferric.sock`, `tmp/ferric.sock`). A relative path resolves against the server working directory. Two `unix` directives cannot name the same socket file, also not through a symbolic link.
 
 Default: none.
 
@@ -191,7 +193,7 @@ Default: none.
 > [!important]
 > `unix` works only on Unix-like systems. The validator rejects it on Windows.
 >
-> The absolute path of a socket must fit into the limit of the system, which is 107 bytes on Linux and 103 on macOS and BSD, must not contain `NUL`, and must not already exist as a non-socket file.
+> The absolute path of a socket must not be longer than the system allows (107 bytes on Linux, 103 on macOS and BSD), must not contain `NUL`, and must not already exist as a non-socket file.
 >
 > Ferric creates parent directories automatically. It removes the socket file of a previous run that no program listens on. If a program still listens on the socket, or the file is not a socket, Ferric doesn't start, or refuses the reload. The same happens if Ferric may not connect to an existing socket file, for example one that `root` left behind, because it then cannot tell whether the socket is in use. If no program uses it, remove the file.
 

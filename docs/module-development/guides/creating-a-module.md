@@ -75,7 +75,7 @@ Ferric calls `ModuleLoader` methods in this order:
 6. `register_stages`
 7. `register_providers`
 8. `register_directives`
-9. `validate_configuration`, which can refuse a configuration whose blocks do not fit together
+9. `validate_configuration`, which can refuse a configuration whose blocks do not fit together, and `listen_addresses`
 10. `prepare_configuration` of every module, which reads the files that the configuration names and can refuse it
 11. `register_modules`, which creates `Module` instances and can read the finalized configuration
 

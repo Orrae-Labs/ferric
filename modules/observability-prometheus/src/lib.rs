@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferric_core::cast::{i64_to_f64, u64_to_f64};
-use ferric_core::listeners::bind_early;
+use ferric_core::config::validator::ConfigurationValidationError;
+use ferric_core::listeners::{ListenAddress, bind_early};
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
 use ferric_core::registry::{Registry, RegistryBuilder};
@@ -691,6 +692,25 @@ impl ModuleLoader for PrometheusObservabilityModuleLoader {
                 shared: shared.clone(),
             })
         })
+    }
+
+    fn listen_addresses(
+        &self,
+        config: &ferric_core::config::ServerConfiguration,
+    ) -> Result<Vec<ListenAddress>, ConfigurationValidationError> {
+        provider_blocks(config, "prometheus")
+            .iter()
+            .map(|block| {
+                let address = listen_address(block).map_err(|error| {
+                    ConfigurationValidationError::from(error.to_string())
+                        .with_span(error.span(block))
+                })?;
+                Ok(ListenAddress {
+                    address,
+                    user: "the Prometheus endpoint",
+                })
+            })
+            .collect()
     }
 
     fn prepare_configuration(
