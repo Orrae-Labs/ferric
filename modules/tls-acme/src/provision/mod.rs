@@ -376,6 +376,18 @@ async fn provision_with_providers(
                             )
                             .into_boxed_dyn_error());
                         }
+                        log_failed_provider(
+                            event_sink,
+                            "ACME provider failed",
+                            &format!(
+                                "The {provider_name} ACME provider {} issued no certificate for \
+                                 {domains}, trying the next one: {e}",
+                                config.directory
+                            ),
+                            &domains,
+                            provider_name,
+                            e.to_string(),
+                        );
                     }
                     _ => {
                         break;
@@ -383,28 +395,13 @@ async fn provision_with_providers(
                 }
             }
             Err(e) => {
-                emit_log(
+                log_failed_provider(
                     event_sink,
-                    ferric_observability::LogLevel::Warn,
                     "ACME account creation failed",
                     &format!("Failed to create account on {provider_name} provider: {e}"),
-                    "ferric-tls-acme",
-                    vec![
-                        (
-                            "ferric.acme.domains",
-                            ferric_observability::LogAttributeValue::String(domains.clone()),
-                        ),
-                        (
-                            "ferric.acme.provider",
-                            ferric_observability::LogAttributeValue::String(
-                                provider_name.to_string(),
-                            ),
-                        ),
-                        (
-                            "error.message",
-                            ferric_observability::LogAttributeValue::String(e.to_string()),
-                        ),
-                    ],
+                    &domains,
+                    provider_name,
+                    e.to_string(),
                 );
 
                 // Try the next provider
@@ -416,6 +413,38 @@ async fn provision_with_providers(
     }
 
     Ok(())
+}
+
+/// Logs why a provider issued no certificate.
+fn log_failed_provider(
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
+    summary: &'static str,
+    message: &str,
+    domains: &str,
+    provider_name: &'static str,
+    error_message: String,
+) {
+    emit_log(
+        event_sink,
+        ferric_observability::LogLevel::Warn,
+        summary,
+        message,
+        "ferric-tls-acme",
+        vec![
+            (
+                "ferric.acme.domains",
+                ferric_observability::LogAttributeValue::String(domains.to_string()),
+            ),
+            (
+                "ferric.acme.provider",
+                ferric_observability::LogAttributeValue::StaticStr(provider_name),
+            ),
+            (
+                "error.message",
+                ferric_observability::LogAttributeValue::String(error_message),
+            ),
+        ],
+    );
 }
 
 /// Loads the ACME account from the account cache, or creates (and caches) a
@@ -1103,9 +1132,9 @@ async fn wait_until_order_ready(
         Ok(status) => status,
         Err(e) => {
             log.step_failed(
-                "ACME order finalization failed",
+                "ACME order readiness failed",
                 &format!(
-                    "Failed to finalize ACME order for {domains}, provider: {provider_name}: {}",
+                    "The ACME order for {domains} did not become ready for finalization, provider: {provider_name}: {}",
                     acme_error_to_string(&e)
                 ),
                 acme_error_to_string(&e),
@@ -1177,7 +1206,7 @@ async fn finalize_order(
         Ok(csr) => csr,
         Err(e) => {
             log.step_failed(
-                "ACME CSR generatation failed",
+                "ACME CSR generation failed",
                 &format!(
                     "Failed to generate a CSR for ACME order for {domains}, provider: {provider_name}: {e}",
                 ),

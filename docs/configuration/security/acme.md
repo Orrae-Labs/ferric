@@ -327,6 +327,7 @@ The ACME background task emits log events and metrics through the configured obs
 | `INFO`  | `ACME account created for directory ..., contact: ...`                    | New ACME account registration           |
 | `INFO`  | `Post-obtain command started for ...: <cmd>`                              | Post-obtain hook execution              |
 | `WARN`  | `ACME certificate provisioning error for ...: <error>`                    | Certificate issuance failure            |
+| `WARN`  | `The primary ACME provider <directory> issued no certificate for ..., trying the next one: <error>` | A provider failed and a fallback is tried |
 | `WARN`  | `ACME account not found on server for ..., recreating`                    | Account expired or removed on CA side   |
 | `WARN`  | `Post-obtain command failed for ...: <error>`                             | Post-obtain hook error                  |
 | `WARN`  | `Post-obtain command has malformed quoting for ...`                       | Post-obtain hook malformed command      |
@@ -394,13 +395,15 @@ In OTLP log records, the `summary` field acts as the log body and Ferric emits `
 | ACME lock acquisition failed        | WARN  | `ferric.acme.domains` (string), `error.message` (string): lock I/O failed, provisioning proceeds without coordination               |
 | ACME lock refresh failed | WARN | `error.message` (string): peers can take the lock over when no refresh succeeds for 5 minutes |
 | ACME account creation failed        | WARN  | `ferric.acme.domains` (string), `ferric.acme.provider` (string), `error.message` (string)                                           |
+| ACME provider failed                | WARN  | `ferric.acme.domains` (string), `ferric.acme.provider` (string), `error.message` (string)                                           |
 | ACME account load/create failed     | ERROR | `ferric.acme.domains` (string), `error.message` (string)                                                                            |
 | ACME order creation failed          | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
 | ACME authorization failed           | ERROR | `ferric.acme.domains` (string), `ferric.acme.auth_status` (string), `ferric.acme.provider` (string)                                 |
 | ACME challenge type unsupported     | ERROR | `ferric.acme.domains` (string), `ferric.acme.challenge_type` (string), `ferric.acme.provider` (string)                              |
 | ACME identifier type unsupported    | ERROR | `ferric.acme.domains` (string), `ferric.acme.identifier_type` (string), `ferric.acme.provider` (string)                             |
 | ACME challenge ready failed         | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
-| ACME order finalization failed      | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
+| ACME order readiness failed       | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
+| ACME CSR generation failed          | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
 | ACME order invalid                  | ERROR | `ferric.acme.domains` (string)                                                                                                      |
 | ACME order not ready                | ERROR | `ferric.acme.domains` (string), `ferric.acme.order_status` (string)                                                                 |
 | ACME finalize failed                | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |

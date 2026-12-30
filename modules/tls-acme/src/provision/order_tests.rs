@@ -506,6 +506,57 @@ async fn a_failing_certificate_cache_places_no_order() {
     assert_eq!(log.messages("ACME cache entry corrupt").len(), 1);
 }
 
+// Requirement: the log says why a provider issued no certificate, also when the
+// next one is tried.
+#[tokio::test]
+async fn every_failed_provider_is_logged() {
+    let server = AcmeServer::start(Box::new(|_| problem(500, "serverInternal"))).await;
+    let log = Arc::new(LogRecorder::default());
+    let mut config = server.config().await;
+    {
+        let mut providers = config.provider_list.write().await;
+        let fallback = providers.primary.clone();
+        providers.fallbacks.push(fallback);
+    }
+    let error = provision_certificate(&mut config, &log.event_sink())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("fallback provider"), "{error}");
+    assert_eq!(server.requests("/order").len(), 2);
+    let failed = log.messages("ACME provider failed");
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].contains("primary ACME provider"), "{failed:?}");
+    assert!(failed[0].contains("serverInternal"), "{failed:?}");
+}
+
+// Requirement: an order that failed before its finalization is not reported as
+// one that could not be finalized.
+#[tokio::test]
+async fn an_order_that_does_not_become_ready_has_its_own_message() {
+    let server = AcmeServer::start(Box::new(|request| match request.path.as_str() {
+        "/order" => Answer {
+            status: 201,
+            body: json!({
+                "status": "pending",
+                "identifiers": [{"type": "dns", "value": "example.com"}],
+                "authorizations": [],
+                "finalize": "SERVER_URL/finalize",
+            }),
+        },
+        _ => problem(500, "serverInternal"),
+    }))
+    .await;
+    let log = Arc::new(LogRecorder::default());
+    let mut config = server.config().await;
+    assert!(
+        provision_certificate(&mut config, &log.event_sink())
+            .await
+            .is_err()
+    );
+    assert_eq!(log.messages("ACME order readiness failed").len(), 1);
+    assert!(server.requests("/finalize").is_empty());
+}
+
 // Requirement: a challenge that cannot be shared with other servers is logged,
 // and the order goes on.
 #[tokio::test]
