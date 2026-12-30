@@ -155,10 +155,12 @@ impl Connecting {
         // Taking &mut self allows us to use a single oneshot channel rather than dealing with
         // potentially many tasks waiting on the same event. It's a bit of a hack, but keeps things
         // simple.
-        if let Some(x) = self.handshake_data_ready.take() {
+        if let Some(ready) = &mut self.handshake_data_ready {
             // The sender goes away without a message only together with the connection, whose
-            // error then tells more.
-            drop(x.await);
+            // error then tells more. The receiver stays here until then, so that this function
+            // can be called again when its future was dropped.
+            drop(ready.await);
+            self.handshake_data_ready = None;
         }
         let state = self.conn().state.lock();
         state

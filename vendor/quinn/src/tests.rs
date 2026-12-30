@@ -646,6 +646,30 @@ fn rt_threaded() -> Runtime {
     Builder::new_multi_thread().enable_all().build().unwrap()
 }
 
+/// A call of `handshake_data` that was cancelled must not spoil the next one.
+#[tokio::test]
+async fn handshake_data_after_cancelled_call() {
+    let _guard = subscribe();
+    let endpoint = endpoint();
+    let mut connecting = endpoint
+        .connect(endpoint.local_addr().unwrap(), "localhost")
+        .unwrap();
+    {
+        // No task ran since `connect`, so there is no data yet
+        let first = pin!(connecting.handshake_data());
+        assert!(
+            first
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+
+    let accept = async { endpoint.accept().await.unwrap().await.unwrap() };
+    let (data, _server) = join!(connecting.handshake_data(), accept);
+    assert!(data.is_ok());
+    connecting.await.unwrap();
+}
+
 #[tokio::test]
 async fn rebind_recv() {
     const MSG: &[u8; 5] = b"hello";
