@@ -153,22 +153,29 @@ RUNTIME_DIR=/run/ferric
 CONF=/etc/ferric/${NAME}.conf
 USER=ferric
 
+# $USER can write to the PID file, so a signal only goes to a Ferric process of $USER.
+signal_ferric() {
+    start-stop-daemon --stop --pidfile $PIDFILE --user $USER --exec $DAEMON "$@"
+}
+
 case "$1" in
     start)
         mkdir -p $RUNTIME_DIR || true
-        chown -R $USER $RUNTIME_DIR || true
+        chown $USER $RUNTIME_DIR || true
+        # $USER needs this for ports below 1024.
         setcap 'cap_net_bind_service=+ep' $DAEMON >/dev/null 2>&1 || true
-        start-stop-daemon --start --user $USER --exec $DAEMON \
-            -- daemon -c $CONF --pid-file $PIDFILE
+        start-stop-daemon --start --chuid $USER --user $USER --exec $DAEMON \
+            --pidfile $PIDFILE -- daemon -c $CONF --pid-file $PIDFILE
         ;;
     stop)
-        start-stop-daemon --stop --pidfile $PIDFILE --retry TERM/90/KILL/5
+        signal_ferric --retry TERM/90/KILL/5
         rm -f $PIDFILE
         ;;
     reload)
-        if [ -f $PIDFILE ]; then
-            kill -HUP $(cat $PIDFILE)
-        fi
+        signal_ferric --signal HUP
+        ;;
+    reopen)
+        signal_ferric --signal USR1
         ;;
     restart)
         $0 stop
@@ -183,7 +190,7 @@ case "$1" in
         exit 1
         ;;
     *)
-        echo "Usage: $0 {start|stop|reload|restart|status}"
+        echo "Usage: $0 {start|stop|reload|reopen|restart|status}"
         exit 1
         ;;
 esac

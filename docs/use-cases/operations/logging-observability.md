@@ -128,7 +128,7 @@ To rotate the files with logrotate, leave out the directives above and create `/
 After `SIGUSR1`, Ferric completes the lines in the moved files and goes on in new files at the configured paths. No line is lost. If Ferric can't create a new file, it reports the error and still writes to the moved one.
 
 - Before systemd 252, the option is `--kill-who=main`. Without it, the signal also ends CGI scripts.
-- With OpenRC, use `rc-service ferric reopen`. For your own service, send the signal to the process in its PID file: `kill -USR1 "$(cat /run/ferric.pid)"`.
+- Without systemd, use `/etc/init.d/ferric reopen` if you have installed Ferric with the installer. For your own service, send the signal to the process in its PID file: `kill -USR1 "$(cat /run/ferric.pid)"`.
 - Ferric needs the permission to create files in the log directory, unless logrotate creates them with `create`.
 - Give nobody else the permission to write to the log directory. Ferric follows symbolic links, as nginx and Apache do, so that a log can go to `/dev/stdout`. Whoever can replace a log file with a link decides which file Ferric writes to, with the permissions of Ferric.
 - Don't use `copytruncate`, which loses the lines that Ferric writes in between.
