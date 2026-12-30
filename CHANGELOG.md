@@ -1206,6 +1206,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **The affinity cookie is checked when the configuration loads**: a `;` in the `path` or `domain` of the `cookie` block, or in the cookie name with `set_cookie`, added other attributes to the cookie. With a control character or a character that is not ASCII, Ferron never set the cookie, and browsers refuse `samesite none` without `secure`, so clients got another variant with each request. All of these are now configuration errors. So is a name with the prefix `__Secure-` or `__Host-` without what browsers require for it. If you use `samesite none`, add `secure`.
 - **Names with variables are refused**: Ferron ignored a `canary` block whose name has a variable, and used the client IP address instead of an `affinity` whose cookie, header or variable name has one. Both are now configuration errors.
+- **`affinity hash` uses the variable**: with a built-in variable such as `request.cookie.user_id`, the canary always used the client IP address. It now uses the value, so clients can get another variant than before. A name that is not a built-in variable is a configuration error, because `set_var` and `map` run later.
+- **High weights keep their ratio**: every weight above 100 counted as 100, so `variant stable 900` and `variant next 100` shared the requests half and half. They now get 90% and 10%. With all weights at 100 or less, clients keep their variant.
+- **`canary` checks its switches and the `cookie` block**: `set_cookie "false"`, `secure 0` and similar values turned the setting on, and an argument of `cookie` was ignored. All of them are now configuration errors, and so is a `cookie` without a block.
 
 ## Ferron 3.0.0-rc.11
 

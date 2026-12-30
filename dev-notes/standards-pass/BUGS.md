@@ -170,20 +170,8 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### FIXME left in code
 
-- `modules/http-canary/src/lib.rs:419`: Hash affinity requires the variable to be in ctx.variables, so built-in variables such as request.uri.query.<param> and request.cookie.<name>, which the docs tell users to use, always fall back to the client IP. Fixing it changes variant assignment. FIXME added.
-- `modules/http-canary/src/validator.rs:97`: The validator accepts an interpolated canary name, but the parser reads it with as_str, so the whole block is silently ignored. Rejecting or resolving it changes accepted config. FIXME added.
-- `modules/http-canary/src/validator.rs:279`: The validator accepts an interpolated affinity name, but the parser ignores it and falls back to ip affinity. Changes accepted config. FIXME added.
-- `modules/http-canary/src/lib.rs:173`: set_cookie is not registered in the directive registry, so `ferron directives` omits it. Adding it changes command output. FIXME added.
-- `docs/configuration/routing/canary.md`: The ttl row says to omit ttl to keep the browser-session default, but omitting it gives a persistent 7-day cookie, as the same page says elsewhere. Docs are outside this refactor unit; not changed.
 
-### ferron-http-canary
 
-- `modules/http-canary/src/lib.rs:459` (high confidence): `hash` affinity is broken for built-in variables. `resolve_variable("request.cookie.user_id" / "request.header.x" / "request.uri.query.bucket")` returns the real value, but these names are never keys of `ctx.variables`, so `is_unresolved` returns true and the key falls back to the client IP. The doc comment's premise is also false: the `resolve_variable` fallback is `ctx.variables.get(n).cloned()` (types/http/src/variables.rs) and does not echo the name. The documented example `affinity hash request.cookie.user_id` hashes the IP.
-- `modules/http-canary/src/ring.rs:53` (high confidence): Each weight is clamped to 100 independently, which silently changes the configured ratio. `variant stable 900` with `variant next 100` gives a 50/50 split, not 90/10. `200` vs `100` also gives 50/50. The validator accepts any weight >= 1, and docs/configuration/routing/canary.md says assignment follows the weights.
-- `modules/http-canary/src/lib.rs:234` (medium confidence): The ring cache is keyed by layer addresses and does not keep those layers alive. The cached value holds the parsed config, so a hit returns it unverified. `register_modules` clears the map on reload, but in-flight requests of the old generation can reinsert old addresses after the clear. Once the old config is freed, a new layer allocated at the same address gets the stale canary config. The comment claiming entries are 'naturally invalidated' is not true.
-- `modules/http-canary/src/config.rs:126` (high confidence): The validator accepts an `InterpolatedString` for the canary name (validator.rs:93) and the affinity name (validator.rs:287), but the parser uses `as_str()`, which returns None for it. `canary "{{env.NAME}}"` passes validation and the canary is silently disabled. `affinity header "{{env.H}}"` passes and silently hashes the IP.
-- `modules/http-canary/src/validator.rs:238` (high confidence): `set_cookie`, `secure` and `httponly` check only the argument count. `get_flag` treats any non-boolean as true, so `set_cookie "false"`, `secure 0` or `httponly "no"` are accepted and turn the flag on.
-- `modules/http-canary/src/lib.rs:144` (high confidence): The `cookie` directive takes no argument. The parser ignores any argument and the docs show `cookie { ... }`.
 
 ### ferron-http-server
 

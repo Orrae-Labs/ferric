@@ -20,8 +20,9 @@ mod validator;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
+use ferric_core::config::ServerConfigurationBlock;
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::validator::ConfigurationValidator;
 use ferric_core::loader::ModuleLoader;
@@ -102,12 +103,18 @@ struct CanaryCompiled {
     ring: VariantRing,
 }
 
-/// Shared cache of compiled canary rings, keyed by configuration layer identity.
+struct CachedRing {
+    compiled: Arc<CanaryCompiled>,
+    /// While these exist, no other layer can get the addresses in the key, also after
+    /// a reload has freed the configuration.
+    _layers: Vec<Weak<ServerConfigurationBlock>>,
+}
+
+/// Shared cache of compiled canary rings, so that no request has to build one.
 #[derive(Default)]
 struct CanaryState {
-    /// Rings are cached per configuration generation and cleared on reload,
-    /// so the expensive virtual node construction never runs per request.
-    rings: RwLock<HashMap<Vec<usize>, Arc<CanaryCompiled>>>,
+    /// The key has the addresses of the configuration layers.
+    rings: RwLock<HashMap<Vec<usize>, CachedRing>>,
 }
 
 impl CanaryState {
@@ -161,8 +168,19 @@ impl ModuleLoader for HttpCanaryModuleLoader {
             )
             .register(
                 Directive {
+                    name: CanaryDirective::SetCookie.as_str(),
+                    usage: "set_cookie [bool]",
+                    description: "This directive sets the affinity cookie when a request has none. It requires `affinity cookie <name>`.",
+                    applicable_protocols: Some(&["http"]),
+                    global_only: false,
+                    subblock_link: None,
+                },
+                DirectiveSubblock::custom("http_canary"),
+            )
+            .register(
+                Directive {
                     name: CanaryDirective::Cookie.as_str(),
-                    usage: "cookie <affinity> { ... }",
+                    usage: "cookie { ... }",
                     description: "This directive configures the attributes of the canary affinity cookie set when `set_cookie` is enabled.",
                     applicable_protocols: Some(&["http"]),
                     global_only: false,
@@ -170,7 +188,6 @@ impl ModuleLoader for HttpCanaryModuleLoader {
                 },
                 DirectiveSubblock::custom("http_canary"),
             );
-        // FIXME: `set_cookie` is not registered, so `ferric directives` omits it.
         register_cookie_directives(registry);
     }
 
@@ -200,8 +217,7 @@ impl ModuleLoader for HttpCanaryModuleLoader {
         _modules: &mut Vec<Arc<dyn ferric_core::Module>>,
         _config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Rings are keyed by configuration layer pointer identity; drop them
-        // on reload so the next request rebuilds against the new generation.
+        // The new configuration has other layers, so nothing uses these rings again.
         if let Some(state) = &self.state {
             state.clear();
         }
@@ -361,28 +377,31 @@ impl Stage<HttpContext> for CanaryStage {
 impl CanaryState {
     /// Returns `None` when no layer has a well-formed `canary` entry.
     fn get_or_compile(&self, configuration: &LayeredConfiguration) -> Option<Arc<CanaryCompiled>> {
-        // Use the layer Arc pointer identities as a cache key. When the
-        // configuration is reloaded, new Arc pointers are created, so the
-        // ring cache entries are naturally invalidated (and cleared via
-        // register_modules).
-        let config_key = configuration
-            .layers
-            .iter()
-            .filter(|layer| layer.has_directive("canary"))
+        let layers = || {
+            configuration
+                .layers
+                .iter()
+                .filter(|layer| layer.has_directive("canary"))
+        };
+        let config_key = layers()
             .map(|layer| Arc::as_ptr(layer) as usize)
             .collect::<Vec<_>>();
 
         {
             let cache = self.rings.read();
-            if let Some(compiled) = cache.get(&config_key) {
-                return Some(Arc::clone(compiled));
+            if let Some(cached) = cache.get(&config_key) {
+                return Some(Arc::clone(&cached.compiled));
             }
         }
 
         let config = parse_canary_config(configuration)?;
         let ring = VariantRing::new(&config.variants);
         let compiled = Arc::new(CanaryCompiled { config, ring });
-        self.rings.write().insert(config_key, Arc::clone(&compiled));
+        let cached = CachedRing {
+            compiled: Arc::clone(&compiled),
+            _layers: layers().map(Arc::downgrade).collect(),
+        };
+        self.rings.write().insert(config_key, cached);
         Some(compiled)
     }
 }
@@ -413,10 +432,6 @@ fn affinity_key(affinity: &CanaryAffinity, ctx: &HttpContext) -> AffinityKey {
         }
         CanaryAffinity::Hash(variable) => resolve_variable(variable, ctx)
             .and_then(non_empty)
-            // FIXME: `ctx.variables` holds only custom variables, so built-in
-            // ones such as `request.uri.query.<param>`, which the docs name for
-            // `hash` affinity, always fall back to the client IP.
-            .filter(|_| ctx.variables.contains_key(variable))
             .map(AffinityKey::Hash),
     };
 
@@ -518,9 +533,7 @@ fn register_cookie_directives(registry: &mut ferric_core::directives::DirectiveR
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use ferric_core::config::{
-        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
-    };
+    use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
     use ferric_http::HttpRequest;
     use ferric_observability::CompositeEventSink;
     use http::Request;
@@ -858,35 +871,45 @@ mod tests {
         );
     }
 
+    // Requirement: `hash` uses the value of the request variable that it names.
     #[tokio::test]
-    async fn hash_affinity_hashes_query_parameter() {
-        let config = make_canary_config(
-            &["hash", "request.uri.query.bucket"],
-            &[("stable", 1), ("new", 1)],
-        );
-        let mut ctx = make_test_context("/any?bucket=alpha", Some(config.clone()));
-        let stage = CanaryStage {
-            state: Arc::new(CanaryState::default()),
-        };
-        stage.run(&mut ctx).await.unwrap();
-        let variant = ctx.variables.get(CANARY_VARIANT_VAR).cloned().unwrap();
-
-        let mut ctx2 = make_test_context("/any?bucket=alpha", Some(config));
-        stage.run(&mut ctx2).await.unwrap();
-        assert_eq!(ctx2.variables.get(CANARY_VARIANT_VAR).unwrap(), &variant);
+    async fn hash_affinity_uses_the_request_variable() {
+        for (variable, key) in [
+            ("request.uri.query.bucket", "alpha"),
+            ("request.cookie.user_id", "42"),
+            ("request.header.x_tenant", "acme"),
+            ("request.uri.query.other", "192.0.2.1"),
+        ] {
+            let config = make_canary_config(&["hash", variable], &[("stable", 1), ("new", 1)]);
+            let mut ctx = make_test_context("/any?bucket=alpha", Some(config));
+            let headers = ctx.req.as_mut().unwrap().headers_mut();
+            headers.insert("cookie", "user_id=42".parse().unwrap());
+            headers.insert("x-tenant", "acme".parse().unwrap());
+            let stage = CanaryStage {
+                state: Arc::new(CanaryState::default()),
+            };
+            stage.run(&mut ctx).await.unwrap();
+            assert_eq!(
+                ctx.variables.get(CANARY_KEY_VAR).map(String::as_str),
+                Some(key),
+                "{variable}"
+            );
+        }
     }
 
-    #[tokio::test]
-    async fn hash_affinity_uses_stored_variable_value() {
-        let config = make_canary_config(&["hash", "tenant"], &[("stable", 1), ("new", 1)]);
-        let mut ctx = make_test_context("/any", Some(config));
-        ctx.variables
-            .insert("tenant".to_string(), "acme".to_string());
-        let stage = CanaryStage {
-            state: Arc::new(CanaryState::default()),
-        };
-        stage.run(&mut ctx).await.unwrap();
-        assert_eq!(ctx.variables.get(CANARY_KEY_VAR), Some(&"acme".to_string()));
+    // Requirement: a request gets the variants of its own configuration, also if an old
+    // configuration is freed while its rings are still cached.
+    #[test]
+    fn cached_rings_do_not_apply_to_other_configurations() {
+        let state = CanaryState::default();
+        for generation in 0..1000 {
+            let name = format!("generation-{generation}");
+            let config = make_canary_config(&["ip"], &[(&name, 1)]);
+            let compiled = state.get_or_compile(&config).unwrap();
+            assert_eq!(compiled.config.variants[0].name, name);
+            let again = state.get_or_compile(&config).unwrap();
+            assert!(Arc::ptr_eq(&compiled, &again));
+        }
     }
 
     #[tokio::test]
@@ -911,23 +934,6 @@ mod tests {
             Some(&"192.0.2.1".to_string())
         );
         assert!(ctx.res.is_none());
-    }
-
-    #[tokio::test]
-    async fn hash_affinity_falls_back_to_ip_for_unresolvable_variable() {
-        let config = make_canary_config(
-            &["hash", "some.missing.variable"],
-            &[("stable", 1), ("new", 1)],
-        );
-        let mut ctx = make_test_context("/any", Some(config));
-        let stage = CanaryStage {
-            state: Arc::new(CanaryState::default()),
-        };
-        stage.run(&mut ctx).await.unwrap();
-        assert_eq!(
-            ctx.variables.get(CANARY_KEY_VAR),
-            Some(&"192.0.2.1".to_string())
-        );
     }
 
     #[tokio::test]

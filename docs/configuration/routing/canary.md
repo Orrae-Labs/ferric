@@ -13,7 +13,7 @@ description: "Weighted, sticky variant selection for canary rollouts and A/B tes
 | ------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `affinity`    | `ip`, `cookie <name>`, `header <name>`, or `hash <variable>` | Sticky key source. With `cookie` or `header`, Ferric uses the value of the named cookie or header. With `hash`, Ferric uses the value of the named variable. The name itself cannot have variables, and neither can the name of the canary.      | `ip`    |
 | `set_cookie`  | `[bool]`                                                     | Set the affinity cookie when the request has none. Valid only with `cookie` affinity.                                                                            | `false` |
-| `variant`     | `<value: string> <weight: number>`                           | Declares one variant with its weight. Repeat the directive for more variants. Weights must be at least 1.                                                       | none    |
+| `variant`     | `<value: string> <weight: number>`                           | Declares one variant with its weight. Repeat the directive for more variants. A weight is a whole number from 1 to 4294967295, and only the ratio of the weights matters.                                                       | none    |
 | `cookie`      | `{ ... }`                                                    | Configures affinity cookie attributes for `set_cookie`. See [Cookie block](#cookie-block).                                                                       | none    |
 
 ```ferric
@@ -36,7 +36,7 @@ The `cookie` block sets the attributes of the affinity cookie that Ferric writes
 
 | Sub-directive | Arguments         | Description                                                                                                        | Default             |
 | ------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------- |
-| `ttl`         | `<duration>`      | How long the cookie lasts. Ferric writes it as `Max-Age`. Omit it to keep the browser-session default.             | `7d` (persistent)   |
+| `ttl`         | `<duration>`      | How long the cookie lasts. Ferric writes it as `Max-Age`.             | `7d` (persistent)   |
 | `path`        | `<value: string>` | Cookie path. Printable ASCII, without `;`.                                                                         | `/`                 |
 | `domain`      | `<value: string>` | Cookie domain. Omit it or use `""` to scope the cookie to the current host. Write a name that is not ASCII in its `xn--` form. | none (current host) |
 | `secure`      | `[bool]`          | Set the `Secure` flag so the cookie is sent only over HTTPS.                                                       | `false`             |
@@ -169,7 +169,7 @@ example.com {
 ```
 
 > [!note]
-> `hash` affinity runs before the `set_var` and `map` stages, so the variable must be a built-in request variable such as `request.cookie.<name>`, `request.header.<name>`, or `request.uri.query.<param>`. Variables produced by `set_var` or `map` are not available yet.
+> `hash` affinity runs before the `set_var` and `map` stages, so the variable must be a built-in one such as `request.cookie.<name>`, `request.header.<name>`, or `request.uri.query.<param>`. Every other name is a configuration error. If the request has no such cookie, header, or parameter, Ferric falls back to the client IP.
 
 ## Promotion and rollback
 

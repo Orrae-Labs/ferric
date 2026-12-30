@@ -162,7 +162,7 @@ fn parse_canary_entry(entry: &ServerConfigurationDirectiveEntry) -> Option<Canar
             }
             variants.push(CanaryVariant {
                 name: variant_name.to_string(),
-                // Weights above `u32::MAX` saturate.
+                // The validator refuses higher weights.
                 weight: u32::try_from(weight).unwrap_or(u32::MAX),
             });
         }

@@ -4,13 +4,13 @@ use std::hash::{BuildHasher, Hasher};
 
 use crate::config::CanaryVariant;
 
-/// Maximum effective weight per variant to prevent memory exhaustion
-/// from `weight * VNODES_PER_VARIANT` allocations.
-/// 100 × 160 = 16,000 vnodes per variant (~256 KiB) is more than
-/// sufficient for good distribution.
-const MAX_EFFECTIVE_WEIGHT: u32 = 100;
+/// Virtual nodes per unit of weight, as long as no weight exceeds
+/// [`MAX_UNSCALED_WEIGHT`].
+const VNODES_PER_WEIGHT: u64 = 160;
 
-const VNODES_PER_VARIANT: usize = 160;
+/// With a higher weight than this, all weights are scaled down by one factor. This
+/// limits a variant to 16,000 virtual nodes (256 KiB).
+const MAX_UNSCALED_WEIGHT: u32 = 100;
 
 /// Returns an `AHasher` with a consistent seed.
 ///
@@ -48,22 +48,18 @@ pub(crate) struct VariantRing {
 }
 
 impl VariantRing {
-    #[inline]
-    fn effective_vnodes(weight: u32) -> usize {
-        (weight.min(MAX_EFFECTIVE_WEIGHT) as usize).saturating_mul(VNODES_PER_VARIANT)
-    }
-
     /// Build a ring from the given variants. Heavier variants receive
-    /// proportionally more virtual nodes.
+    /// proportionally more virtual nodes, and each has at least one.
     pub(crate) fn new(variants: &[CanaryVariant]) -> Self {
-        let total_vnodes: usize = variants
+        let scale = variants
             .iter()
-            .map(|v| Self::effective_vnodes(v.weight))
-            .sum();
-        let mut nodes = Vec::with_capacity(total_vnodes);
+            .map(|variant| variant.weight)
+            .fold(MAX_UNSCALED_WEIGHT, u32::max);
+        let mut nodes = Vec::new();
 
         for (idx, variant) in variants.iter().enumerate() {
-            let vnode_count = Self::effective_vnodes(variant.weight);
+            let most_vnodes = u64::from(MAX_UNSCALED_WEIGHT) * VNODES_PER_WEIGHT;
+            let vnode_count = (u64::from(variant.weight) * most_vnodes / u64::from(scale)).max(1);
             for vnode in 0..vnode_count {
                 let key = format!("{}#{}", variant.name, vnode);
                 let mut h = get_ahasher();
@@ -148,11 +144,27 @@ mod tests {
 
     #[test]
     fn test_ring_vnode_count_capped() {
-        let ring = VariantRing::new(&[make_variant("huge", 500)]);
-        assert_eq!(
-            ring.len(),
-            MAX_EFFECTIVE_WEIGHT as usize * VNODES_PER_VARIANT
-        );
+        for weight in [100, 500, u32::MAX] {
+            let ring = VariantRing::new(&[make_variant("huge", weight)]);
+            assert_eq!(ring.len(), 16_000, "{weight}");
+        }
+    }
+
+    // Requirement: a variant gets the share of the clients that its weight has of all
+    // weights, however high they are, and no variant is without a virtual node.
+    #[test]
+    fn high_weights_keep_their_ratio() {
+        for (heavy, light, share) in [(900, 100, 0.9), (200, 100, 0.667), (90, 10, 0.9)] {
+            let ring =
+                VariantRing::new(&[make_variant("heavy", heavy), make_variant("light", light)]);
+            let heavy_count = (0..10_000)
+                .filter(|i| ring.get(format!("key-{i}").as_bytes()) == Some(0))
+                .count();
+            let ratio = f64::from(u32::try_from(heavy_count).unwrap()) / 10_000.0;
+            assert!((ratio - share).abs() < 0.03, "{heavy}:{light} is {ratio}");
+        }
+        let ring = VariantRing::new(&[make_variant("a", u32::MAX), make_variant("b", 1)]);
+        assert_eq!(ring.len(), 16_001);
     }
 
     #[test]

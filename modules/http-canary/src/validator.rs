@@ -1,8 +1,9 @@
 use ferric_core::config::ServerConfigurationBlock;
 use ferric_core::config::validator::{
-    ConfigurationValidationError, ConfigurationValidator, entry_span,
+    ConfigurationValidationError, ConfigurationValidator, entry_span, validate_flag,
 };
 use ferric_http::cookie::{self, InvalidCookie};
+use ferric_http::variables::is_variable_name;
 
 use crate::config::{CanaryAffinity, SameSiteMode, UnknownSameSite, parse_affinity};
 use crate::keyword::{AffinityKeyword, CanaryDirective, CookieDirective};
@@ -145,7 +146,7 @@ impl CanaryValidator {
                                 .with_span(entry_span(entry)));
                         }
                     }
-                    CanaryDirective::SetCookie => Self::validate_set_cookie_entry(entry)?,
+                    CanaryDirective::SetCookie => validate_flag(entry, directive.as_str())?,
                     CanaryDirective::Cookie => Self::validate_cookie_entry(entry)?,
                 }
             }
@@ -214,25 +215,20 @@ impl CanaryValidator {
         Ok(())
     }
 
-    fn validate_set_cookie_entry(
-        entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
-    ) -> Result<(), ConfigurationValidationError> {
-        if entry.args.len() > 1 {
-            return Err(ConfigurationValidationError::from(format!(
-                "Invalid `set_cookie` — takes at most one boolean argument, got {}",
-                entry.args.len()
-            ))
-            .with_span(entry_span(entry)));
-        }
-
-        Ok(())
-    }
-
     fn validate_cookie_entry(
         entry: &ferric_core::config::ServerConfigurationDirectiveEntry,
     ) -> Result<(), ConfigurationValidationError> {
+        if !entry.args.is_empty() {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `cookie`: it takes only a block. `affinity cookie <name>` sets the name",
+            )
+            .with_span(entry_span(entry)));
+        }
         let Some(children) = &entry.children else {
-            return Ok(());
+            return Err(ConfigurationValidationError::from(
+                "Invalid `cookie`: a block with the attributes of the cookie is required",
+            )
+            .with_span(entry_span(entry)));
         };
 
         for (key, entries) in children.directives.iter() {
@@ -276,13 +272,7 @@ impl CanaryValidator {
                             })?;
                     }
                     CookieDirective::Secure | CookieDirective::HttpOnly => {
-                        if entry.args.len() > 1 {
-                            return Err(ConfigurationValidationError::from(format!(
-                                "Invalid `{key}` — takes at most one boolean argument, got {}",
-                                entry.args.len()
-                            ))
-                            .with_span(entry_span(entry)));
-                        }
+                        validate_flag(entry, directive.as_str())?;
                     }
                 }
             }
@@ -327,9 +317,16 @@ impl CanaryValidator {
                     ))
                     .with_span(entry_span(entry)));
                 };
-                if name.as_str().is_none() {
+                let Some(name) = name.as_str() else {
                     return Err(ConfigurationValidationError::from(format!(
                         "Invalid `affinity`: the `{keyword}` name must be a string without variables"
+                    ))
+                    .with_span(entry_span(entry)));
+                };
+                // The stages that set other variables run later.
+                if affinity == AffinityKeyword::Hash && !is_variable_name(name) {
+                    return Err(ConfigurationValidationError::from(format!(
+                        "Invalid `affinity`: `{name}` is not a built-in variable, such as `request.cookie.<name>`"
                     ))
                     .with_span(entry_span(entry)));
                 }
@@ -368,6 +365,14 @@ impl CanaryValidator {
             return Err(ConfigurationValidationError::from(
                 "Invalid `variant` — the weight must be at least 1",
             )
+            .with_span(entry_span(entry)));
+        }
+
+        if u32::try_from(weight).is_err() {
+            return Err(ConfigurationValidationError::from(format!(
+                "Invalid `variant`: the weight can be at most {}",
+                u32::MAX
+            ))
             .with_span(entry_span(entry)));
         }
 
@@ -431,7 +436,7 @@ mod tests {
         let variable = ServerConfigurationInterpolatedStringPart::Variable("env.X".to_owned());
         let variable = ServerConfigurationValue::InterpolatedString(vec![variable], None);
         for keyword in ["cookie", "header", "hash"] {
-            let mut entry = string_entry(&[keyword, "x"]);
+            let mut entry = string_entry(&[keyword, "request.host"]);
             assert!(CanaryValidator::validate_affinity_entry(&entry).is_ok());
             entry.args[1] = variable.clone();
             let error = CanaryValidator::validate_affinity_entry(&entry).unwrap_err();
@@ -565,6 +570,74 @@ mod tests {
                 .map_err(|error| error.to_string()),
             Err("Invalid `affinity` — must have a keyword argument (recognized: ip, cookie, header, hash)".to_string())
         );
+    }
+
+    // Requirement: `hash` can only name a variable that has a value before the stages of
+    // `set_var` and `map` run.
+    #[test]
+    fn hash_affinity_needs_a_built_in_variable() {
+        for name in ["tenant", "canary.key", "request.cookie.", "request.hots"] {
+            let error = CanaryValidator::validate_affinity_entry(&string_entry(&["hash", name]))
+                .unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+        }
+    }
+
+    // Requirement: a switch is on or off, and every other value is an error.
+    #[test]
+    fn switches_take_only_a_boolean() {
+        let canary = |directives: Vec<(&str, ServerConfigurationDirectiveEntry)>| {
+            let mut variant = string_entry(&["stable"]);
+            variant.args.push(ServerConfigurationValue::Number(1, None));
+            let mut all = vec![
+                ("affinity", string_entry(&["cookie", "ab"])),
+                ("variant", variant),
+            ];
+            all.extend(directives);
+            CanaryValidator::validate_canary_block(&block(all)).map_err(|error| error.to_string())
+        };
+        let flag = |value| {
+            let mut entry = string_entry(&[]);
+            entry.args.push(value);
+            entry
+        };
+        let text = ServerConfigurationValue::String("false".to_string(), None);
+        for value in [text, ServerConfigurationValue::Number(0, None)] {
+            assert!(canary(vec![("set_cookie", flag(value.clone()))]).is_err());
+            for name in ["secure", "httponly"] {
+                assert!(validate_cookie_directive(name, flag(value.clone())).is_err());
+            }
+        }
+        for value in [true, false] {
+            let value = ServerConfigurationValue::Boolean(value, None);
+            assert_eq!(canary(vec![("set_cookie", flag(value.clone()))]), Ok(()));
+            for name in ["secure", "httponly"] {
+                assert_eq!(validate_cookie_directive(name, flag(value.clone())), Ok(()));
+            }
+        }
+
+        let mut cookie = string_entry(&["ab"]);
+        assert!(canary(vec![("cookie", string_entry(&[]))]).is_err());
+        cookie.children = Some(block(vec![]));
+        let error = canary(vec![("cookie", cookie)]).unwrap_err();
+        assert!(error.contains("takes only a block"), "{error}");
+    }
+
+    #[test]
+    fn weights_that_do_not_fit_are_refused() {
+        for (weight, is_valid) in [
+            (0, false),
+            (1, true),
+            (4_294_967_295, true),
+            (4_294_967_296, false),
+        ] {
+            let mut entry = string_entry(&["stable"]);
+            entry
+                .args
+                .push(ServerConfigurationValue::Number(weight, None));
+            let result = CanaryValidator::validate_variant_entry(&entry);
+            assert_eq!(result.is_ok(), is_valid, "{weight}");
+        }
     }
 
     #[test]
