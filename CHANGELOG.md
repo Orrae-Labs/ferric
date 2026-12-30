@@ -807,6 +807,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`Incremental` with parameters is recognized**: with `buffer_request` and `buffer_response`, Ferric looked only for `Incremental: ?1`, so it buffered a message with a value such as `?1;foo`.
 - **The span of `buffer_request` has the size**: `ferric.buffer.size` was documented but never set.
 - **A listener that does not start says why**: if a thread could not use a listener, the log had only `Failed to clone listener` or `Failed to convert listener to zincio`. It now has the error of the system, and says whether the listener is a TCP or a Unix socket.
+- **HTTP/3 control stream on a full connection**: when a client left no room for the control stream, and Ferric had more to send on it by then, it sent the first part twice, and the client closed the connection. Data of HTTP/3 responses is also copied once less.
 
 #### HTTP basic authentication
 

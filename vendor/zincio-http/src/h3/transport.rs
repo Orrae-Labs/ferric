@@ -52,7 +52,8 @@ pub trait SendStream: Unpin + Send {
     /// Polls to send `data` on the stream, consuming it entirely.
     ///
     /// `Poll::Pending` means the stream's flow-control window is exhausted;
-    /// the caller must poll again later. A `TransportError::Stopped` is
+    /// the caller must poll again later, with the same data. More can have been
+    /// added at its end. A `TransportError::Stopped` is
     /// returned when the peer sends `STOP_SENDING`.
     fn poll_send(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<(), TransportError>>;
 

@@ -31,7 +31,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
 use futures_util::{Stream, StreamExt, ready, stream};
 
 use crate::h3::error::TransportError;
@@ -200,21 +200,12 @@ impl transport::Connection for Connection {
 /// The send half of a QUIC stream, adapted to [`SendStreamTrait`].
 pub(super) struct Send {
     stream: quinn::SendStream,
-    /// Bytes queued for transmission but not yet consumed by `poll_write`.
+    /// How much of the slice that the caller passes was already taken.
     ///
-    /// `poll_write` may only accept a prefix of the buffer before the
-    /// stream's flow-control window is exhausted, so the remainder is kept
-    /// here between polls.
-    buf: bytes::BytesMut,
-    /// Identity (data pointer + length) of the most recent caller slice that
-    /// is still (partially) buffered in `buf`.
-    ///
-    /// Callers re-pass the same `&[u8]` on every re-poll after a
-    /// flow-control `Pending` (their own queues keep the unsent bytes and
-    /// are only popped once `Ready`). Without this marker, each re-poll would
-    /// `extend_from_slice` the same bytes again, duplicating and growing
-    /// `buf` without bound, which is fatal for large responses under backpressure.
-    in_flight: Option<(usize, usize)>,
+    /// quinn may take only a part of it before the flow-control window is
+    /// exhausted. The caller then passes the same slice until it gets `Ready`
+    /// ([`SendStreamTrait::poll_send`]).
+    taken: usize,
     bytes_sent: u64,
     stopped_future: Option<BoxFuture<Result<Option<quinn::VarInt>, quinn::StoppedError>>>,
 }
@@ -224,8 +215,7 @@ impl Send {
     fn new(stream: quinn::SendStream) -> Self {
         Self {
             stream,
-            buf: bytes::BytesMut::new(),
-            in_flight: None,
+            taken: 0,
             bytes_sent: 0,
             stopped_future: None,
         }
@@ -238,29 +228,16 @@ impl Send {
 
     #[inline]
     fn poll_send(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<Result<(), TransportError>> {
-        // Only buffer `data` when it is a fresh slice. Callers re-pass the
-        // same `&[u8]` on each re-poll (their queue is popped only on
-        // `Ready`); re-appending it would duplicate and grow `buf` forever.
-        let id = (data.as_ptr() as usize, data.len());
-        if !data.is_empty() && self.in_flight != Some(id) {
-            self.buf.extend_from_slice(data);
-            self.in_flight = Some(id);
-        }
-        loop {
-            if self.buf.is_empty() {
-                self.in_flight = None;
-                return Poll::Ready(Ok(()));
-            }
-            // quinn's `poll_write` either writes a non-empty prefix (and
-            // reports how much) or returns `Pending` due to flow control
-            // with nothing written and a waker registered, so the loop can
-            // never spin: once the window is full it parks.
-            let written = ready!(Pin::new(&mut self.stream).poll_write(cx, &self.buf))
-                .map_err(map_write_error)?;
+        while let Some(rest) = data.get(self.taken..).filter(|rest| !rest.is_empty()) {
+            // quinn writes a part that is not empty, or registers the waker.
+            let written =
+                ready!(Pin::new(&mut self.stream).poll_write(cx, rest)).map_err(map_write_error)?;
             debug_assert!(written > 0);
-            self.buf.advance(written);
+            self.taken = self.taken.saturating_add(written);
             self.bytes_sent = self.bytes_sent.saturating_add(written as u64);
         }
+        self.taken = 0;
+        Poll::Ready(Ok(()))
     }
 
     #[inline]

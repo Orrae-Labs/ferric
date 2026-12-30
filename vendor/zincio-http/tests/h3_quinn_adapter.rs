@@ -493,3 +493,39 @@ async fn large_send_under_backpressure_is_not_duplicated() {
     .await
     .expect("scenario must finish in time");
 }
+
+// Requirement: a caller whose data gets longer while it waits for room sends every
+// byte once. The control stream is written like that (RFC 9114 Section 6.2.1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn data_that_grows_under_backpressure_is_sent_once() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let mut pair = loopback_pair_tiny_window().await;
+        let payload: Vec<u8> = (0..=u8::MAX).cycle().take(64 * 1024).collect();
+        let (start, _) = payload.split_at(40 * 1024);
+        let mut uni = poll_open_uni(&mut pair.server).await;
+        let mut is_first = true;
+        let send = async {
+            std::future::poll_fn(|cx| {
+                // The window has no room for the first part.
+                let data = if std::mem::take(&mut is_first) {
+                    start
+                } else {
+                    &payload[..]
+                };
+                uni.poll_send(cx, data)
+            })
+            .await
+            .unwrap();
+            finish(&mut *uni).await;
+        };
+        let receive = async {
+            let mut incoming = poll_accept_uni(&mut pair.client).await;
+            recv_all(&mut *incoming).await
+        };
+        let ((), received) = tokio::join!(send, receive);
+        assert_eq!(uni.bytes_sent(), 64 * 1024);
+        assert!(received == payload, "got {} bytes", received.len());
+    })
+    .await
+    .unwrap();
+}
