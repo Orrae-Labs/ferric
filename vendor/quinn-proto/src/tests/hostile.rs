@@ -848,6 +848,30 @@ fn retirements_do_not_queue_connection_ids() {
     assert!(queued <= CidQueue::LEN, "{queued}");
 }
 
+/// RFC 9000 section 19.15: a client may repeat `NEW_CONNECTION_ID` frames, also for connection IDs
+/// that the server has retired.
+#[test]
+fn repeated_retired_connection_ids() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let (client_ch, server_ch) = pair.connect();
+    pair.drive();
+    let (now, client) = (pair.time, pair.client.addr);
+    let retire = [&[0x18, 9, 9, 8][..], &[9; 24]].concat();
+    let repeated = [&[0x18, 8, 0, 8][..], &[8; 24]].concat();
+    for payload in [retire, repeated.repeat(30), repeated.repeat(30)] {
+        let packet =
+            pair.client_conn_mut(client_ch)
+                .encode_packet(now, SpaceId::Data, &payload, SMALL);
+        pair.server.inbound.push_back((now, None, packet));
+    }
+    pair.server.drive(now, client);
+    let conn = pair.server_conn_mut(server_ch);
+    assert_eq!(close_code(conn), None);
+    // 0 to 5, and 8
+    assert_eq!(conn.stats().frame_tx.retire_connection_id, 7);
+}
+
 /// RFC 9000 section 19.15: a sequence number stands for one connection ID, and a connection ID
 /// has one sequence number. The same frame can come again.
 #[test]

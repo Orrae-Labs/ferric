@@ -338,7 +338,12 @@ impl Retransmits {
             ));
         }
 
-        self.retire_cids.extend(cids);
+        for sequence in cids {
+            // The peer repeats its frame when the acknowledgment for it is lost
+            if !self.retire_cids.contains(&sequence) {
+                self.retire_cids.push(sequence);
+            }
+        }
         Ok(())
     }
 
