@@ -1,3 +1,5 @@
+use std::io::Write as _;
+
 fn panic_hook(panic_info: &std::panic::PanicHookInfo) {
     let payload_any = panic_info.payload();
     let payload: Option<&str> = payload_any
@@ -8,7 +10,8 @@ fn panic_hook(panic_info: &std::panic::PanicHookInfo) {
     if !ferric_core::logging::is_init()
         && ferric_core::logging::init_stdio_logger(ferric_core::logging::LogLevel::Error).is_err()
     {
-        eprintln!(
+        let _nobody_reads_stderr = writeln!(
+            std::io::stderr(),
             "Ferric web server just crashed (failed to init the logger): {} (at {})",
             payload.unwrap_or("<unknown crash>"),
             panic_info

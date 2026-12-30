@@ -18,6 +18,7 @@ mod panic;
 mod service;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write as _;
 use std::sync::Arc;
 
 use clap::Parser;
@@ -171,13 +172,26 @@ pub fn main(loaders: Vec<Box<dyn ModuleLoader>>) -> ! {
 
 fn report_failure(error: &EntrypointError) {
     if !ferric_core::logging::is_init() {
-        // On failure the `eprintln!` fallback below reports the error.
+        // On failure the fallback below reports the error.
         let _stdio_logger_failed = ferric_core::logging::init_stdio_logger(LogLevel::Error);
     }
     if ferric_core::logging::is_init() {
         ferric_core::log_error!("{}", error);
     } else {
-        eprintln!("Error: {error}");
+        let _nobody_reads_stderr = writeln!(std::io::stderr(), "Error: {error}");
+    }
+}
+
+/// Prints the result of a command. A reader that has seen enough, such as `head`, is no error.
+fn print_result(text: std::fmt::Arguments<'_>) -> Result<(), EntrypointError> {
+    use std::io::ErrorKind;
+
+    let mut stdout = std::io::stdout().lock();
+    match writeln!(stdout, "{text}").and_then(|()| stdout.flush()) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => {
+            Err(anyhow::anyhow!("Cannot write to the standard output: {error}").into())
+        }
+        Ok(()) | Err(_) => Ok(()),
     }
 }
 
@@ -290,7 +304,7 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), EntrypointError
             winservice(subcommand)?;
         }
         Commands::Version => {
-            print_version();
+            print_version()?;
         }
         Commands::Directives => {
             print_directives(loaders)?;
@@ -892,6 +906,12 @@ fn check_configuration(
     Ok(())
 }
 
+fn validation_json(result: &ConfigurationValidationResult) -> anyhow::Result<String> {
+    serde_json::to_string_pretty(result).map_err(|error| {
+        anyhow::anyhow!("Failed to prepare JSON configuration validation result {error}")
+    })
+}
+
 fn validate(
     config: &ConfigSource,
     loaders: Vec<Box<dyn ModuleLoader>>,
@@ -928,14 +948,7 @@ fn validate(
                             scope: None,
                         }],
                     };
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&validation_result).map_err(
-                            |e| anyhow::anyhow!(
-                                "Failed to prepare JSON configuration validation result {e}"
-                            )
-                        )?
-                    );
+                    print_result(format_args!("{}", validation_json(&validation_result)?))?;
                     return Err(EntrypointError::ValidationReported);
                 }
             },
@@ -960,12 +973,7 @@ fn validate(
 
     match report {
         Report::Json => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&validation_result).map_err(|e| anyhow::anyhow!(
-                    "Failed to prepare JSON configuration validation result {e}"
-                ))?
-            );
+            print_result(format_args!("{}", validation_json(&validation_result)?))?;
             if !validation_result.valid {
                 return Err(EntrypointError::ValidationReported);
             }
@@ -990,9 +998,7 @@ fn adapt(
         .adapt(&config_adapter_params)
         .map_err(|e| anyhow::anyhow!("Failed to load configuration: {e}"))?;
     let json = serde_json::to_string_pretty(&config)?;
-    println!("{json}");
-
-    Ok(())
+    print_result(format_args!("{json}"))
 }
 
 /// Build the runtime settings from the global `runtime` block.
@@ -1185,31 +1191,36 @@ fn load_modules(
     }
 }
 
-fn print_version() {
-    println!("Ferric {}", build::PKG_VERSION);
-    println!("  Compiled on: {}", build::BUILD_TIME);
-    println!("  Git commit: {}", build::COMMIT_HASH);
-    println!("  Build target: {}", build::BUILD_TARGET);
-    println!("  Rust version: {}", build::RUST_VERSION);
-    println!("  Build host: {}", build::BUILD_OS);
-    if cfg!(feature = "fips") {
-        println!("This build is configured to use FIPS-certified cryptography.");
-    }
-    if shadow_rs::is_debug() {
-        println!("WARNING: This is a debug build. It is not recommended for production use.");
-    }
+fn print_version() -> Result<(), EntrypointError> {
+    let fips = if cfg!(feature = "fips") {
+        "\nThis build is configured to use FIPS-certified cryptography."
+    } else {
+        ""
+    };
+    let debug = if shadow_rs::is_debug() {
+        "\nWARNING: This is a debug build. It is not recommended for production use."
+    } else {
+        ""
+    };
+    print_result(format_args!(
+        "Ferric {}\n  Compiled on: {}\n  Git commit: {}\n  Build target: {}\n  \
+         Rust version: {}\n  Build host: {}{fips}{debug}",
+        build::PKG_VERSION,
+        build::BUILD_TIME,
+        build::COMMIT_HASH,
+        build::BUILD_TARGET,
+        build::RUST_VERSION,
+        build::BUILD_OS,
+    ))
 }
 
-fn print_directives(
-    mut loaders: Vec<Box<dyn ModuleLoader>>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn print_directives(mut loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), EntrypointError> {
     let mut directive_registry = ferric_core::directives::DirectiveRegistry::new();
     for loader in &mut loaders {
         loader.register_directives(&mut directive_registry);
     }
     let json = serde_json::to_string_pretty(&directive_registry)?;
-    println!("{json}");
-    Ok(())
+    print_result(format_args!("{json}"))
 }
 
 fn load_modules_config(

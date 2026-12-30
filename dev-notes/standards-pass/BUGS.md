@@ -67,8 +67,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `entrypoint/src/service.rs:145` (high confidence): run_service_impl reports Running before the server loads its config, then exits through `?` paths without a terminal status: this early return, and `status_handle.set_service_status(status)?`. The SCM is left believing the service runs while the thread has ended. When crate::run fails, the service reports Stopped with `exit_code: ServiceExitCode::Win32(0)` (success), so a config error looks like a clean stop. service_main writes the error with eprintln!, and a service has no console to show it.
 - `entrypoint/src/cli.rs:203` (high confidence): Malformed `--config-params` input is silently dropped: a segment without '=' (`watch;file=x`) is skipped, an empty key (`=x`) is accepted, and a repeated key silently overwrites the earlier one. The grammar (no escaping for ';' or '=' in values) is not documented next to the parser, and no test covers either side of the boundary.
 - `entrypoint/src/lib.rs:713` (high confidence): `-c/--config` is silently ignored whenever `--config-params` contains any pair. `ferron run -c site.conf --config-params drift_hints=false` drops site.conf and fails with "'file' parameter is required" (config-ferronconf/src/lib.rs:41). The extension of the ignored path still picks the adapter at lines 700-711. load_config_adapters has the same code at lib.rs:456-458.
-- `entrypoint/src/lib.rs:1035` (high confidence): Stdout output written with println! panics on a closed pipe. `ferron directives | head -1` hits `failed printing to stdout`, and the release panic hook reports it as a crash. The same applies to adapt (line 846), validate --json (lines 779, 814) and print_version (lines 1013-1023).
-- `entrypoint/src/lib.rs:565` (medium confidence): Per-protocol validation iterates a std HashMap, so diagnostic order (including the JSON output of `validate --json` and `doctor --json`) changes between runs. The loop returns on the first failing block, so which error is reported, and which earlier diagnostics come with it, also depends on hash order.
 - `entrypoint/src/daemon.rs:197` (high confidence): A PID file that contains 0 or a negative number parses fine. kill(0, 0) signals the caller's process group and kill(-1, 0) signals every process, so both return Ok and report "Daemon is already running". EPERM (process exists but is owned by another user) falls into `Err(e) => Err(anyhow!(...))` instead of "running". `pid_path.exists()` followed by a read is a TOCTOU; handle NotFound from read_to_string instead.
 - `entrypoint/src/panic.rs:13` (low confidence): If location() were None, the fallback reports the location inside panic_hook as the crash site, a wrong value presented as the real one (also at lines 24-26).
 
@@ -200,7 +198,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-passwd
 
-- `utils/passwd/src/main.rs:36` (high confidence): In --stdin mode the tool writes one line per input to stdout with println!. If it is piped to a reader that closes early (`... | head -1`), println! panics with 'failed printing to stdout'.
 
 ### ferron-serve
 
@@ -226,7 +223,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 ### ferron-core
 
 - `core/src/shutdown.rs`: the reload outcome is still a token plus an `Option<String>` where None means success, and it finishes only if every exit path calls `set_state`. Module start failures on reload are now reported.
-- `core/src/logging.rs:284` (high confidence): println!/eprintln! panic on a write error. With stdout piped to a reader that exits (for example `ferron ... | head`), the next log line panics with 'failed printing to stdout'. The code also routes Warn to stdout, while LoggerBackend::Stdio is documented (line 75) as 'standard error for warnings/errors'.
 - `core/src/config/mod.rs:469` (high confidence): This breaks the Ord and Eq contracts. NaN compares Equal to 1.0 and to 2.0 while 1.0 < 2.0, so the order is not transitive. cmp returns Equal for NaN vs NaN while the derived PartialEq returns false, and `impl Eq` (line 453) claims reflexivity, which a NaN Float breaks. ServerConfigurationMatcherExpr derives Ord over this type, so sorting or BTreeMap use of matcher expressions with a NaN literal gives unspecified results. The comment is also wrong: f64::total_cmp is a total order.
 
 ### ferron-http-fauth

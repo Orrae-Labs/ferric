@@ -24,7 +24,7 @@
 //! | [`Info`](LogLevel::Info) | [`log_info!`](crate::log_info) | Startup, shutdown, and lifecycle events |
 //! | [`Debug`](LogLevel::Debug) | [`log_debug!`](crate::log_debug) | Detailed diagnostic information |
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -254,11 +254,12 @@ impl AppLogger {
 
         match &self.sink {
             LoggerSink::Stdio { .. } => {
-                if level == LogLevel::Error {
-                    eprintln!("{formatted}");
+                // The server goes on when nobody reads its log.
+                let _write_failure_has_nowhere_to_go = if level == LogLevel::Error {
+                    writeln!(std::io::stderr(), "{formatted}")
                 } else {
-                    println!("{formatted}");
-                }
+                    writeln!(std::io::stdout(), "{formatted}")
+                };
             }
             #[cfg(windows)]
             LoggerSink::EventLog(source) => source.lock().log(level, &formatted),
@@ -266,7 +267,7 @@ impl AppLogger {
     }
 
     fn flush() {
-        use std::io::{Write, stderr, stdout};
+        use std::io::{stderr, stdout};
         let _stdout_flush_failure_has_nowhere_to_go = stdout().flush();
         let _stderr_flush_failure_has_nowhere_to_go = stderr().flush();
     }

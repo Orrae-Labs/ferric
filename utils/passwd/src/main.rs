@@ -7,7 +7,8 @@ use clap::Parser;
 #[cfg(feature = "fips")]
 use password_auth_fips::generate_hash as hash_password;
 use rpassword::prompt_password;
-use std::process;
+use std::io::{ErrorKind, Write};
+use std::process::ExitCode;
 
 /// A password tool for Ferric
 #[derive(Parser, Debug)]
@@ -28,62 +29,67 @@ fn hash_password(password: String) -> std::io::Result<String> {
     Ok(password_auth::generate_hash(password))
 }
 
-fn main() {
-    let args = Args::parse();
-    if args.stdin {
-        for password in std::io::stdin().lines() {
-            let password = match password {
-                Ok(password) => password,
-                Err(e) => {
-                    eprintln!("Error reading password: {e}");
-                    process::exit(1);
-                }
-            };
-            if password.trim().is_empty() {
-                eprintln!("Error reading password: the password is blank");
-                process::exit(1);
-            }
-            match hash_password(password) {
-                Ok(hash) => println!("{hash}"),
-                Err(e) => {
-                    eprintln!("Error hashing password: {e}");
-                    process::exit(1);
-                }
-            }
-        }
-        return;
+/// Why no hash, or not every hash, was printed.
+enum Failure {
+    /// The reader has seen enough, such as `head`.
+    ReaderGone,
+    Message(String),
+}
+
+impl Failure {
+    fn new(message: &str) -> impl FnOnce(std::io::Error) -> Self {
+        move |error| Self::Message(format!("{message}: {error}"))
     }
+}
 
-    let password = match prompt_password("Password: ") {
-        Ok(pass) => pass,
-        Err(e) => {
-            eprintln!("Error reading password: {e}");
-            process::exit(1);
+fn print(text: &str) -> Result<(), Failure> {
+    writeln!(std::io::stdout(), "{text}").map_err(|error| {
+        if error.kind() == ErrorKind::BrokenPipe {
+            Failure::ReaderGone
+        } else {
+            Failure::new("Error writing the hash")(error)
         }
-    };
-    let password2 = match prompt_password("Confirm password: ") {
-        Ok(pass) => pass,
-        Err(e) => {
-            eprintln!("Error reading password confirmation: {e}");
-            process::exit(1);
-        }
-    };
+    })
+}
 
-    if password != password2 {
-        eprintln!("Passwords don't match!");
-        process::exit(1);
+fn hash_lines_of_stdin() -> Result<(), Failure> {
+    for password in std::io::stdin().lines() {
+        let password = password.map_err(Failure::new("Error reading password"))?;
+        if password.trim().is_empty() {
+            let message = "Error reading password: the password is blank";
+            return Err(Failure::Message(message.to_owned()));
+        }
+        print(&hash_password(password).map_err(Failure::new("Error hashing password"))?)?;
     }
+    Ok(())
+}
 
-    let password_hash = match hash_password(password) {
-        Ok(hash) => hash,
-        Err(e) => {
-            eprintln!("Error hashing password: {e}");
-            process::exit(1);
-        }
+fn hash_prompted_password() -> Result<(), Failure> {
+    let password = prompt_password("Password: ").map_err(Failure::new("Error reading password"))?;
+    let confirmation = prompt_password("Confirm password: ")
+        .map_err(Failure::new("Error reading password confirmation"))?;
+    if password != confirmation {
+        return Err(Failure::Message("Passwords don't match!".to_owned()));
+    }
+    let hash = hash_password(password).map_err(Failure::new("Error hashing password"))?;
+    print(&format!(
+        "The generated password hash: {hash}\n\
+         Refer to the Ferric configuration documentation for information on how to configure \
+         the users with passwords"
+    ))
+}
+
+fn main() -> ExitCode {
+    let result = if Args::parse().stdin {
+        hash_lines_of_stdin()
+    } else {
+        hash_prompted_password()
     };
-
-    println!("The generated password hash: {password_hash}");
-    println!(
-        "Refer to the Ferric configuration documentation for information on how to configure the users with passwords"
-    );
+    match result {
+        Ok(()) | Err(Failure::ReaderGone) => ExitCode::SUCCESS,
+        Err(Failure::Message(message)) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
 }

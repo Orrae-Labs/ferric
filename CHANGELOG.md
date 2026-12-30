@@ -932,6 +932,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`ferron-serve` index names with backslashes**: a `\` in an `--index` name was written to the generated configuration unescaped, which changed the name or broke the string. It is now escaped.
 - **`ferron-serve` credential checks**: a `--credential` without `:` was silently dropped, and a user name that isn't a valid directive name produced a configuration Ferron couldn't load. Both now stop `ferron-serve` with an error that names the credential by position without printing it.
 - **`ferron-serve` takes `{{` literally**: a `--root`, `--index`, `--listen-ip` or `--credential` value with `{{...}}` was read as a variable of the configuration, so `ferron-serve -r '/srv/{{env.HOME}}'` served another directory. The value is now used as it is. A value with both `{{` and `"` is an error.
+- **A closed pipe is no crash**: `ferric directives | head -1`, and `ferric adapt`, `version` and `validate --json`, reported a crash of the web server, and `ferric-passwd --stdin` failed. They end normally now. The server also goes on when the reader of its console log ends.
 
 #### Response body replacement
 
