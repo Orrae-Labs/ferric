@@ -9,6 +9,7 @@ clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 serde = { version = "1.0.228", features = ["derive"] }
 tokio-util = "0.7.18"
+parking_lot = "0.12"
 anyhow = "1.0.102"
 shadow-rs = { version = "2.0.0", default-features = false }
 
@@ -62,11 +63,10 @@ ferric-metrics-reload = { path = "../modules/metrics-reload", optional = true }
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
 tokio = { version = "1", features = ["signal"] }
-parking_lot = "0.12"
 mimalloc = "0.1.52"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", features = ["fs", "signal", "process"] }
+nix = { version = "0.32", features = ["fs", "signal", "process", "time"] }
 signal-hook = "0.4"
 tikv-jemallocator = { version = "0.7", features = [
     "background_threads",

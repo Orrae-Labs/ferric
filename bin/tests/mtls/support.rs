@@ -5,8 +5,10 @@
     reason = "`pub(crate)` in this private module trips `redundant_pub_crate`"
 )]
 
+use std::ffi::OsStr;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -219,39 +221,56 @@ impl Ferric {
     fn spawn(dir: &Path, name: &str, config: &str, roots: Option<&Path>) -> Self {
         let config_path = dir.join(format!("{name}.conf"));
         std::fs::write(&config_path, config).unwrap();
-        Self::spawn_with(dir, name, &config_path, roots)
+        let variable = roots.map(|roots| ("SSL_CERT_DIR", roots.as_os_str()));
+        Self::spawn_with(dir, name, &config_path, variable)
     }
 
-    /// Starts Ferric with the configuration at `config_path`, and waits for nothing.
+    /// Starts Ferric with the configuration at `config_path` and `variable` in its environment,
+    /// and waits for nothing.
     #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
-    pub fn spawn_with(dir: &Path, name: &str, config_path: &Path, roots: Option<&Path>) -> Self {
-        let log = dir.join(format!("{name}.log"));
-        let log_file = std::fs::File::create(&log).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ferric"));
-        if let Some(roots) = roots {
-            command
-                .env_remove("SSL_CERT_FILE")
-                .env("SSL_CERT_DIR", roots);
-        }
-        let child = command
+    pub fn spawn_with(
+        dir: &Path,
+        name: &str,
+        config_path: &Path,
+        variable: Option<(&str, &OsStr)>,
+    ) -> Self {
+        let log_file = std::fs::File::create(dir.join(format!("{name}.log"))).unwrap();
+        Self::spawn_logging_to(dir, name, config_path, variable, log_file.into())
+    }
+
+    /// The same with `output` as its standard streams, which [`log`](Self::log) does not see.
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+    pub fn spawn_logging_to(
+        dir: &Path,
+        name: &str,
+        config_path: &Path,
+        variable: Option<(&str, &OsStr)>,
+        output: OwnedFd,
+    ) -> Self {
+        let child = Command::new(env!("CARGO_BIN_EXE_ferric"))
+            .env_remove("SSL_CERT_FILE")
+            .envs(variable)
             .args(["run", "--config"])
             .arg(config_path)
             .current_dir(dir)
             .stdin(Stdio::null())
-            .stdout(log_file.try_clone().unwrap())
-            .stderr(log_file)
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
             .spawn()
             .unwrap();
         Self {
             child,
             config: config_path.to_owned(),
-            log,
+            log: dir.join(format!("{name}.log")),
         }
     }
 
     #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn log(&self) -> String {
-        std::fs::read_to_string(&self.log).unwrap()
+        match std::fs::read_to_string(&self.log) {
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            log => log.unwrap(),
+        }
     }
 
     /// The number of files and sockets that the process has open.

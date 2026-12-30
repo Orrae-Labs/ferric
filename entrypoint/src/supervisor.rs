@@ -6,7 +6,7 @@ use std::time::Duration;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) trait Supervisor {
+pub(crate) trait Supervisor: Send + Sync {
     /// The server serves clients, for the first time or again after a reload. If the new
     /// configuration does not work or not in full, `reload_error` says why.
     fn ready(&self, reload_error: Option<&str>);
@@ -14,7 +14,7 @@ pub(crate) trait Supervisor {
     /// The server loads its configuration again.
     fn reloading(&self);
 
-    /// The server ends within about `limit`.
+    /// The server ends within about `limit`. This can come more than once.
     fn stopping(&self, limit: Duration);
 }
 

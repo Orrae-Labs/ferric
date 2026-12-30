@@ -257,8 +257,8 @@ If the script sends `Location` without `Status`, the client gets a 302 redirect,
 
 When the client goes away before the response is complete, Ferric stops the script: it sends `SIGTERM`, and `SIGKILL` if the script still runs after 3 seconds. Each script runs in its own process group, and the signals go to the whole group, so they also stop the processes that the script has started. On Windows, Ferric ends the process of the script at once, but not other processes that it has started. A script whose response is complete can go on running.
 
-The same happens when an upload breaks off, also for a script that has already sent its response but still reads its input. The processes of the script are stopped before their standard input ends, so they don't take a part of an upload for the whole. 
-When Ferric itself is stopped, scripts can complete their response within [`shutdown_timeout`](/docs/configuration/server/core-directives#stopping-the-server). After that, Ferric stops the scripts whose response or upload is not complete, as if the client had gone away. A second signal to stop ends them with `SIGKILL` at once.
+The same happens when an upload breaks off, also for a script that has already sent its response but still reads its input. The processes of the script are stopped before their standard input ends, so they don't take a part of an upload for the whole.
+When Ferric itself is stopped, scripts can complete their response within [`shutdown_timeout`](/docs/configuration/server/core-directives#stopping-the-server). After that, Ferric stops the scripts whose response or upload is not complete, as if the client had gone away. A second signal to stop ends them with `SIGKILL` at once. systemd and Docker also end the processes of scripts that go on after their response.
 
 In these cases, a process can still get the end of its standard input after a part of an upload:
 

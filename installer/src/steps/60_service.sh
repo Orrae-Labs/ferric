@@ -29,11 +29,11 @@ Description=Ferric web server
 After=network.target
 
 [Service]
-Type=forking
+Type=notify
 User=ferric
-ExecStart=/usr/sbin/ferric daemon -c /etc/ferric/ferric.conf --pid-file /run/ferric/ferric.pid
+ExecStart=/usr/sbin/ferric run -c /etc/ferric/ferric.conf
 ExecReload=/bin/kill -HUP $MAINPID
-PIDFile=/run/ferric/ferric.pid
+KillMode=mixed
 RuntimeDirectory=ferric
 Restart=on-failure
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -54,7 +54,7 @@ UNIT_EOF
         if ! systemctl daemon-reload; then
             log_write "warning: systemctl daemon-reload failed"
         fi
-.
+
         if [ "${FERRIC_ENABLE_SERVICE:-no}" = "yes" ]; then
             log_write "enabling and starting ferric service"
             if ! systemctl enable --now ferric; then

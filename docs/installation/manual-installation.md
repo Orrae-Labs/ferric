@@ -145,6 +145,36 @@ Send `SIGHUP` to the `ferric` process to reload the configuration without a rest
 kill -HUP $(pidof ferric)
 ```
 
+For the signals that stop Ferric, see [Stopping the server](/docs/configuration/server/core-directives#stopping-the-server).
+
+## Run as a systemd service
+
+Create `/etc/systemd/system/ferric.service`, with the paths and the user of your installation:
+
+```ini
+[Unit]
+Description=Ferric web server
+After=network.target
+
+[Service]
+Type=notify
+User=ferric
+ExecStart=/usr/sbin/ferric run -c /etc/ferric/ferric.conf
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+Restart=on-failure
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- With `Type=notify`, Ferric tells systemd when it serves clients, reloads and stops. `systemctl start` waits until Ferric is ready, and `systemctl status` shows if the last reload failed. Use it with `ferric run`, not with `ferric daemon`.
+- With `KillMode=mixed`, only Ferric gets the signal to stop. CGI scripts can then complete their responses. systemd ends processes that are still there after Ferric.
+- `TimeoutStopSec` isn't necessary, because Ferric tells systemd how long it needs with the configured `shutdown_timeout`.
+
+With systemd 253 or later, you can use `Type=notify-reload` without `ExecReload`. `systemctl reload` then waits until the reload has ended.
+
 ## Install as a Windows service
 
 Run this in an elevated PowerShell session:

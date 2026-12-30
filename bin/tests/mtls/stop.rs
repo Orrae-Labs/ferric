@@ -1,5 +1,10 @@
 //! What a signal to stop does to the clients of a running server.
 
+#![expect(
+    unreachable_pub,
+    reason = "`pub(crate)` in this private module trips `redundant_pub_crate`"
+)]
+
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
@@ -271,8 +276,8 @@ fn a_stop_keeps_what_changes_in_the_cache_until_its_end() {
     assert_eq!(requests.load(Ordering::Relaxed), 1, "{}", response.text);
 }
 
-/// How a client saw the end of its connection.
-fn end_of(mut stream: TcpStream) -> std::io::Result<usize> {
+/// How a peer saw the end of its connection.
+fn end_of(mut stream: impl std::io::Read) -> std::io::Result<usize> {
     stream.read_to_end(&mut Vec::new())
 }
 
@@ -290,7 +295,9 @@ fn a_stop_aborts_what_does_not_end() {
         let (report, connect_end) = std::sync::mpsc::channel();
         let connect_target = target(move |stream| report.send(end_of(stream)).unwrap());
         let proxy_port = free_port();
-        let websocket_backend = http1_backend(|stream| drop(end_of(stream)));
+        let (websocket_report, websocket_ends) = std::sync::mpsc::channel();
+        let websocket_backend =
+            http1_backend(move |stream| websocket_report.send(end_of(stream)).unwrap());
         let tunnel_port = free_port();
         let http2_tunnel_port = free_port();
         let mut proxy = Ferric::start(
@@ -363,12 +370,216 @@ fn a_stop_aborts_what_does_not_end() {
                 ErrorKind::ConnectionReset
             );
         }
-        let end = connect_end.recv().unwrap();
-        assert_eq!(end.unwrap_err().kind(), ErrorKind::ConnectionReset);
+        // The tunnel over HTTP/1.1, and those over HTTP/2 and HTTP/3.
+        for ends in [&connect_end, &websocket_ends, &websocket_ends] {
+            let end = ends.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(end.unwrap_err().kind(), ErrorKind::ConnectionReset);
+        }
         for ferric in [&mut edge.ferric, &mut proxy] {
             assert_eq!(ferric.exit_status().code(), Some(0), "{}", ferric.log());
         }
         backend.go_on();
+    }
+}
+
+/// What a client sends to a backend and does not complete.
+const INCOMPLETE: [&str; 3] = [
+    "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n",
+    "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nhalf",
+    "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n",
+];
+
+/// Answers a request with an upgrade if it asks for one, and returns how its connection ended.
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+fn end_of_request(
+    mut stream: impl std::io::Read + std::io::Write,
+) -> (String, std::io::Result<usize>) {
+    let head = String::from_utf8(read_head(&mut stream).unwrap()).unwrap();
+    if head.to_lowercase().contains("upgrade: echo") {
+        stream
+            .write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n",
+            )
+            .unwrap();
+    }
+    let mut half = [0; 4];
+    stream.read_exact(&mut half).unwrap();
+    (head, end_of(stream))
+}
+
+// Requirement: a backend cannot take a tunnel or an upload that a stop breaks off for a complete
+// one either. It gets a reset, with TLS as well, and no `close_notify` before that.
+#[test]
+fn a_stop_resets_the_connections_to_backends() {
+    let lab = Lab::new();
+    let (report, ends) = std::sync::mpsc::channel();
+    let plain_report = report.clone();
+    let plain = target(move |stream| plain_report.send(end_of_request(stream)).unwrap());
+    let tls_config = Arc::new(
+        ferric_tls::builder::server_config_builder()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(lab.server.chain(), lab.server.private_key())
+            .unwrap(),
+    );
+    let tls = target(move |stream| {
+        let connection = rustls::ServerConnection::new(Arc::clone(&tls_config)).unwrap();
+        let end = end_of_request(rustls::StreamOwned::new(connection, stream));
+        report.send(end).unwrap();
+    });
+    let [plain_port, tls_port] = std::array::from_fn(|_| free_port());
+    let mut ferric = Ferric::start(
+        lab.path(),
+        "edge",
+        plain_port,
+        &format!(
+            "{GLOBAL}\n{{\nshutdown_timeout \"1s\"\n}}\n*:{plain_port} {{\nproxy \"http://{plain}\"\n}}\n\
+             *:{tls_port} {{\nproxy {{\nca \"{}\"\nupstream \"https://localhost:{}\"\n}}\n}}\n",
+            lab.ca.cert.display(),
+            tls.port(),
+        ),
+    );
+    let clients: Vec<_> = [plain_port, tls_port]
+        .into_iter()
+        .flat_map(|port| INCOMPLETE.map(|request| (port, request)))
+        .map(|(port, request)| {
+            let mut client = connect(port).unwrap();
+            client.write_all(request.as_bytes()).unwrap();
+            if request.contains("upgrade") {
+                let head = read_head(&mut client).unwrap();
+                assert!(head.starts_with(b"HTTP/1.1 101"), "{head:?}");
+                client.write_all(b"half").unwrap();
+            }
+            client
+        })
+        .collect();
+    // The backends have all of it before the end.
+    std::thread::sleep(Duration::from_millis(300));
+    ferric.stop();
+    for _ in &clients {
+        let (request, end) = ends.recv_timeout(Duration::from_secs(10)).unwrap();
+        let is_reset = end
+            .as_ref()
+            .is_err_and(|error| error.kind() == ErrorKind::ConnectionReset);
+        assert!(is_reset, "{end:?} for {request}");
+    }
+    assert_eq!(ferric.exit_status().code(), Some(0), "{}", ferric.log());
+}
+
+// Requirement: a reload gives a client that has connected before a few seconds for its first
+// request. A stop does not wait for the end of that.
+#[test]
+fn a_stop_soon_after_a_reload_does_not_wait_for_idle_clients() {
+    let lab = Lab::new();
+    let backend = SlowBackend::start();
+    let mut edge = Edge::start(&lab, "1h", backend.address);
+    let mut idle = connect(edge.http1).unwrap();
+    idle.write_all(b"HEAD / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    read_head(&mut idle).unwrap();
+    let silent = [edge.http1, edge.http2].map(|port| connect(port).unwrap());
+    block_on(async {
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", edge.http2))
+            .await
+            .unwrap();
+        let (_http2, connection) = h2::client::handshake(stream).await.unwrap();
+        tokio::spawn(connection);
+        let _http3 = Http3::new(&lab, edge.http3).await;
+        get_path(edge.http1, "/").unwrap();
+
+        let config = std::fs::read_to_string(lab.path().join("edge.conf")).unwrap();
+        let new_port = free_port();
+        edge.ferric
+            .reload_with(&format!("{config}\n*:{new_port} {{\nstatus 200\n}}\n"));
+        wait_until("the reload is done", || get_path(new_port, "/").is_ok());
+        let start = Instant::now();
+        edge.ferric.stop();
+        // The clients have to answer meanwhile.
+        while !edge.ferric.has_ended() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(edge.ferric.exit_status().code(), Some(0));
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
+    });
+    drop((idle, silent));
+}
+
+/// Fills the buffer of a pipe that nobody reads.
+#[cfg(target_os = "linux")]
+#[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+fn fill(pipe: &std::io::PipeWriter) {
+    use std::os::fd::AsRawFd as _;
+
+    // This opens the pipe again without blocking, and the server still has one that blocks.
+    let path = format!("/proc/self/fd/{}", pipe.as_raw_fd());
+    block_on(async {
+        let pipe = tokio::net::unix::pipe::OpenOptions::new()
+            .open_sender(path)
+            .unwrap();
+        for block in [&[b'x'; 4096][..], b"x"] {
+            while pipe.try_write(block).is_ok() {}
+        }
+    });
+}
+
+// Requirement: a server whose log nobody reads any more still stops in order after one signal, and
+// it still acts on others. This includes a log with more waiting lines than the server keeps.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_works_although_nobody_reads_the_log() {
+    const REQUESTS: usize = 3000;
+    for has_console_log in [false, true] {
+        for is_second_signal_sent in [false, true] {
+            let lab = Lab::new();
+            let port = free_port();
+            let console_log = if has_console_log { "console_log" } else { "" };
+            let config = lab.path().join("unread.conf");
+            let text = |status| {
+                format!(
+                    "{GLOBAL}\n{{\nshutdown_timeout \"1h\"\n}}\n*:{port} {{\n{console_log}\nstatus {status}\n}}\n"
+                )
+            };
+            std::fs::write(&config, text(200)).unwrap();
+            let (_reader, writer) = std::io::pipe().unwrap();
+            let mut ferric = Ferric::spawn_logging_to(
+                lab.path(),
+                "unread",
+                &config,
+                None,
+                writer.try_clone().unwrap().into(),
+            );
+            let status = || get_path(port, "/").map(|response| response.status).ok();
+            wait_until("the server serves clients", || status() == Some(200));
+            fill(&writer);
+            if has_console_log {
+                let mut client = connect(port).unwrap();
+                for _ in 0..REQUESTS {
+                    client
+                        .write_all(b"HEAD / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                        .unwrap();
+                    read_head(&mut client).unwrap();
+                }
+            } else {
+                ferric.signal("-USR1");
+                ferric.reload_with(&text(201));
+                wait_until("the server has reloaded", || status() == Some(201));
+            }
+            let start = Instant::now();
+            ferric.stop();
+            if is_second_signal_sent {
+                ferric.stop();
+            }
+            assert_eq!(ferric.exit_status().code(), Some(0));
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                start.elapsed()
+            );
+        }
     }
 }
 
@@ -399,11 +610,14 @@ fn make_pipe(path: &Path) {
 /// Starts Ferric with a configuration that it waits for, once it handles signals.
 #[cfg(target_os = "linux")]
 #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
-fn start_without_configuration(lab: &Lab) -> (Ferric, std::path::PathBuf) {
+pub fn start_without_configuration(
+    lab: &Lab,
+    variable: Option<(&str, &std::ffi::OsStr)>,
+) -> (Ferric, std::path::PathBuf) {
     const SIGTERM: u32 = 15;
     let config = lab.path().join("starting.conf");
     make_pipe(&config);
-    let ferric = Ferric::spawn_with(lab.path(), "starting", &config, None);
+    let ferric = Ferric::spawn_with(lab.path(), "starting", &config, variable);
     let status = format!("/proc/{}/status", ferric.id());
     wait_until("the server handles signals", || {
         let status = std::fs::read_to_string(&status).unwrap();
@@ -421,7 +635,7 @@ fn start_without_configuration(lab: &Lab) -> (Ferric, std::path::PathBuf) {
 #[test]
 fn a_stop_during_the_start_is_not_lost() {
     let lab = Lab::new();
-    let (mut ferric, config) = start_without_configuration(&lab);
+    let (mut ferric, config) = start_without_configuration(&lab, None);
     ferric.stop();
     wait_until("the signal has arrived", || {
         ferric.log().contains("SIGTERM")
@@ -471,13 +685,73 @@ fn a_stop_during_a_reload_is_not_lost() {
 #[test]
 fn a_second_signal_ends_a_server_that_is_stuck() {
     let lab = Lab::new();
-    let (mut ferric, _config) = start_without_configuration(&lab);
+    let (mut ferric, _config) = start_without_configuration(&lab, None);
     ferric.stop();
     wait_until("the signal has arrived", || {
         ferric.log().contains("SIGTERM")
     });
     ferric.stop();
     assert_eq!(ferric.exit_status().code(), Some(1), "{}", ferric.log());
+}
+
+// Requirement: a reload that never ends, for example on a file system that is gone, does not keep
+// the server from stopping either. What was in progress still ends in the usual way.
+#[test]
+fn a_stop_ends_a_server_whose_reload_is_stuck() {
+    let lab = Lab::new();
+    let backend = SlowBackend::start();
+    let mut edge = Edge::start(&lab, "1s", backend.address);
+    let body = begin_http1(edge.http1, "1.0");
+    let path = lab.path().join("edge.conf");
+    std::fs::remove_file(&path).unwrap();
+    make_pipe(&path);
+    edge.ferric.reload();
+    // This waits until the server reads the configuration.
+    let _pipe = std::fs::File::options().write(true).open(&path).unwrap();
+    edge.ferric.stop();
+    assert_eq!(end_of(body).unwrap_err().kind(), ErrorKind::ConnectionReset);
+    let log = edge.ferric.log();
+    assert_eq!(edge.ferric.exit_status().code(), Some(1), "{log}");
+    assert!(edge.ferric.log().contains("does not end by itself"));
+    backend.go_on();
+}
+
+// Requirement: a server that stops lets no client in on the ports of a configuration whose load
+// ends after the request to stop.
+#[test]
+fn a_reload_that_ends_after_a_stop_opens_no_port() {
+    for _ in 0..5 {
+        let lab = Lab::new();
+        let port = free_port();
+        let config = format!("{GLOBAL}\n*:{port} {{\nstatus 200\n}}\n");
+        let mut ferric = Ferric::start(lab.path(), "reloading", port, &config);
+        let path = lab.path().join("reloading.conf");
+        std::fs::remove_file(&path).unwrap();
+        make_pipe(&path);
+        ferric.reload();
+        let mut pipe = std::fs::File::options().write(true).open(&path).unwrap();
+        ferric.stop();
+        wait_until("the signal has arrived", || {
+            ferric.log().contains("SIGTERM")
+        });
+        let new_port = free_port();
+        let is_over = Arc::new(AtomicBool::new(false));
+        let has_ended = Arc::clone(&is_over);
+        let client = std::thread::spawn(move || {
+            while !has_ended.load(Ordering::Relaxed) {
+                if get_path(new_port, "/").is_ok_and(|response| response.status == 200) {
+                    return true;
+                }
+            }
+            false
+        });
+        let new_host = format!("{config}*:{new_port} {{\nstatus 200\n}}\n");
+        pipe.write_all(new_host.as_bytes()).unwrap();
+        drop(pipe);
+        assert_eq!(ferric.exit_status().code(), Some(0), "{}", ferric.log());
+        is_over.store(true, Ordering::Relaxed);
+        assert!(!client.join().unwrap(), "{}", ferric.log());
+    }
 }
 
 // Requirement: a daemon handles a signal to the process that its PID file names, and removes the

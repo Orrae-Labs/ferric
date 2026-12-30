@@ -3,14 +3,17 @@
 //! This module provides functionality to run the application as a Windows service,
 //! including service registration, start/stop handling, and graceful restart support.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::EntrypointError;
 use crate::cli::ConfigSource;
 use crate::console_events::STOP_TIME_BEFORE_KILL;
+use crate::stop::start_watchdog;
 use crate::supervisor::Supervisor;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::logging::LogLevel;
+use ferric_core::logging::log_unless_full;
 use ferric_core::shutdown::{StopTime, request_reload, request_shutdown};
 use windows_service::{
     define_windows_service,
@@ -31,6 +34,8 @@ const SERVICE_DESCRIPTION: &str =
 
 /// How long Windows waits for the service to start before it reports a problem.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
+
+const MAX_WAIT_HINT: Duration = Duration::from_millis(u32::MAX as u64);
 
 /// What `run_service` hands to the service thread, which the dispatcher
 /// starts without a way to pass arguments.
@@ -104,6 +109,8 @@ impl ServiceStatusReporter {
         wait_hint: Duration,
         exit_code: ServiceExitCode,
     ) -> windows_service::Result<()> {
+        // Windows has 32 bits for the milliseconds, and `windows-service` panics above that.
+        let wait_hint = wait_hint.min(MAX_WAIT_HINT);
         self.handle.set_service_status(ServiceStatus {
             service_type: ServiceType::OWN_PROCESS,
             current_state,
@@ -149,18 +156,21 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
     let event_handler = move |control_event| -> ServiceControlHandlerResult {
         match control_event {
             ServiceControl::Stop => {
-                ferric_core::log_debug!("Service stop signal received");
+                log_unless_full(LogLevel::Debug, "Service stop signal received");
                 request_shutdown(StopTime::Configured);
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::Shutdown => {
-                ferric_core::log_debug!("The system shuts down");
+                log_unless_full(LogLevel::Debug, "The system shuts down");
                 request_shutdown(STOP_TIME_BEFORE_KILL);
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::ParamChange => {
                 // Treat parameter change as a config reload signal
-                ferric_core::log_debug!("Service config reload signal received (ParamChange)");
+                log_unless_full(
+                    LogLevel::Debug,
+                    "Service config reload signal received (ParamChange)",
+                );
                 request_reload();
                 ServiceControlHandlerResult::NoError
             }
@@ -182,9 +192,10 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let status = ServiceStatusReporter {
+    let status = Arc::new(ServiceStatusReporter {
         handle: service_control_handler::register(SERVICE_NAME, event_handler)?,
-    };
+    });
+    start_watchdog(Arc::<ServiceStatusReporter>::clone(&status), || {})?;
     let result = status
         .report(ServiceState::StartPending, START_TIMEOUT)
         .map_err(|error| EntrypointError::Failed(Box::new(error)))
@@ -200,6 +211,7 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
             ServiceExitCode::ServiceSpecific(1)
         }
     };
+    ferric_core::logging::flush();
     status.report_end(exit_code)?;
 
     Ok(())

@@ -31,6 +31,8 @@ fn panic_hook(panic_info: &std::panic::PanicHookInfo) {
         https://github.com/Orrae-Labs/ferron. Consider sharing the build \
         information (as shown above)."
     );
+    // The process aborts after this.
+    ferric_core::logging::flush();
 }
 
 /// Does nothing in debug builds, which keep the default panic hook.

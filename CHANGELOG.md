@@ -37,6 +37,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### HTTP cache
 
 - **HTTP cache revalidation**: when a stored response has expired, Ferric asks the upstream with its `ETag` and `Last-Modified` whether it changed, and on `304 Not Modified` uses it for another lifetime. It fetched the whole response again before. Expired responses with one of these headers stay stored for up to an hour, and a full zone removes them before others.
+#### Stopping the server
+
+- **Messages for systemd**: with `Type=notify` or `Type=notify-reload`, `ferric run` tells systemd when it is ready, reloads and stops, and how long it needs to stop.
+
 #### Observability
 
 - **`SIGUSR1` reopens the log files**: after logrotate or another program has moved the log files, Ferric goes on in new files at the configured paths, without a lost line. Before, it wrote to the moved files until its next start, and `SIGUSR1` ended the process.
@@ -47,7 +51,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **`SIGTERM` and Ctrl+C let clients finish**: Ferric ended every connection at once, so a client could take a part of a response for all of it. Ferric now closes its listeners and idle connections, tells the other clients that their connection ends, and waits up to 5 seconds for requests, WebSockets and tunnels that are in progress. After that, it breaks them off with a reset. The new global directive `shutdown_timeout` sets the time. For a longer one, also raise the limit of what stops Ferric, such as `docker stop --time`. A cache with `persist` keeps what changes in that time.
 - **`SIGQUIT` stops Ferric like `SIGTERM`**: before, the process ended at once, without its last logs and metrics and with its PID file left behind.
-- **A second signal to stop skips the waiting**: it ends the process within about 2 seconds, also if the server is stuck.
+- **The packages run Ferric with `Type=notify`**: with the packages, the installer and the NixOS module, systemd now runs `ferric run` in the foreground and no longer `ferric daemon` with a PID file. `systemctl start` waits until Ferric serves clients, `systemctl status` shows a failed reload, and the messages of Ferric are in the journal.
+- **A second signal to stop skips the waiting**: it ends the process within about 3 seconds. One signal is enough to end a server that is stuck, for example because nobody reads its console log or a reload does not end.
 
 #### Name
 

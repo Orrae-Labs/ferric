@@ -22,11 +22,12 @@ mod service;
 mod signals;
 mod stop;
 mod supervisor;
+#[cfg(target_os = "linux")]
+mod systemd;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::Parser;
 use ferric_core::config::adapter::{ConfigurationAdapter, flag_param};
@@ -43,8 +44,8 @@ use ferric_core::logging::LogLevel;
 use ferric_core::registry::{Registry, RegistryBuilder};
 use ferric_core::runtime::{Runtime, RuntimeSettings};
 use ferric_core::shutdown::{
-    ConfigurationLoad, RELOAD_STATE, RELOAD_TOKEN, ReloadState, is_shutdown_requested,
-    request_reload, shutdown_requested,
+    ConfigurationLoad, RELOAD_STATE, RELOAD_TOKEN, ReloadState, StopTime, is_shutdown_requested,
+    request_reload, request_shutdown, shutdown_requested,
 };
 use ferric_core::{log_debug, log_info, log_warn};
 use serde::Serialize;
@@ -155,28 +156,30 @@ pub fn init() {
 /// Argument parsing exits on its own first: with status 2
 /// after a usage error, and with status 0 after `--help` or `--version`.
 pub fn main(loaders: Vec<Box<dyn ModuleLoader>>) -> ! {
-    match main_inner(loaders) {
-        Ok(()) => std::process::exit(0),
-        Err(EntrypointError::ValidationReported) => std::process::exit(1),
+    let exit_code = match main_inner(loaders) {
+        Ok(()) => 0,
+        Err(EntrypointError::ValidationReported) => 1,
         Err(
             error @ (EntrypointError::AdapterNotDetermined
             | EntrypointError::AdapterNotFound
             | EntrypointError::Failed(_)),
         ) => {
             report_failure(&error);
-            std::process::exit(1)
+            1
         }
         #[cfg(unix)]
         Err(error @ EntrypointError::DaemonAlreadyRunning { .. }) => {
             report_failure(&error);
-            std::process::exit(1)
+            1
         }
         #[cfg(windows)]
         Err(error @ EntrypointError::ServiceAlreadyStarting) => {
             report_failure(&error);
-            std::process::exit(1)
+            1
         }
-    }
+    };
+    ferric_core::logging::flush();
+    std::process::exit(exit_code)
 }
 
 fn report_failure(error: &EntrypointError) {
@@ -291,10 +294,19 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), EntrypointError
             }
             init_logger(verbose)?;
             #[cfg(unix)]
-            signals::ReceivedSignals::begin()?.listen(None)?;
+            let signals = signals::ReceivedSignals::begin()?;
             #[cfg(windows)]
-            console_events::ConsoleEvents::begin()?.listen()?;
-            run(&config, loaders, &())?;
+            let events = console_events::ConsoleEvents::begin()?;
+            #[cfg(target_os = "linux")]
+            let supervisor: Arc<dyn Supervisor> =
+                Arc::new(systemd::ServiceManager::from_environment());
+            #[cfg(not(target_os = "linux"))]
+            let supervisor: Arc<dyn Supervisor> = Arc::new(());
+            #[cfg(unix)]
+            signals.listen(Arc::clone(&supervisor), None)?;
+            #[cfg(windows)]
+            events.listen(Arc::clone(&supervisor))?;
+            run(&config, loaders, &*supervisor)?;
         }
         #[cfg(unix)]
         Commands::Daemon {
@@ -369,7 +381,7 @@ fn run_daemon(
         .map(daemon::PidFile::create)
         .transpose()?
         .map(Arc::new);
-    signals.listen(pid_file.clone())?;
+    signals.listen(Arc::new(()), pid_file.clone())?;
 
     log_info!("Starting web server as daemon...");
     let result = run(config, loaders, &());
@@ -840,6 +852,7 @@ pub(crate) fn run(
     mut loaders: Vec<Box<dyn ModuleLoader>>,
     supervisor: &dyn Supervisor,
 ) -> Result<(), EntrypointError> {
+    ferric_core::logging::write_in_background().map_err(anyhow::Error::from)?;
     let mut config_registry = ConfigAdapterRegistry::new();
     let mut registry_builder = RegistryBuilder::new();
     let mut global_validator_registry = Vec::new();
@@ -1082,6 +1095,13 @@ fn record_successful_load(
     metrics.set_loaded_configuration(metadata);
 }
 
+/// Tells `supervisor` that a load has ended, unless it knows of a stop.
+fn report_ready(supervisor: &dyn Supervisor, load_error: Option<&str>) {
+    if !is_shutdown_requested() {
+        supervisor.ready(load_error);
+    }
+}
+
 fn load_modules(
     mut loaders: Vec<Box<dyn ModuleLoader>>,
     registry: &Arc<Registry>,
@@ -1098,12 +1118,16 @@ fn load_modules(
     let mut runtime = None;
     let mut watcher = None;
 
-    let mut shutdown_timeout = Duration::ZERO;
-    loop {
+    let result = loop {
         // Taken before the configuration is read, so that a request that
         // arrives during the load is still seen after it. `RELOAD_STATE` comes
         // second: the admin API waits for the load after the one it finds there.
         let reload_token = RELOAD_TOKEN.load_full();
+        if runtime.is_some() {
+            // The time in this message tells systemd which requests it covers, so it comes after
+            // the token.
+            supervisor.reloading();
+        }
         let reload_state: Arc<(CancellationToken, ReloadState)> = Arc::default();
         RELOAD_STATE.swap(reload_state.clone()).0.cancel();
 
@@ -1118,7 +1142,7 @@ fn load_modules(
         ) {
             Ok((config, new_watcher, modules, metadata)) => {
                 let first_time = runtime.is_none();
-                shutdown_timeout = stop::shutdown_timeout(&config);
+                stop::use_timeout_of(&config);
                 let runtime = if let Some(existing) = runtime.as_mut() {
                     existing
                 } else {
@@ -1126,12 +1150,12 @@ fn load_modules(
                 };
                 if first_time && is_shutdown_requested() {
                     log_info!("Stopping before the start is complete");
-                    return Ok(());
+                    break Ok(());
                 }
 
                 let start_error = start_modules(modules, runtime, first_time)?;
                 record_successful_load(metadata, first_time, start_error.clone());
-                supervisor.ready(start_error.as_deref());
+                report_ready(supervisor, start_error.as_deref());
                 reload_state.1.set_state(start_error);
 
                 (runtime, new_watcher, watcher.take())
@@ -1149,7 +1173,7 @@ fn load_modules(
                     }
 
                     reload_state.1.set_state(Some(e.to_string()));
-                    supervisor.ready(Some(&e.to_string()));
+                    report_ready(supervisor, Some(&e.to_string()));
 
                     (runtime, watcher, None)
                 }
@@ -1182,12 +1206,15 @@ fn load_modules(
             (response, watcher_obtained)
         });
         watcher = Some(watcher_obtained);
-        let shutdown = response?;
-
-        if shutdown {
-            break;
+        match response {
+            Ok(true) => break Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                // The clients still get their time.
+                request_shutdown(StopTime::Configured);
+                break Err(error);
+            }
         }
-        supervisor.reloading();
         ferric_core::admin::ADMIN_METRICS
             .reloads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1195,11 +1222,11 @@ fn load_modules(
             let mut reload_metrics = ferric_core::admin::ADMIN_METRICS.reload_metrics.write();
             reload_metrics.last_reload_time = std::time::SystemTime::now();
         }
-    }
+    };
     if let Some(runtime) = runtime {
-        stop::stop(runtime, shutdown_timeout, supervisor);
+        stop::stop(runtime, supervisor);
     }
-    Ok(())
+    result
 }
 
 fn print_version() -> Result<(), EntrypointError> {

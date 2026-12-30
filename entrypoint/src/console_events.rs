@@ -1,15 +1,18 @@
 //! The events of a Windows console that stop the server.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use ferric_core::shutdown::StopTime;
+use ferric_core::logging::{LogLevel, log_unless_full};
+use ferric_core::shutdown::{StopTime, request_shutdown};
 use tokio::signal::windows::{
     CtrlBreak, CtrlC, CtrlClose, CtrlLogoff, CtrlShutdown, ctrl_break, ctrl_c, ctrl_close,
     ctrl_logoff, ctrl_shutdown,
 };
 
-use crate::stop::stop_or_exit;
+use crate::stop::start_watchdog;
+use crate::supervisor::Supervisor;
 
 /// Windows ends the process 5 seconds after the console closes, or after the user or the system
 /// logs off. The rest of the stop needs the most of that.
@@ -53,12 +56,13 @@ impl ConsoleEvents {
         })
     }
 
-    /// Acts on the events on a thread of its own.
+    /// Acts on the events on a thread of its own, and tells `supervisor` about a stop.
     ///
     /// # Errors
     ///
-    /// Returns an error if there can be no such thread.
-    pub(crate) fn listen(self) -> Result<()> {
+    /// Returns an error if the threads for this cannot start.
+    pub(crate) fn listen(self, supervisor: Arc<dyn Supervisor>) -> Result<()> {
+        start_watchdog(supervisor, || {})?;
         std::thread::Builder::new()
             .name("Console events".to_owned())
             .spawn(move || self.act())
@@ -66,6 +70,7 @@ impl ConsoleEvents {
         Ok(())
     }
 
+    /// Nothing in here may block, except for the wait for the next event.
     fn act(mut self) {
         loop {
             let (cause, time) = self.runtime.block_on(async {
@@ -79,7 +84,8 @@ impl ConsoleEvents {
                     }
                 }
             });
-            stop_or_exit(cause, time, || {});
+            request_shutdown(time);
+            log_unless_full(LogLevel::Info, &format!("Received {cause}, stopping"));
         }
     }
 }

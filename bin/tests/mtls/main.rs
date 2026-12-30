@@ -23,6 +23,8 @@ mod reuse;
 mod status_login;
 mod stop;
 mod support;
+#[cfg(target_os = "linux")]
+mod systemd;
 mod upload;
 mod websocket;
 

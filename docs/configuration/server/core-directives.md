@@ -126,15 +126,17 @@ On Unix, `SIGTERM`, `SIGINT` (Ctrl+C) and `SIGQUIT` stop Ferric:
 1. The HTTP listeners close at once, so another process can use the TCP ports. The UDP port of HTTP/3 stays in use until the open connections have ended.
 2. Idle connections close. A client that is connected but has not sent a request yet has one more second for it.
 3. Requests, response bodies, WebSockets and `CONNECT` tunnels that are in progress go on. Clients learn that their connection ends: HTTP/1.1 responses have `Connection: close`, and HTTP/2 and HTTP/3 clients get a `GOAWAY` frame.
-4. After `shutdown_timeout`, Ferric aborts what is left. Clients and the targets of tunnels get a reset, so that nobody takes a part of the data for all of it. A Unix socket has no such reset, so there a client only sees the end of the connection.
+4. After `shutdown_timeout`, Ferric aborts what is left. Clients, backends and the targets of tunnels get a reset, so that nobody takes a part of the data for all of it. A Unix socket has no such reset, so there the other side only sees the end of the connection.
 5. Ferric writes the last logs and metrics, which takes at most about 4 seconds, and exits with the status `0`.
 
-A second signal skips the rest of the waiting. If Ferric still does not end within 2 seconds after that, the process exits with the status `1`.
+A second signal skips the rest of the waiting, and kills CGI scripts that do not exit.
+
+One signal is enough, even if a part of Ferric is stuck. If a reload does not end, or if nobody reads the console log any more, Ferric still does all of the steps above. The process then exits with the status `1` if it does not end in the usual way: within about 5 seconds after `shutdown_timeout` (9 seconds after the signal if that is short), or 3 seconds after a second signal. If nobody reads the console log, its last messages are lost.
 
 With `shutdown_timeout 0`, Ferric aborts everything at once. There is no value for an unlimited time.
 
 > [!note]
-> The default leaves enough time before Docker kills a container after 10 seconds. If you set a longer time, raise the limit of what stops Ferric too, for example with `docker stop --time` or `terminationGracePeriodSeconds` in Kubernetes. It needs at least 5 seconds more than `shutdown_timeout`.
+> The default leaves enough time before Docker kills a container after 10 seconds. If you set a longer time, raise the limit of what stops Ferric too, for example with `docker stop --time` or `terminationGracePeriodSeconds` in Kubernetes. It needs at least 5 seconds more than `shutdown_timeout`. systemd waits long enough by itself if the service has [`Type=notify`](/docs/installation/manual-installation#run-as-a-systemd-service), as in the packages of Ferric.
 
 The admin API and the Prometheus endpoint stay available until step 5. `/health` answers `503 Service Unavailable` from step 1 on. A load balancer that looks at it only from time to time still sends requests in between, and gets no connection. If it does not try another server then, take the server out of the load balancer first, for example with a `preStop` hook in Kubernetes that waits for a few seconds.
 

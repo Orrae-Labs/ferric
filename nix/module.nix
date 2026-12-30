@@ -460,7 +460,7 @@ in
       wantedBy = [ "multi-user.target" ];
 
       serviceConfig = {
-        Type = "simple";
+        Type = "notify";
         User = cfg.user;
         Group = cfg.group;
 
@@ -472,6 +472,7 @@ in
         ExecStartPre = "${lib.getExe cfg.package} validate -c ${confFile}";
         ExecStart = "${lib.getExe cfg.package} run -c ${confFile}";
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+        KillMode = "mixed";
         Restart = "on-failure";
 
         # NixOS-native state handling: /run/ferric, /var/lib/ferric,
