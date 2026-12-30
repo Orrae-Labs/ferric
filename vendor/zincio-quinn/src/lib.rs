@@ -40,15 +40,21 @@
 //! `zincio` is a **single-threaded** runtime. All spawned futures and I/O
 //! operations execute on the thread that owns the runtime. The internal I/O
 //! handle types use `Rc<AnyDriver>` internally and are therefore `!Send` and
-//! `!Sync`. To satisfy `quinn`'s `Send + Sync + 'static` bounds on its
-//! runtime traits, the adapters in this crate use `unsafe impl Send + Sync`
-//! under the justification that the runtime's single-threaded architecture
-//! prevents data races.
+//! `!Sync`. `quinn` has `Send + Sync + 'static` bounds on its runtime traits,
+//! so the adapters in this crate remember the thread that made them, and use
+//! the handles on that thread only. On another thread, sending fails with an
+//! error, and an adapter that is dropped there leaks its handle.
 //!
 //! Each `quinn` [`Endpoint`](quinn::Endpoint) should be driven from a single
 //! `zincio` task (e.g. via `endpoint.run_until_stopped()` or manual polling).
 //! The UDP socket, timer, and task spawn implementations all assume they are
 //! used from the thread associated with the current `zincio` runtime context.
+
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the crate root; `pub` would trip `unreachable_pub`"
+)]
+mod thread_bound;
 
 use std::{
     fmt,
@@ -66,9 +72,11 @@ use quinn::{AsyncTimer, AsyncUdpSocket, Runtime, UdpPoller};
 use zincio::io::{AsyncReadPoll, AsyncWritePoll};
 use zincio::net::PollUdpSocket;
 
+use thread_bound::ThreadBound;
+
 /// A [`quinn::Runtime`] implementation for the `zincio` async runtime.
 ///
-/// This type implements all the traits required by Quinn to operate on top of
+/// This type implements all the traits required by `quinn` to operate on top of
 /// the `zincio` runtime: task spawning, timers, and UDP socket I/O.
 ///
 /// `zincio` is a single-threaded runtime. [`ZincioRuntime`] is safe to
@@ -81,7 +89,7 @@ impl Runtime for ZincioRuntime {
     #[inline]
     fn new_timer(&self, i: Instant) -> Pin<Box<dyn AsyncTimer>> {
         Box::pin(ZincioTimer {
-            inner: Box::pin(zincio::time::sleep_until(i)),
+            inner: ThreadBound::new(Box::pin(zincio::time::sleep_until(i))),
         })
     }
 
@@ -97,7 +105,7 @@ impl Runtime for ZincioRuntime {
         let socket = PollUdpSocket::from_std(sock)?;
         let state = udp::UdpSocketState::new(&(&io).into())?;
         Ok(Arc::new(ZincioUdpSocket {
-            io: socket,
+            io: ThreadBound::new(socket),
             state,
             socket: io,
         }))
@@ -110,7 +118,7 @@ impl Runtime for ZincioRuntime {
 }
 
 struct ZincioTimer {
-    inner: Pin<Box<zincio::time::Sleep>>,
+    inner: ThreadBound<Pin<Box<zincio::time::Sleep>>>,
 }
 
 impl fmt::Debug for ZincioTimer {
@@ -120,25 +128,41 @@ impl fmt::Debug for ZincioTimer {
     }
 }
 
-unsafe impl Send for ZincioTimer {}
-unsafe impl Sync for ZincioTimer {}
-
 impl AsyncTimer for ZincioTimer {
     #[inline]
     fn reset(self: Pin<&mut Self>, i: Instant) {
-        self.get_mut().inner.as_mut().get_mut().reset(i);
+        if let Some(sleep) = self.get_mut().inner.get_mut() {
+            sleep.as_mut().get_mut().reset(i);
+        }
     }
 
     #[inline]
-    fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<()> {
-        self.get_mut().inner.as_mut().poll(cx)
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        // Only the driver of the connection polls its timer, on the thread of the runtime.
+        self.get_mut()
+            .inner
+            .get_mut()
+            .map_or(Poll::Pending, |sleep| sleep.as_mut().poll(cx))
     }
 }
 
 struct ZincioUdpSocket {
-    io: PollUdpSocket,
+    io: ThreadBound<PollUdpSocket>,
     state: udp::UdpSocketState,
     socket: std::net::UdpSocket,
+}
+
+impl ZincioUdpSocket {
+    /// The handle for I/O.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on another thread than that of the runtime.
+    fn io(&self) -> io::Result<&PollUdpSocket> {
+        self.io
+            .get()
+            .ok_or_else(|| io::Error::other("the socket belongs to the runtime of another thread"))
+    }
 }
 
 impl fmt::Debug for ZincioUdpSocket {
@@ -150,9 +174,6 @@ impl fmt::Debug for ZincioUdpSocket {
     }
 }
 
-unsafe impl Send for ZincioUdpSocket {}
-unsafe impl Sync for ZincioUdpSocket {}
-
 impl AsyncUdpSocket for ZincioUdpSocket {
     #[inline]
     fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
@@ -160,26 +181,24 @@ impl AsyncUdpSocket for ZincioUdpSocket {
     }
 
     #[inline]
-    fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
-        self.io
+    fn try_send(&self, transmit: &Transmit<'_>) -> io::Result<()> {
+        self.io()?
             .try_io_writable(|| self.state.send(&(&self.socket).into(), transmit))
     }
 
     #[inline]
     fn poll_recv(
         &self,
-        cx: &mut Context,
+        cx: &mut Context<'_>,
         bufs: &mut [io::IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
+        let io = self.io()?;
         loop {
-            ready!(self.io.poll_readable(cx)?);
-            match self
-                .io
-                .try_io_readable(|| self.state.recv(&(&self.socket).into(), bufs, meta))
-            {
+            ready!(io.poll_readable(cx)?);
+            match io.try_io_readable(|| self.state.recv(&(&self.socket).into(), bufs, meta)) {
                 Ok(n) => return Poll::Ready(Ok(n)),
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => return Poll::Ready(Err(e)),
             }
         }
@@ -187,7 +206,7 @@ impl AsyncUdpSocket for ZincioUdpSocket {
 
     #[inline]
     fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.io.local_addr()
+        self.socket.local_addr()
     }
 
     #[inline]
@@ -217,12 +236,41 @@ impl fmt::Debug for ZincioUdpPoller {
     }
 }
 
-unsafe impl Send for ZincioUdpPoller {}
-unsafe impl Sync for ZincioUdpPoller {}
-
 impl UdpPoller for ZincioUdpPoller {
     #[inline]
-    fn poll_writable(self: Pin<&mut Self>, cx: &mut Context) -> Poll<io::Result<()>> {
-        self.socket.io.poll_writable(cx)
+    fn poll_writable(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.socket.io()?.poll_writable(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::Ipv4Addr, thread};
+
+    use super::*;
+
+    // Requirement: `quinn` hands its sockets to any thread. One without the runtime must not reach
+    // the driver of the runtime.
+    #[test]
+    fn a_socket_on_another_thread_fails_to_send() {
+        let runtime = zincio::RuntimeBuilder::new().build().unwrap();
+        runtime.block_on(async {
+            let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let socket = ZincioRuntime.wrap_udp_socket(socket).unwrap();
+            let destination = socket.local_addr().unwrap();
+            let send = |socket: &dyn AsyncUdpSocket| {
+                socket.try_send(&Transmit {
+                    destination,
+                    ecn: None,
+                    contents: b"datagram",
+                    segment_size: None,
+                    src_ip: None,
+                })
+            };
+            thread::scope(|scope| {
+                scope.spawn(|| send(&*socket).unwrap_err());
+            });
+            send(&*socket).unwrap();
+        });
     }
 }

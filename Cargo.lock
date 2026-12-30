@@ -6185,6 +6185,7 @@ name = "zincio-quinn"
 version = "0.2.30"
 dependencies = [
  "quinn",
+ "tracing",
  "zincio",
 ]
 

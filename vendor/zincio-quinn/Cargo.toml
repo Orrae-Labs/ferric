@@ -3,7 +3,6 @@ publish = false
 edition = "2024"
 name = "zincio-quinn"
 version = "0.2.30"
-authors = ["Dorian Niemiec <dorian@ferron.sh>"]
 build = false
 autolib = false
 autobins = false
@@ -11,7 +10,6 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = "A compatibility layer for using `quinn` with the `zincio` async runtime"
-documentation = "https://docs.rs/zincio-quinn"
 keywords = [
     "async",
     "quinn",
@@ -34,3 +32,10 @@ path = "../zincio"
 features = ["time"]
 default-features = false
 
+
+[dependencies.tracing]
+version = "0.1.10"
+default-features = false
+
+[lints]
+workspace = true
