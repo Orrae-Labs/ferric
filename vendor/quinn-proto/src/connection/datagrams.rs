@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, mem};
 
 use bytes::Bytes;
 use thiserror::Error;
@@ -61,12 +61,14 @@ impl Datagrams<'_> {
 
     /// Discard queued datagrams that no longer fit the active path, waking blocked senders.
     pub(super) fn drop_oversized(&mut self) {
-        let Some(max_datagram_size) = self.max_size() else {
-            return;
+        let max_datagram_size = self.max_size();
+        let state = &mut self.conn.datagrams;
+        let has_dropped = if let Some(max_datagram_size) = max_datagram_size {
+            state.drop_oversized(max_datagram_size)
+        } else {
+            !mem::take(&mut state.outgoing).is_empty()
         };
-        if !self.conn.datagrams.drop_oversized(max_datagram_size)
-            || !self.conn.datagrams.send_blocked
-        {
+        if !has_dropped || !state.send_blocked {
             return;
         }
 
@@ -96,7 +98,7 @@ impl Datagrams<'_> {
             .peer_params
             .max_datagram_frame_size?
             .into_inner()
-            .saturating_sub(Datagram::SIZE_BOUND as u64);
+            .checked_sub(Datagram::SIZE_BOUND as u64)?;
         Some(max_size.min(to_usize(limit)))
     }
 

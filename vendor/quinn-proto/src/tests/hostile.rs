@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::{
-    cid_queue::CidQueue, coding::BufMutExt as _, crypto::ServerConfig as _, packet::SpaceId,
+    cast::from_usize, cid_queue::CidQueue, coding::BufMutExt as _, crypto::ServerConfig as _,
+    packet::SpaceId,
 };
 
 const PING: &[u8] = &[0x01];
@@ -781,4 +782,66 @@ fn frames_in_early_data() {
         let code = close_code(pair.server_conn_mut(server_ch));
         assert_eq!(code, expected, "{payload:?}");
     }
+}
+
+/// RFC 9000 section 7.4.1: when a server refuses early data, the limits that the client remembered
+/// don't count any more.
+#[test]
+fn refused_early_data_resets_limits() {
+    let _guard = subscribe();
+    let (mut pair, config) = pair_with_ticket();
+    let mut transport = TransportConfig::default();
+    transport
+        .receive_window(1000_u32.into())
+        .datagram_receive_buffer_size(None);
+    let server = ServerConfig {
+        // With other keys for tickets
+        transport: Arc::new(transport),
+        ..server_config()
+    };
+    pair.server
+        .endpoint
+        .set_server_config(Some(Arc::new(server)));
+    let client_ch = pair.begin_connect(config);
+    let conn = pair.client_conn_mut(client_ch);
+    assert!(conn.has_0rtt());
+    for _ in 0..200 {
+        conn.datagrams()
+            .send(Bytes::from_static(&[0; 1000]), false)
+            .unwrap();
+    }
+    pair.drive();
+    let conn = pair.client_conn_mut(client_ch);
+    assert!(!conn.accepted_0rtt());
+    assert_eq!(close_code(conn), None);
+    assert_eq!(
+        conn.datagrams().send(Bytes::new(), false),
+        Err(SendDatagramError::UnsupportedByPeer)
+    );
+    let stream = conn.streams().open(Dir::Uni).unwrap();
+    assert_eq!(conn.send_stream(stream).write(&[0; 5000]), Ok(1000));
+}
+
+/// RFC 9000 section 17.2.5.3: after a Retry, the client sends its early data again. That can be
+/// a stream that only ends.
+#[test]
+fn empty_stream_survives_retry() {
+    let _guard = subscribe();
+    let (mut pair, config) = pair_with_ticket();
+    pair.server.handle_incoming = Box::new(|incoming| {
+        if incoming.may_retry() {
+            IncomingConnectionBehavior::Retry
+        } else {
+            IncomingConnectionBehavior::Accept
+        }
+    });
+    let client_ch = pair.begin_connect(config);
+    let stream = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
+    pair.client_send(client_ch, stream).finish().unwrap();
+    pair.drive();
+    let server_ch = pair.server.assert_accept();
+    assert_eq!(
+        pair.server_streams(server_ch).accept(Dir::Uni),
+        Some(stream)
+    );
 }

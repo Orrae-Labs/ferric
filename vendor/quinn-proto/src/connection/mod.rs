@@ -3677,6 +3677,8 @@ impl Connection {
         self.path.mtud.on_peer_max_udp_payload_size_received(
             u16::try_from(self.peer_params.max_udp_payload_size.into_inner()).unwrap_or(u16::MAX),
         );
+        // Those queued as early data can be more than the server now takes
+        self.datagrams().drop_oversized();
     }
 
     fn decrypt_packet(

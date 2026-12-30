@@ -250,6 +250,7 @@ impl StreamsState {
         }
 
         self.pending.clear();
+        self.max_data = 0;
         self.send_streams = 0;
         self.data_sent = 0;
         self.buffered_data = 0;
@@ -764,7 +765,8 @@ impl StreamsState {
                 let Some(stream) = self.send.get_mut(&id).and_then(|s| s.as_mut()) else {
                     continue;
                 };
-                if stream.pending.is_fully_acked() && !stream.fin_pending {
+                let is_finished = matches!(stream.state, SendState::DataSent { .. });
+                if stream.pending.is_fully_acked() && !is_finished {
                     // Stream data can't be acked in 0-RTT, so we must not have sent anything on
                     // this stream
                     continue;
@@ -772,6 +774,7 @@ impl StreamsState {
                 if !stream.is_pending() {
                     self.pending.push_pending(id, stream.priority);
                 }
+                stream.fin_pending = is_finished;
                 stream.pending.retransmit_all_for_0rtt();
             }
         }
