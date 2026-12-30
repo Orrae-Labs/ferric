@@ -321,7 +321,9 @@ impl ServerConfigurationValue {
                 parts
                     .iter()
                     .map(|part| match part {
-                        ServerConfigurationInterpolatedStringPart::String(text) => text.clone(),
+                        ServerConfigurationInterpolatedStringPart::String(text) => {
+                            close_last_reference(text)
+                        }
                         ServerConfigurationInterpolatedStringPart::Variable(_) => {
                             part.resolve(variables).replace('$', "$$")
                         }
@@ -401,6 +403,21 @@ impl ServerConfigurationValue {
             Self::Boolean(..) | Self::InterpolatedString(..) => None,
         };
         duration.filter(|duration| *duration <= MAX_DURATION)
+    }
+}
+
+/// Keeps the end of `text`, a part of a replacement for `Regex::replace`, apart from what follows.
+/// Otherwise `$1` and a value `a` would be the group `1a`, and `$` and a value `1` a reference.
+fn close_last_reference(text: &str) -> String {
+    let before_name = text.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    let dollars = before_name.len() - before_name.trim_end_matches('$').len();
+    let name = text.strip_prefix(before_name).unwrap_or_default();
+    if dollars.is_multiple_of(2) {
+        text.to_owned()
+    } else if name.is_empty() {
+        format!("{text}$")
+    } else {
+        format!("{before_name}{{{name}}}")
     }
 }
 
@@ -566,6 +583,37 @@ mod tests {
 
         fn resolve_env(&self, name: &str) -> Option<String> {
             (name == "PORT").then(|| "8080".to_string())
+        }
+    }
+
+    // Requirement: a client cannot change which group the configuration refers to.
+    #[test]
+    fn a_reference_ends_before_a_variable() {
+        struct Digit;
+        impl Variables for Digit {
+            fn resolve(&self, _name: &str) -> Option<String> {
+                Some("1".to_string())
+            }
+        }
+        for (text, replacement) in [
+            ("/$1", "/${1}1"),
+            ("/$name", "/${name}1"),
+            ("/${1}", "/${1}1"),
+            ("/$", "/$$1"),
+            ("/$$1", "/$$11"),
+            ("/a", "/a1"),
+        ] {
+            let value = ServerConfigurationValue::InterpolatedString(
+                vec![
+                    ServerConfigurationInterpolatedStringPart::String(text.to_string()),
+                    ServerConfigurationInterpolatedStringPart::Variable("digit".to_string()),
+                ],
+                None,
+            );
+            assert_eq!(
+                value.as_regex_replacement(&Digit).as_deref(),
+                Some(replacement)
+            );
         }
     }
 

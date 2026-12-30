@@ -1220,6 +1220,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### Variable setting
 
 - **`set_var` and `log_field` of inner blocks win**: of several rules for one variable or field, the one of the outermost block won, so a `location` could not change a value of its host.
+- **A group reference ends before a variable**: in the replacement of a `rewrite` such as `/$1{{request.header.x}}`, the first characters of the value counted as a part of the name of the group. With the value `a`, Ferric looked for a group `1a`, and the path lost what `$1` stands for. The same applied to `map`.
 - **`value` can have variables**: `value "{{request.host}}"` set the variable to `1`. The source of `set_var` can now be an interpolated string, too.
 - **Rules that never worked are configuration errors**: Ferric ignored a `set_var` whose regex or variable name has a variable, and a `log_field` whose field name has one. It also accepted a source such as `request.path`, which is always empty, and variables such as `request.host`, which only Ferric sets.
 
