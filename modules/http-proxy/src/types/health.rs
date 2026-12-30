@@ -1,21 +1,25 @@
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) enum HealthCheckMethod {
-    Get,
+    Get {
+        /// Text that the body has to contain.
+        body_match: Option<String>,
+    },
+    /// The response has no body to check.
     Head,
 }
 
 impl HealthCheckMethod {
     #[inline]
     #[must_use]
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(&self) -> &'static str {
         match self {
-            Self::Get => "GET",
+            Self::Get { .. } => "GET",
             Self::Head => "HEAD",
         }
     }
@@ -123,8 +127,6 @@ pub(crate) struct UpstreamHealthCheckConfig {
     pub expect_status: ExpectedStatusCodes,
     /// A probe that takes longer fails, whatever it answers.
     pub response_time_threshold: Option<Duration>,
-    /// Text that the body has to contain. HEAD ignores it.
-    pub body_match: Option<String>,
     /// Mark unhealthy after N consecutive failures.
     pub consecutive_fails: u64,
     /// Mark healthy after N consecutive successes when recovering.
@@ -135,12 +137,12 @@ pub(crate) struct UpstreamHealthCheckConfig {
 
 impl UpstreamHealthCheckConfig {
     /// The text that a response body has to contain, or `None` if nothing
-    /// checks the body. A HEAD response has none, so `body_match` is unused.
+    /// checks the body.
     #[inline]
     #[must_use]
     pub(crate) fn checked_body_text(&self) -> Option<&str> {
-        match self.method {
-            HealthCheckMethod::Get => self.body_match.as_deref(),
+        match &self.method {
+            HealthCheckMethod::Get { body_match } => body_match.as_deref(),
             HealthCheckMethod::Head => None,
         }
     }
@@ -151,13 +153,12 @@ impl Default for UpstreamHealthCheckConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            method: HealthCheckMethod::Get,
+            method: HealthCheckMethod::Get { body_match: None },
             uri: "/health".to_string(),
             interval: Duration::from_secs(10),
             timeout: Duration::from_secs(5),
             expect_status: [2, 3].into_iter().filter_map(StatusRange::class).collect(),
             response_time_threshold: None,
-            body_match: None,
             consecutive_fails: 2,
             consecutive_passes: 2,
             no_verification: false,

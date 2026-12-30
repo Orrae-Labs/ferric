@@ -35,11 +35,53 @@ fn parse_expected_status(expected: &str) -> Result<ExpectedStatusCodes, String> 
         .collect()
 }
 
+/// The method of an `active_check` block and the text that the body has to contain. What the
+/// block does not have comes from `outer`.
+///
+/// # Errors
+///
+/// Returns an error for an unknown method, or if there would be no body to check.
+fn parse_method(
+    block: &ServerConfigurationBlock,
+    outer: &HealthCheckMethod,
+) -> Result<HealthCheckMethod, String> {
+    let last = |name| {
+        block
+            .directives
+            .get(name)
+            .and_then(|entries| last_str(entries))
+    };
+    let body_match = last("body_match").map(str::to_owned);
+    let is_head = match last("method") {
+        Some(method) if method.eq_ignore_ascii_case("GET") => false,
+        Some(method) if method.eq_ignore_ascii_case("HEAD") => true,
+        Some(method) => {
+            return Err(format!(
+                "Invalid `active_check.method`: `{method}` is neither `GET` nor `HEAD`"
+            ));
+        }
+        None => matches!(outer, HealthCheckMethod::Head),
+    };
+    match (is_head, body_match) {
+        (false, None) => Ok(match outer {
+            HealthCheckMethod::Get { .. } => outer.clone(),
+            HealthCheckMethod::Head => HealthCheckMethod::Get { body_match: None },
+        }),
+        (false, body_match) => Ok(HealthCheckMethod::Get { body_match }),
+        (true, None) => Ok(HealthCheckMethod::Head),
+        (true, Some(_)) => Err(
+            "Invalid `active_check.body_match`: a response to `HEAD` has no body. Use `method GET`"
+                .to_string(),
+        ),
+    }
+}
+
 /// Parses an `active_check` sub-block. Unknown directives are ignored.
 ///
 /// # Errors
 ///
-/// Returns an error for an unknown `method` or an invalid `expect_status`.
+/// Returns an error for an unknown `method`, a `body_match` with `HEAD`, or an invalid
+/// `expect_status`.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -48,24 +90,12 @@ pub(crate) fn parse_active_health_check(
     block: &ServerConfigurationBlock,
     health_check_config: &mut UpstreamHealthCheckConfig,
 ) -> Result<(), String> {
+    health_check_config.method = parse_method(block, &health_check_config.method)?;
     for (name, entries) in block.directives.iter() {
         match name.as_str() {
             "uri" => {
                 if let Some(uri) = last_str(entries) {
                     health_check_config.uri = uri.to_string();
-                }
-            }
-            "method" => {
-                if let Some(method) = last_str(entries) {
-                    health_check_config.method = if method.eq_ignore_ascii_case("GET") {
-                        HealthCheckMethod::Get
-                    } else if method.eq_ignore_ascii_case("HEAD") {
-                        HealthCheckMethod::Head
-                    } else {
-                        return Err(format!(
-                            "Invalid `active_check.method`: `{method}` is neither `GET` nor `HEAD`"
-                        ));
-                    };
                 }
             }
             "interval" => {
@@ -86,11 +116,6 @@ pub(crate) fn parse_active_health_check(
             "response_time_threshold" => {
                 if let Some(threshold) = last_duration(entries) {
                     health_check_config.response_time_threshold = Some(threshold);
-                }
-            }
-            "body_match" => {
-                if let Some(body_match) = last_str(entries) {
-                    health_check_config.body_match = Some(body_match.to_string());
                 }
             }
             "consecutive_fails" => {
@@ -250,6 +275,45 @@ mod tests {
         ] {
             let error = parse_expected_status(expected).unwrap_err();
             assert!(error.contains("`expect_status`"), "{expected}: {error}");
+        }
+    }
+
+    // Requirement: a check of a body that no response has is refused (a response to HEAD has no
+    // content, RFC 9110 section 9.3.2).
+    #[test]
+    fn a_body_is_only_checked_with_get() {
+        let get = |body_match: Option<&str>| HealthCheckMethod::Get {
+            body_match: body_match.map(str::to_owned),
+        };
+        for (method, body_match, outer, expected) in [
+            (None, Some("ok"), get(None), Some(get(Some("ok")))),
+            (Some("get"), None, get(Some("ok")), Some(get(Some("ok")))),
+            (Some("GET"), None, HealthCheckMethod::Head, Some(get(None))),
+            (
+                Some("head"),
+                None,
+                get(Some("ok")),
+                Some(HealthCheckMethod::Head),
+            ),
+            (Some("HEAD"), Some("ok"), get(None), None),
+            (None, Some("ok"), HealthCheckMethod::Head, None),
+            (Some("POST"), None, get(None), None),
+        ] {
+            let directives = [("method", method), ("body_match", body_match)];
+            let entries = directives.into_iter().filter_map(|(name, value)| {
+                let value = ServerConfigurationValue::String(value?.to_owned(), None);
+                let entry = ServerConfigurationDirectiveEntry {
+                    args: vec![value],
+                    ..ServerConfigurationDirectiveEntry::default()
+                };
+                Some((name.to_owned(), vec![entry]))
+            });
+            let block = ServerConfigurationBlock {
+                directives: Arc::new(entries.collect()),
+                ..ServerConfigurationBlock::default()
+            };
+            let parsed = parse_method(&block, &outer).ok();
+            assert_eq!(parsed, expected, "{method:?} {body_match:?}");
         }
     }
 

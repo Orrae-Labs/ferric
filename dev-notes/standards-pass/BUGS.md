@@ -122,9 +122,7 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### FIXME left in code
 
-- `modules/http-proxy/src/connections/stats.rs:90`: The counters were renamed, but the sentinel for an unset local limit stays. On 32-bit targets a larger configured limit saturates to usize::MAX and is not reported today; removing the sentinel would start reporting it. Left in place with a FIXME.
 - `modules/http-proxy/src/config/tls_files.rs:21`: Not moved. `register_stages` creates a `ProxyState` per load, so with an owner there, requests of the previous load would keep using its files and TLS client cache after a reload. With the globals they use the replaced ones, so this would change observable behaviour. FIXMEs mark both statics.
-- `modules/http-proxy/src/proxy/ext_connect.rs`: Found while checking the comment finding, by reading the code and not reproduced. `handle_extended_connect` takes the connection out of the pool item to return it later, but `try_send_with_pool` has already taken it out, so it is always `None`. The HTTP/2 connection is dropped after an extended CONNECT instead of going back to the pool. A fix changes behaviour, so there is only a FIXME and no test.
 - `types/http/src/trace_context.rs:92`: Existing bug left in place with a FIXME: parse_traceparent accepts version ff, any text as the version, and ids of only zeros, which W3C Trace Context makes invalid. A fix changes which requests keep their trace.
 - `types/tls/src/config.rs:420`: Not in the audit list. `ocsp { enabled false }` is reported as disabled OCSP by the best-practice check, but OcspConfig::from_config ignores the nested directive and keeps stapling on. A fix would change behaviour, so it has a FIXME.
 
@@ -134,10 +132,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-http-proxy
 
-- `modules/http-proxy/src/proxy/pool.rs:845` (high confidence): The two upgrade messages are swapped. `Err(e)` here comes from `hyper::upgrade::on(resp_for_upgrade)`, the backend side, but is logged as frontend. The `None` arm of `upgraded_future.await` (line 824) is the client upgrade prepared from the client's request extensions, but is logged as `backend HTTP upgrade failed`. An operator debugging a failed WebSocket upgrade looks at the wrong side.
-- `modules/http-proxy/src/proxy/ext_connect.rs:164` (high confidence): This is the `None` arm of the upgrade future made by `zincio_http::prepare_upgrade` on the client's request, so the client-side upgrade failed, not the backend's.
-- `modules/http-proxy/src/proxy/ext_connect.rs:135` (medium confidence): When the backend closes its side, `copy` flushes but never shuts down `client_tx`. The `tokio::io::split` read half is still held by the request body stream, so dropping the write half does not close the upgraded stream. A client that keeps its send side open does not see end of stream. The HTTP/1 path uses copy_bidirectional, which does shut down.
-- `modules/http-proxy/src/types/health.rs:90` (medium confidence): `method: Head` with `body_match` is representable, and the body match is then silently ignored: probe_succeeded sets body_ok = true when the method is not GET. The `enabled: bool` beside all the other fields is the same product shape.
 
 ### ferron-observability
 

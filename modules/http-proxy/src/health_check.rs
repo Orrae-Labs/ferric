@@ -1225,8 +1225,7 @@ mod tests {
         let mut upstream =
             (*backend(&format!("http://{}", listener.local_addr().unwrap()))).clone();
         let settings = Arc::make_mut(&mut upstream.inner.settings);
-        settings.health_check.method = HealthCheckMethod::Get;
-        settings.health_check.body_match = Some("ok".to_string());
+        settings.health_check.method = checked_body();
         let upstream = Arc::new(upstream);
         let serve = async {
             // Unread bytes would make the close reset the connection.
@@ -1245,12 +1244,18 @@ mod tests {
         );
     }
 
+    /// A probe that looks for `ok` in the body.
+    fn checked_body() -> HealthCheckMethod {
+        HealthCheckMethod::Get {
+            body_match: Some("ok".to_string()),
+        }
+    }
+
     /// An upstream at `address` whose probes look for `ok` in the body.
     fn backend_with_checked_body(address: SocketAddr, timeout: Duration) -> Arc<ResolvedUpstream> {
         let mut upstream = (*backend(&format!("http://{address}"))).clone();
         let health_check = &mut Arc::make_mut(&mut upstream.inner.settings).health_check;
-        health_check.method = HealthCheckMethod::Get;
-        health_check.body_match = Some("ok".to_string());
+        health_check.method = checked_body();
         health_check.timeout = timeout;
         Arc::new(upstream)
     }
@@ -1334,31 +1339,6 @@ mod tests {
     }
 
     #[test]
-    fn a_head_probe_ignores_the_expected_body() {
-        // Requirement: `body_match` applies only to GET, as a HEAD response has no body.
-        let result = ProbeResult {
-            response_time: Duration::from_millis(1),
-            outcome: Ok(ProbeResponse {
-                status: 200,
-                body: None,
-            }),
-        };
-        let config = |method| UpstreamHealthCheckConfig {
-            body_match: Some("ok".to_string()),
-            method,
-            ..Default::default()
-        };
-        assert_matches!(
-            check_probe(&config(HealthCheckMethod::Head), &result),
-            Ok(())
-        );
-        assert_matches!(
-            check_probe(&config(HealthCheckMethod::Get), &result),
-            Err(ProbeFailure::Body { expected: "ok" })
-        );
-    }
-
-    #[test]
     fn test_response_time_threshold() {
         let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
@@ -1428,8 +1408,7 @@ mod tests {
         let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
         let config = UpstreamHealthCheckConfig {
-            body_match: Some("ok".to_string()),
-            method: HealthCheckMethod::Get,
+            method: checked_body(),
             consecutive_fails: 1,
             ..Default::default()
         };
@@ -1466,8 +1445,7 @@ mod tests {
         let event_sink = ferric_observability::CompositeEventSink::new(vec![]);
         let state_map: HealthCheckStateMap = Arc::new(DashMap::with_hasher(FxBuildHasher));
         let config = UpstreamHealthCheckConfig {
-            body_match: Some("ok".to_string()),
-            method: HealthCheckMethod::Get,
+            method: checked_body(),
             consecutive_fails: 1,
             ..Default::default()
         };
@@ -1675,7 +1653,7 @@ mod tests {
     fn a_failure_names_its_cause() {
         let config = UpstreamHealthCheckConfig {
             response_time_threshold: Some(Duration::from_millis(50)),
-            body_match: Some("ok".to_string()),
+            method: checked_body(),
             ..Default::default()
         };
         for (status, time, body, cause) in [

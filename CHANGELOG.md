@@ -445,6 +445,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **An upstream stops flapping when its circuit is stable**: `ferric.proxy.circuit.flapping` and the span attribute stayed at flapping until the circuit changed again, and never went back with `flapping_transitions 1`. The log says when it ends and in which state the circuit is.
 - **A flapping upstream doesn't flood the log**: the single changes of its circuit were logged in spite of the documentation.
 - **Hosts that share a backend each get their own `max_fails`**: a host with a low `max_fails` could keep the circuit of a host with a higher one from opening.
+- **`body_match` with `method HEAD` is a configuration error**: Ferric ignored `body_match`, because a response to `HEAD` has no body, so the check passed without a look at the text.
 
 #### Forward proxy
 
