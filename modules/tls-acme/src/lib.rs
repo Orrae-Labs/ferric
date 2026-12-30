@@ -80,8 +80,6 @@ pub struct AcmeTaskState {
     pub http_01_resolvers: Arc<parking_lot::RwLock<Vec<crate::challenge::Http01DataLock>>>,
     /// Shared memory account cache.
     pub memory_account_cache: Arc<RwLock<HashMap<String, Vec<u8>>>>,
-    /// Event sink for observability.
-    pub event_sink: Arc<parking_lot::RwLock<Option<Arc<ferric_observability::CompositeEventSink>>>>,
 }
 
 /// One configuration generation's ACME state.
@@ -153,12 +151,7 @@ impl AcmeTaskState {
             tls_alpn_01_resolvers: Arc::default(),
             http_01_resolvers: Arc::default(),
             memory_account_cache: Arc::new(RwLock::new(HashMap::new())),
-            event_sink: Arc::new(parking_lot::RwLock::new(None)),
         }
-    }
-
-    fn set_event_sink(&self, event_sink: Arc<ferric_observability::CompositeEventSink>) {
-        *self.event_sink.write() = Some(event_sink);
     }
 
     /// The generation for the configuration load currently in progress.
@@ -259,11 +252,6 @@ fn spawn_retirement(runtime: &Runtime, state: Arc<AcmeTaskState>, previous: Acti
 }
 
 static GLOBAL_TASK_STATE: std::sync::OnceLock<Arc<AcmeTaskState>> = std::sync::OnceLock::new();
-
-/// Set the event sink for the ACME module. Call during module initialization.
-pub fn set_event_sink(event_sink: Arc<ferric_observability::CompositeEventSink>) {
-    get_or_init_task_state().set_event_sink(event_sink);
-}
 
 fn get_or_init_task_state() -> Arc<AcmeTaskState> {
     GLOBAL_TASK_STATE
@@ -408,12 +396,7 @@ fn serving_options(ctx: &TlsContext) -> Result<TlsServingOptions, ConfigurationV
 /// The ACME TLS module that spawns the background provisioning task.
 pub struct TlsAcmeModule {
     task_state: Arc<AcmeTaskState>,
-}
-
-impl TlsAcmeModule {
-    const fn new(task_state: Arc<AcmeTaskState>) -> Self {
-        Self { task_state }
-    }
+    event_sink: Arc<CompositeEventSink>,
 }
 
 impl Module for TlsAcmeModule {
@@ -444,12 +427,7 @@ impl Module for TlsAcmeModule {
             return Ok(());
         }
 
-        let event_sink = self
-            .task_state
-            .event_sink
-            .read()
-            .clone()
-            .unwrap_or_else(|| Arc::new(CompositeEventSink::new(vec![])));
+        let event_sink = Arc::clone(&self.event_sink);
         emit_log(
             &event_sink,
             LogLevel::Info,
@@ -1111,12 +1089,11 @@ impl ModuleLoader for TlsAcmeModuleLoader {
         modules: &mut Vec<Arc<dyn ferric_core::Module>>,
         config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let event_sink = build_composite_sink(&registry, &config.global_config, None);
-        set_event_sink(event_sink);
-
         // The actual task spawning happens in start()
-        let task_state = get_or_init_task_state();
-        modules.push(Arc::new(TlsAcmeModule::new(task_state)));
+        modules.push(Arc::new(TlsAcmeModule {
+            task_state: get_or_init_task_state(),
+            event_sink: build_composite_sink(&registry, &config.global_config, None),
+        }));
 
         Ok(())
     }
