@@ -8,7 +8,7 @@ use ferric_core::config::{
 use ferric_core::{check_unused_subdirectives, validate_directive, validate_nested};
 use std::collections::HashMap;
 
-use crate::config::{RequestHeaderSpec, parse_header_name};
+use crate::config::{RequestHeaderSpec, parse_header_name, parse_method};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -80,13 +80,15 @@ impl ConfigurationValidator for ForwardedAuthenticationConfigurationValidator {
                 validate_nested!(auth_to, used(sub), url, args(1) => [ServerConfigurationValue::InterpolatedString(_, _) | ServerConfigurationValue::String(_, _)]);
                 validate_nested!(auth_to, used(sub), unix, args(1) => [ServerConfigurationValue::InterpolatedString(_, _) | ServerConfigurationValue::String(_, _)]);
                 validate_nested!(auth_to, used(sub), limit, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Boolean(false, _)]);
-                validate_nested!(auth_to, used(sub), idle_timeout, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::String(_, _) | ServerConfigurationValue::Boolean(false, _)]);
+                validate_nested!(auth_to, used(sub), idle_timeout, args(1) => [ServerConfigurationValue::Number(_, _) | ServerConfigurationValue::Float(_, _) | ServerConfigurationValue::String(_, _)]);
                 validate_nested!(auth_to, used(sub), no_verification, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
                 if block_flag(auth_to, "no_verification") == Some(true) {
                     no_verification_warn = first_entry_span(auth_to, "no_verification");
                 }
                 validate_nested!(auth_to, used(sub), copy, args(*) => [ServerConfigurationValue::String(_, _)]);
                 validate_limit(auth_to)?;
+                validate_idle_timeout(auth_to)?;
+                validate_method(auth_to)?;
                 validate_copy(auth_to)?;
                 if auth_to.directives.contains_key("request_header") {
                     sub.insert("request_header".to_string());
@@ -139,6 +141,37 @@ fn validate_limit(block: &ServerConfigurationBlock) -> Result<(), ConfigurationV
                 "Invalid `limit` - expected a positive number or `false`",
             )
             .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
+}
+
+fn validate_idle_timeout(
+    block: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    for entry in block.directives.get("idle_timeout").into_iter().flatten() {
+        if entry
+            .args
+            .first()
+            .and_then(ServerConfigurationValue::as_duration)
+            .is_none()
+        {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `idle_timeout` - expected a duration such as `30s`",
+            )
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
+}
+
+/// Methods with variables are only known for a request.
+fn validate_method(block: &ServerConfigurationBlock) -> Result<(), ConfigurationValidationError> {
+    for entry in block.directives.get("method").into_iter().flatten() {
+        if let Some(method) = entry.args.first().and_then(|arg| arg.as_str()) {
+            parse_method(method).map_err(|error| {
+                ConfigurationValidationError::from(error.to_string()).with_span(entry_span(entry))
+            })?;
         }
     }
     Ok(())
@@ -256,6 +289,31 @@ mod tests {
                 entry.args = vec![ServerConfigurationValue::Number(limit, None)];
             }
             assert_eq!(validate_limit(&block).is_ok(), is_valid, "{limit}");
+        }
+    }
+
+    #[test]
+    fn an_idle_timeout_and_a_method_must_be_usable() {
+        for (name, value, is_valid) in [
+            ("idle_timeout", "30s", true),
+            ("idle_timeout", "soon", false),
+            ("idle_timeout", "false", false),
+            ("method", "head", true),
+            ("method", "GET /", false),
+            ("method", "CONNECT", false),
+        ] {
+            let block = directive(name, &[value], None);
+            let config = directive("auth_to", &["http://localhost/"], Some(block));
+            let mut ctx = ferric_core::config::validator::ConfigurationValidatorContext {
+                used_directives: std::collections::HashSet::new(),
+                is_global: false,
+                scoped_validators: std::rc::Rc::default(),
+                diagnostics: Vec::new(),
+                scope: None,
+            };
+            let result =
+                ForwardedAuthenticationConfigurationValidator.validate_block(&config, &mut ctx);
+            assert_eq!(result.is_ok(), is_valid, "{name} {value}");
         }
     }
 

@@ -159,14 +159,15 @@ impl ForwardedAuthenticationStage {
         } else {
             config.backend_url.clone()
         };
+        let auth_uri: http::Uri = auth_uri
+            .parse()
+            .map_err(|error| format!("invalid backend URL '{auth_uri}': {error}"))?;
 
-        let mut auth_request = Request::builder()
-            .uri(auth_uri)
-            .method(config.method.clone());
-
-        let Some(headers) = auth_request.headers_mut() else {
-            return Err("Failed to get headers for auth request".into());
-        };
+        let body = Empty::<bytes::Bytes>::new().map_err(|e| match e {});
+        let mut auth_request = Request::new(body.boxed_unsync());
+        *auth_request.uri_mut() = auth_uri;
+        auth_request.method_mut().clone_from(&config.method);
+        let headers = auth_request.headers_mut();
         Self::copy_client_headers(original_request.headers(), headers);
         let from_trusted_proxy = Self::client_ip_from_header_enabled(ctx);
         // The backend trusts these headers, and Ferric has no value of its own
@@ -235,11 +236,7 @@ impl ForwardedAuthenticationStage {
 
         ferric_http::connection::remove_body_framing(headers);
 
-        Ok(auth_request.body(
-            Empty::<bytes::Bytes>::new()
-                .map_err(|e| match e {})
-                .boxed_unsync(),
-        )?)
+        Ok(auth_request)
     }
 
     /// Send the authentication request and handle the response.
@@ -279,7 +276,7 @@ impl ForwardedAuthenticationStage {
 
         let mut conn_item = match self
             .client
-            .get_connection(&pool_key, config.connection_limit)
+            .get_connection(&pool_key, config.connection_limit, config.idle_timeout)
             .await
         {
             Ok(conn) => conn,
@@ -758,6 +755,7 @@ mod tests {
             backend_url: "http://auth.example.com/check".to_string(),
             unix_socket: None,
             connection_limit: None,
+            idle_timeout: crate::DEFAULT_IDLE_TIMEOUT,
             no_verification: false,
             copy_headers: copy
                 .iter()
@@ -778,6 +776,19 @@ mod tests {
             response = response.header(*name, *value);
         }
         response.body(()).unwrap()
+    }
+
+    #[test]
+    fn an_invalid_url_is_named_in_the_error() {
+        let mut config = auth_config(&[]);
+        config.backend_url = "http://auth example/".to_string();
+        let error =
+            ForwardedAuthenticationStage::build_auth_request(&context(&[]), &config).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("invalid backend URL 'http://auth example/'"),
+            "{message}"
+        );
     }
 
     #[test]

@@ -1,12 +1,15 @@
 //! Configuration parsing for the forwarded authentication module.
 
 use std::str::FromStr;
+use std::time::Duration;
 
 use ferric_core::config::{
     ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
 };
 use http::Method;
 use http::header::HeaderName;
+
+use crate::DEFAULT_IDLE_TIMEOUT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[expect(
@@ -17,6 +20,8 @@ pub(crate) struct ForwardedAuthConfig {
     pub backend_url: String,
     pub unix_socket: Option<String>,
     pub connection_limit: Option<usize>,
+    /// How long a connection can be idle and still take the request
+    pub idle_timeout: Duration,
     pub no_verification: bool,
     /// Headers to copy from auth response to original request
     pub copy_headers: Vec<HeaderName>,
@@ -115,6 +120,43 @@ pub(crate) fn parse_header_name(name: &str) -> Result<HeaderName, InvalidHeaderN
         name: name.to_owned(),
         source,
     })
+}
+
+/// A `method` that the auth request cannot have.
+#[derive(Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct UnusableMethod(String);
+
+impl std::fmt::Display for UnusableMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Invalid `method` - '{}' is not an HTTP method that can ask an auth backend",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnusableMethod {}
+
+/// The method of the auth request, in any case. `CONNECT` asks for a tunnel, not about a URL (RFC
+/// 9110 section 9.3.6).
+///
+/// # Errors
+///
+/// Returns [`UnusableMethod`] for `CONNECT` and for what is no HTTP method.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn parse_method(name: &str) -> Result<Method, UnusableMethod> {
+    Method::from_str(&name.to_ascii_uppercase())
+        .ok()
+        .filter(|method| *method != Method::CONNECT)
+        .ok_or_else(|| UnusableMethod(name.to_owned()))
 }
 
 fn parse_request_header_entry(
@@ -290,8 +332,8 @@ fn parse_copy_headers(
 ///
 /// # Errors
 ///
-/// Returns an error when a `copy` or `request_header` entry is invalid, or when neither the directive nor
-/// the block gives a backend URL.
+/// Returns an error when a `copy`, `request_header` or `method` entry is invalid, or when neither
+/// the directive nor the block gives a backend URL.
 fn parse_auth_to_block(
     directive_url: Option<String>,
     children: Option<&ServerConfigurationBlock>,
@@ -313,8 +355,12 @@ fn parse_auth_to_block(
         Some([] | [_, _, ..]) | None => None,
     };
 
-    // FIXME: the `idle_timeout` sub-directive is validated but ignored. The pool applies the
-    // client-wide `DEFAULT_IDLE_TIMEOUT` to every backend.
+    let idle_timeout = children
+        .and_then(|block| block.get_value("idle_timeout"))
+        .and_then(ServerConfigurationValue::as_duration)
+        .unwrap_or(DEFAULT_IDLE_TIMEOUT);
+    let method = first_string_arg(children, "method", ctx)
+        .map_or(Ok(Method::GET), |method| parse_method(&method))?;
 
     let copy_headers = parse_copy_headers(children)?;
 
@@ -341,6 +387,7 @@ fn parse_auth_to_block(
         backend_url,
         unix_socket: first_string_arg(children, "unix", ctx),
         connection_limit,
+        idle_timeout,
         no_verification: children.is_some_and(|block| block.get_flag("no_verification")),
         copy_headers,
         intercept_errors: children.is_some_and(|block| block.get_flag("intercept_errors")),
@@ -348,17 +395,25 @@ fn parse_auth_to_block(
         headers_to_replace,
         headers_to_remove,
         append_uri: children.is_some_and(|block| block.get_flag("append_uri")),
-        method: children
-            .and_then(|block| block.get_value("method"))
-            .and_then(|m| m.as_string_with_interpolations(ctx))
-            .and_then(|m| Method::from_str(&m.to_ascii_uppercase()).ok())
-            .unwrap_or(Method::GET),
+        method,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_method_must_be_usable() {
+        assert_eq!(parse_method("head"), Ok(Method::HEAD));
+        assert!(parse_method("PROPFIND").is_ok());
+        for invalid in ["", "GET /", "{{NAME}}", "connect"] {
+            assert_eq!(
+                parse_method(invalid),
+                Err(UnusableMethod(invalid.to_owned()))
+            );
+        }
+    }
 
     #[test]
     fn request_header_spec_reads_the_leading_sign() {

@@ -481,6 +481,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Responses that clients do not read take less memory**: when a client did not read the refusal of an authentication backend, Ferron read up to 2 MB of it ahead over HTTP/2, and pieces of up to 512 KiB over HTTP/1.1. This is now at most 512 KiB over HTTP/2, and pieces of up to 64 KiB over HTTP/1.1.
 - **A refusal contains no headers for the connection to the auth backend**: when the auth backend rejected a request, the client also got `Connection`, `Keep-Alive` and every header that `Connection` names. `Connection: close` from the auth backend thus closed the connection of the client. Ferric now removes them.
 - **`intercept_errors` keeps the login prompt**: with `intercept_errors` in `auth_to`, a 401 from the auth backend reached the client without `WWW-Authenticate`, so a browser showed no login prompt. The error page now keeps `WWW-Authenticate`, `Proxy-Authenticate` and `Retry-After` of the auth backend.
+- **`idle_timeout` in `auth_to` works**: Ferric used 60 seconds for every backend, whatever the configuration said. A value that is no duration, and `false`, are now errors in the configuration.
+- **An invalid `method` in `auth_to` is an error**: Ferric used `GET` instead, without a message. `CONNECT` is refused as well.
+- **Each `limit` in `auth_to` applies**: the first limit that Ferric met for a backend URL counted for all other blocks with this URL, also for those without a limit or with another Unix socket.
+- **An invalid backend URL is in the log**: the message was only `Failed to get headers for auth request`.
 
 #### Daemon mode
 

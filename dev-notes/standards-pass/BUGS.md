@@ -141,8 +141,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### FIXME left in code
 
-- `modules/http-fauth/src/config.rs:287`: The idle_timeout sub-directive inside auth_to is validated but ignored. The pool applies the client-wide DEFAULT_IDLE_TIMEOUT to every backend. Left with a FIXME.
-- `modules/http-fauth/src/client.rs:75`: In SendRequestWrapper::wait_ready the Ready branch is empty, so a ready pooled connection is reused however long it sat idle. The deadline is checked only while the connection is pending, and only when the connection wakes the task, because no timer is registered. Left with a FIXME.
 - `modules/ocsp-stapler/src/fetch.rs:42`: Left in place with a FIXME. When rustls_native_certs::load_native_certs reports any error, every native certificate that did load is thrown away and only webpki-roots are used. Fixing this would change behaviour.
 - `modules/http-static/src/validator.rs:43`: An error_page entry with fewer than 2 arguments passes validation (args(*) accepts any count), and ErrorPageStage skips it at runtime without a diagnostic. Rejecting it would change which configs are accepted, so I only marked it with a FIXME at the validator.
 
@@ -154,16 +152,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `core/src/shutdown.rs`: the reload outcome is still a token plus an `Option<String>` where None means success, and it finishes only if every exit path calls `set_state`. Module start failures on reload are now reported.
 - `core/src/config/mod.rs:469` (high confidence): This breaks the Ord and Eq contracts. NaN compares Equal to 1.0 and to 2.0 while 1.0 < 2.0, so the order is not transitive. cmp returns Equal for NaN vs NaN while the derived PartialEq returns false, and `impl Eq` (line 453) claims reflexivity, which a NaN Float breaks. ServerConfigurationMatcherExpr derives Ord over this type, so sorting or BTreeMap use of matcher expressions with a NaN literal gives unspecified results. The comment is also wrong: f64::total_cmp is a total order.
-
-### ferron-http-fauth
-
-- `modules/http-fauth/src/config.rs:207` (high confidence): `ForwardedAuthConfig::idle_timeout` is parsed here but never read anywhere in the crate (grep shows no use in stage.rs or client.rs). The client uses its own `idle_timeout: Some(Duration::from_millis(DEFAULT_KEEPALIVE_IDLE_TIMEOUT))` (client.rs:314), which is always `Some` and is used as a wait deadline in `wait_ready`, not as an idle expiry. The idle check that exists, `SendRequestWrapper::check_ready` (client.rs:82), is never called. So the `idle_timeout` directive is accepted, validated and documented, but pooled connections never expire by idle time.
-- `modules/http-fauth/src/config.rs:199` (high confidence): The validator accepts any `Number` for `limit` (validator.rs:69). A negative limit is silently turned into `usize::MAX` instead of being rejected. `limit 0` becomes `Semaphore::new(0)` via `pool.set_local_limit` (connpool-0.2.1/src/lib.rs:95-97) and `pull_with_wait_local_limit` then awaits `acquire_owned` forever (lib.rs:141-149), so every request to that backend hangs.
-- `modules/http-fauth/src/client.rs`: the first local limit seen for a backend URL wins, so a different `limit` for the same URL is silently ignored. The map is keyed by URL only while the pool key also includes `unix_socket`, and it uses `tokio::sync::RwLock`.
-- `modules/http-fauth/src/client.rs:154` (high confidence): The sender is taken out of the `Option`, awaited, then written back. If the future is cancelled (client disconnect drops the pipeline) or `send_request` returns `Err` via `?`, the slot stays `None` and the live connection is lost. The take is not needed: hyper's `send_request(&mut self, ..)` returns a future that does not borrow `self` (hyper-1.12.0/src/client/conn/http1.rs:230-234, http2.rs:161-165). The `Option` exists only for this pattern; both constructors always set `Some`, so `None` and the error string "send_request wrapper empty" are a fake state (2.1/2.6).
-- `modules/http-fauth/src/client.rs:115` (medium confidence): The `Ready(Ok)` branch has an empty `if` with a musing comment; it computes a value and discards it. Separately, the `Pending` branch checks the deadline only when the future is polled again; nothing registers a timer, so if the connection never wakes the waker (an HTTP/1 connection returned to the pool at stage.rs:275 while its response body is still being streamed to a slow client by `on_auth_failure`), the deadline never fires and the request waits while holding a pool permit.
-- `modules/http-fauth/src/stage.rs:134` (high confidence): `http::request::Builder::headers_mut` returns `None` when an earlier builder step failed, here an invalid `uri(auth_uri)` built from `backend_url` (plus path/query with `append_uri`). The real `InvalidUri` error is discarded and the log says "Failed to get headers for auth request", which misleads the operator.
-- `modules/http-fauth/src/config.rs`: an `idle_timeout` that does not parse is ignored, and an invalid `method` silently falls back to GET.
 
 ### ferron-http-fproxy
 

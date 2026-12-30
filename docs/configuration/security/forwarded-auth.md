@@ -90,7 +90,7 @@ second.example.com {
 }
 ```
 
-Each `auth_to` block has its own connection limit. For how many requests can wait for a connection, see [`auth_to_concurrent_conns`](#auth_to_concurrent_conns).
+`auth_to` blocks with the same backend and the same `limit` share the limit, and other blocks have their own. For how many requests can wait for a connection, see [`auth_to_concurrent_conns`](#auth_to_concurrent_conns).
 
 ### Copy response headers
 

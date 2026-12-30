@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Semaphore;
 use zincio_hyper::ZincioIo;
 
-use crate::{ConnpoolItem, ConnpoolItemInner, ConnpoolKey, DEFAULT_IDLE_TIMEOUT, ProxyBody};
+use crate::{ConnpoolItem, ConnpoolItemInner, ConnpoolKey, ProxyBody};
 
 /// How long a request waits for a free connection, and then for the backend to accept a new one.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -44,7 +44,7 @@ impl SendRequestInner {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct SendRequestWrapper {
-    inner: Option<SendRequestInner>,
+    inner: SendRequestInner,
     last_used: std::time::Instant,
 }
 
@@ -53,7 +53,7 @@ impl SendRequestWrapper {
     #[must_use]
     fn http1(inner: hyper::client::conn::http1::SendRequest<ProxyBody>) -> Self {
         Self {
-            inner: Some(SendRequestInner::Http1(inner)),
+            inner: SendRequestInner::Http1(inner),
             last_used: std::time::Instant::now(),
         }
     }
@@ -62,51 +62,45 @@ impl SendRequestWrapper {
     #[must_use]
     fn http2(inner: hyper::client::conn::http2::SendRequest<ProxyBody>) -> Self {
         Self {
-            inner: Some(SendRequestInner::Http2(inner)),
+            inner: SendRequestInner::Http2(inner),
             last_used: std::time::Instant::now(),
         }
     }
 
     /// Whether the connection can take a request at once. One that was idle for longer than
     /// `idle_timeout` counts as closed.
-    async fn is_ready(&mut self, idle_timeout: Option<Duration>) -> bool {
-        if idle_timeout.is_some_and(|timeout| self.last_used.elapsed() > timeout) {
+    async fn is_ready(&mut self, idle_timeout: Duration) -> bool {
+        if self.last_used.elapsed() > idle_timeout {
             return false;
         }
-        let Some(inner) = &mut self.inner else {
-            return false;
-        };
-        std::future::poll_fn(|cx| Poll::Ready(matches!(inner.poll_ready(cx), Poll::Ready(Ok(())))))
-            .await
+        std::future::poll_fn(|cx| {
+            Poll::Ready(matches!(self.inner.poll_ready(cx), Poll::Ready(Ok(()))))
+        })
+        .await
     }
 
     /// Send an HTTP request and receive the response.
     ///
     /// # Errors
     ///
-    /// Returns an error when the wrapper holds no connection or hyper fails to send the request
-    /// or receive the response head.
+    /// Returns an error when hyper fails to send the request or receive the response head.
     #[inline]
     pub(crate) async fn send_request(
         &mut self,
         mut req: Request<ProxyBody>,
     ) -> Result<Response<Incoming>, Box<dyn std::error::Error + Send + Sync>> {
         self.last_used = std::time::Instant::now();
-        match self.inner.take() {
-            Some(SendRequestInner::Http1(mut inner)) => {
+        let response = match &mut self.inner {
+            SendRequestInner::Http1(sender) => {
                 use_origin_form(&mut req)?;
-                let resp = inner.send_request(req).await?;
-                self.inner = Some(SendRequestInner::Http1(inner));
-                Ok(resp)
+                sender.send_request(req).await?
             }
-            Some(SendRequestInner::Http2(mut inner)) => {
+            SendRequestInner::Http2(sender) => {
                 move_host_to_uri(&mut req)?;
-                let resp = inner.send_request(req).await?;
-                self.inner = Some(SendRequestInner::Http2(inner));
-                Ok(resp)
+                sender.send_request(req).await?
             }
-            None => Err("send_request wrapper empty".into()),
-        }
+        };
+        Ok(response)
     }
 }
 
@@ -312,7 +306,8 @@ struct AuthPool {
     /// configuration can be in it.
     tls_client: VerifiedTls,
     connections: connpool::Pool<ConnpoolKey, ConnpoolItemInner>,
-    local_limit_index_by_upstream: Mutex<HashMap<String, usize>>,
+    /// The pool's index of each limit for a backend.
+    local_limit_indices: Mutex<HashMap<(ConnpoolKey, usize), usize>>,
 }
 
 impl AuthPool {
@@ -323,23 +318,24 @@ impl AuthPool {
             connections: global_limit.map_or_else(connpool::Pool::new_unbounded, |limit| {
                 connpool::Pool::new(limit.min(Semaphore::MAX_PERMITS))
             }),
-            local_limit_index_by_upstream: Mutex::default(),
+            local_limit_indices: Mutex::default(),
         }
     }
 
-    /// The pool's index of the limit for a backend. The first limit given for a URL counts,
-    /// also for requests that have none.
-    fn local_limit_index(&self, upstream_url: &str, limit: Option<usize>) -> Option<usize> {
-        let mut indices = self.local_limit_index_by_upstream.lock();
-        if let Some(index) = indices.get(upstream_url) {
-            return Some(*index);
+    /// The pool's index of `limit` for the backend, not the limit itself. All `auth_to` blocks
+    /// with the same backend and limit share it.
+    fn local_limit_index(&self, backend: &ConnpoolKey, limit: usize) -> usize {
+        let key = (backend.clone(), limit);
+        let mut indices = self.local_limit_indices.lock();
+        if let Some(index) = indices.get(&key) {
+            return *index;
         }
         let index = self
             .connections
-            .set_local_limit(limit?.min(Semaphore::MAX_PERMITS));
-        indices.insert(upstream_url.to_string(), index);
+            .set_local_limit(limit.min(Semaphore::MAX_PERMITS));
+        indices.insert(key, index);
         drop(indices);
-        Some(index)
+        index
     }
 }
 
@@ -353,7 +349,6 @@ pub(crate) struct ForwardedAuthClient {
     /// Replaced when a configuration is loaded, because the limits of a pool cannot change.
     /// Clones of the client share it.
     pool: Arc<Mutex<Arc<AuthPool>>>,
-    idle_timeout: Option<Duration>,
 }
 
 impl ForwardedAuthClient {
@@ -363,7 +358,6 @@ impl ForwardedAuthClient {
                 global_limit,
                 Err(NoVerifiedTls::NotLoaded),
             )))),
-            idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
         }
     }
 
@@ -449,13 +443,20 @@ impl ForwardedAuthClient {
         clippy::future_not_send,
         reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
     )]
+    /// Takes a connection to the backend out of the pool. One that was idle for longer than
+    /// `idle_timeout` is replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConnectionError`] when no connection is free, or the backend accepts none.
     pub(crate) async fn get_connection(
         &self,
         key: &ConnpoolKey,
         local_limit: Option<usize>,
+        idle_timeout: Duration,
     ) -> Result<ConnpoolItem, ConnectionError> {
         let pool = Arc::clone(&self.pool.lock());
-        let local_limit_index = pool.local_limit_index(&key.url, local_limit);
+        let local_limit_index = local_limit.map(|limit| pool.local_limit_index(key, limit));
         let free_slot = pool
             .connections
             .pull_with_wait_local_limit(key.clone(), local_limit_index);
@@ -463,7 +464,7 @@ impl ForwardedAuthClient {
             .await
             .map_err(|_| ConnectionError::Busy)?;
         if let Some(inner) = item.inner_mut()
-            && inner.client.is_ready(self.idle_timeout).await
+            && inner.client.is_ready(idle_timeout).await
         {
             return Ok(item);
         }
@@ -601,7 +602,80 @@ impl ServerCertVerifier for NoServerVerifier {
 mod tests {
     use hyper::Request;
 
-    use super::{AuthPool, move_host_to_uri};
+    use std::time::Duration;
+
+    use http_body_util::BodyExt;
+
+    use super::{AuthPool, NoVerifiedTls, SendRequestWrapper, http1_handshake, move_host_to_uri};
+    use crate::ConnpoolKey;
+
+    fn backend(url: &str, unix_socket: Option<&str>) -> ConnpoolKey {
+        ConnpoolKey {
+            url: url.to_string(),
+            unix_socket: unix_socket.map(str::to_string),
+            no_verification: false,
+        }
+    }
+
+    /// A connection, and the other end of it.
+    async fn connection() -> (SendRequestWrapper, tokio::io::DuplexStream) {
+        let (client, server) = tokio::io::duplex(1024);
+        (http1_handshake(client).await.unwrap(), server)
+    }
+
+    fn request() -> Request<crate::ProxyBody> {
+        let body = http_body_util::Empty::new().map_err(|error| match error {});
+        let request = Request::builder().uri("http://auth.example/");
+        request.body(body.boxed_unsync()).unwrap()
+    }
+
+    // Requirement: each `auth_to` block says how long a connection may be idle.
+    #[test]
+    fn an_idle_connection_expires_for_the_timeout_of_the_request() {
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (mut connection, _server) = connection().await;
+                zincio::time::sleep(Duration::from_millis(20)).await;
+                assert!(!connection.is_ready(Duration::from_millis(1)).await);
+                assert!(connection.is_ready(Duration::from_secs(60)).await);
+            });
+    }
+
+    // Requirement: a request that is given up leaves a connection that is not ready, not one
+    // that is gone.
+    #[test]
+    fn a_request_that_is_given_up_leaves_a_busy_connection() {
+        zincio::RuntimeBuilder::new()
+            .enable_timer(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (mut connection, _server) = connection().await;
+                zincio::time::sleep(Duration::from_millis(20)).await;
+                assert!(connection.is_ready(Duration::from_secs(60)).await);
+                let given_up = zincio::time::timeout(
+                    Duration::from_millis(20),
+                    connection.send_request(request()),
+                )
+                .await;
+                assert!(given_up.is_err());
+                assert!(!connection.is_ready(Duration::from_secs(60)).await);
+            });
+    }
+
+    #[test]
+    fn each_backend_and_limit_counts_apart() {
+        let pool = AuthPool::new(None, Err(NoVerifiedTls::NotLoaded));
+        let tcp = backend("http://auth/", None);
+        let unix = backend("http://auth/", Some("/run/auth.sock"));
+        let index = pool.local_limit_index(&tcp, 5);
+        assert_eq!(pool.local_limit_index(&tcp, 5), index);
+        assert_ne!(pool.local_limit_index(&tcp, 6), index);
+        assert_ne!(pool.local_limit_index(&unix, 5), index);
+    }
 
     // Requirement: RFC 9113 section 8.3.1, `:authority`, which comes from the URI, has the host,
     // and no `Host` can differ from it.
@@ -619,10 +693,7 @@ mod tests {
 
     #[test]
     fn an_enormous_limit_is_no_panic() {
-        let pool = AuthPool::new(Some(usize::MAX), Err(super::NoVerifiedTls::NotLoaded));
-        assert!(
-            pool.local_limit_index("http://a/", Some(usize::MAX))
-                .is_some()
-        );
+        let pool = AuthPool::new(Some(usize::MAX), Err(NoVerifiedTls::NotLoaded));
+        pool.local_limit_index(&backend("http://a/", None), usize::MAX);
     }
 }
