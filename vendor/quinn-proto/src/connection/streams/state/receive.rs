@@ -7,7 +7,7 @@ use tracing::{debug, error, trace};
 use super::{StreamsState, get_or_insert_recv, get_or_insert_send};
 use crate::{
     Dir, MAX_STREAM_COUNT, StreamId, TransportError, VarInt,
-    connection::streams::{SendState, ShouldTransmit, StreamEvent, StreamHalf},
+    connection::streams::{Ingested, SendState, ShouldTransmit, StreamEvent, StreamHalf},
     frame,
 };
 
@@ -39,8 +39,10 @@ impl StreamsState {
             return Ok(ShouldTransmit(false));
         }
 
-        let (new_bytes, closed) =
-            rs.ingest(frame, payload_len, self.data_recvd, self.local_max_data)?;
+        let Ingested {
+            new_bytes,
+            is_closed,
+        } = rs.ingest(frame, payload_len, self.data_recvd, self.local_max_data)?;
         self.data_recvd = self.data_recvd.saturating_add(new_bytes);
 
         if !rs.stopped {
@@ -49,7 +51,7 @@ impl StreamsState {
         }
 
         // Stopped streams become closed instantly on FIN, so check whether we need to clean up
-        if closed && let Some(rs) = self.recv.remove(&id).flatten() {
+        if is_closed && let Some(rs) = self.recv.remove(&id).flatten() {
             self.stream_recv_freed(id, rs);
         }
 

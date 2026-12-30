@@ -12,6 +12,15 @@ use crate::connection::assembler::{Assembler, Chunk};
 use crate::connection::streams::state::StreamRecv;
 use crate::{TransportError, VarInt, frame};
 
+/// What a STREAM frame changed
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Ingested {
+    /// How far the frame moved the highest offset of the stream, which counts for flow control
+    pub(super) new_bytes: u64,
+    /// Whether nothing more can come on this stream, which the application has stopped
+    pub(super) is_closed: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Recv {
     // NB: when adding or removing fields, remember to update `reinit`.
@@ -48,14 +57,14 @@ impl Recv {
 
     /// Process a STREAM frame
     ///
-    /// Return value is `(number_of_new_bytes_ingested, stream_is_closed)`
+    /// Returns what it means for the connection
     pub(super) fn ingest(
         &mut self,
         frame: frame::Stream,
         payload_len: usize,
         received: u64,
         max_data: u64,
-    ) -> Result<(u64, bool), TransportError> {
+    ) -> Result<Ingested, TransportError> {
         let end = frame.offset + frame.data.len() as u64;
         if end > VarInt::MAX.into_inner() {
             return Err(TransportError::FLOW_CONTROL_ERROR(
@@ -97,7 +106,10 @@ impl Recv {
                 .map_err(|_| TransportError::INTERNAL_ERROR("too many gaps in stream buffer"))?;
         }
 
-        Ok((new_bytes, frame.fin && self.stopped))
+        Ok(Ingested {
+            new_bytes,
+            is_closed: frame.fin && self.stopped,
+        })
     }
 
     pub(super) fn stop(&mut self) -> Result<(u64, ShouldTransmit), ClosedStream> {
@@ -447,7 +459,10 @@ mod tests {
         let mut s = Recv::new(RECV_WINDOW);
         let mut data_recvd = 0;
         // Receive bytes 3..6
-        let (new_bytes, is_closed) = s
+        let Ingested {
+            new_bytes,
+            is_closed,
+        } = s
             .ingest(
                 frame::Stream {
                     id: StreamId::new(Side::Client, Dir::Uni, 0),
@@ -480,7 +495,10 @@ mod tests {
         );
 
         // Receive byte 7
-        let (new_bytes, is_closed) = s
+        let Ingested {
+            new_bytes,
+            is_closed,
+        } = s
             .ingest(
                 frame::Stream {
                     id: StreamId::new(Side::Client, Dir::Uni, 0),
@@ -505,7 +523,10 @@ mod tests {
         );
 
         // Receive bytes 0..3
-        let (new_bytes, is_closed) = s
+        let Ingested {
+            new_bytes,
+            is_closed,
+        } = s
             .ingest(
                 frame::Stream {
                     id: StreamId::new(Side::Client, Dir::Uni, 0),

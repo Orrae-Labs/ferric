@@ -12,7 +12,7 @@ mod recv;
 mod send;
 mod state;
 
-use recv::Recv;
+use recv::{Ingested, Recv};
 use send::{BytesSource, Send, SendState};
 use state::{StreamsBlocked, get_or_insert_recv, get_or_insert_send};
 
@@ -43,7 +43,7 @@ impl Streams<'_> {
 
         self.state.next[dir] += 1;
         let id = StreamId::new(self.state.side, dir, self.state.next[dir] - 1);
-        self.state.insert(false, id);
+        self.state.insert(id);
         self.state.send_streams += 1;
         Some(id)
     }

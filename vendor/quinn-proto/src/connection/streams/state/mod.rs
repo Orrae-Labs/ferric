@@ -192,7 +192,7 @@ impl StreamsState {
 
         for dir in Dir::iter() {
             for i in 0..this.max_remote[dir] {
-                this.insert(true, StreamId::new(!side, dir, i));
+                this.insert(StreamId::new(!side, dir, i));
             }
         }
 
@@ -227,7 +227,7 @@ impl StreamsState {
             self.max_concurrent_remote_count[dir].saturating_sub(self.allocated_remote_count[dir]);
         for i in 0..new_count {
             let id = StreamId::new(!self.side, dir, self.max_remote[dir] + i);
-            self.insert(true, id);
+            self.insert(id);
         }
         self.allocated_remote_count[dir] += new_count;
         self.max_remote[dir] += new_count;
@@ -327,13 +327,12 @@ impl StreamsState {
         expanded
     }
 
-    pub(super) fn insert(&mut self, remote: bool, id: StreamId) {
+    pub(super) fn insert(&mut self, id: StreamId) {
         let bi = id.dir() == Dir::Bi;
-        // bidirectional OR (unidirectional AND NOT remote)
+        let remote = id.initiator() != self.side;
         if bi || !remote {
             assert!(self.send.insert(id, None).is_none());
         }
-        // bidirectional OR (unidirectional AND remote)
         if bi || remote {
             let recv = self.free_recv.pop();
             assert!(self.recv.insert(id, recv).is_none());
