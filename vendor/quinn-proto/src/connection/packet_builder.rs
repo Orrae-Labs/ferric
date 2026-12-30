@@ -4,10 +4,13 @@ use tracing::{debug, trace, trace_span};
 
 use super::{Connection, spaces::SentPacket, write_frames::SentFrames};
 use crate::{
-    ConnectionId, Instant, TransportError, TransportErrorCode,
+    ConnectionId, Instant, RESET_MIN_UNPREDICTABLE_LEN, TransportError, TransportErrorCode,
     connection::ConnectionSide,
     frame::{self, Close, FrameStruct},
-    packet::{FIXED_BIT, Header, InitialHeader, LongType, PacketNumber, PartialEncode, SpaceId},
+    packet::{
+        FIXED_BIT, Header, InitialHeader, LongType, MAX_PACKET_NUMBER_LEN, PacketNumber,
+        PartialEncode, SpaceId,
+    },
 };
 
 pub(super) struct PacketBuilder {
@@ -91,8 +94,9 @@ impl PacketBuilder {
         // pn_len + payload_len + tag_len >= sample_size + 4
         // payload_len >= sample_size + 4 - pn_len - tag_len
         let min_size = Ord::max(
-            buffer.len() + (sample_size + 4).saturating_sub(number.len() + tag_len),
-            partial_encode.start + dst_cid.len() + 6,
+            buffer.len()
+                + (sample_size + MAX_PACKET_NUMBER_LEN).saturating_sub(number.len() + tag_len),
+            partial_encode.start + dst_cid.len() + 1 + RESET_MIN_UNPREDICTABLE_LEN,
         );
         let max_size = buffer_capacity.saturating_sub(tag_len);
         // A peer-provided Initial token can consume the space needed after the header.

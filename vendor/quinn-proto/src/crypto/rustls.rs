@@ -12,8 +12,10 @@ use rustls::{
 use crate::{
     ConnectError, ConnectionId, QUIC_V1, Side, SpaceId, TransportError, TransportErrorCode,
     crypto::{
-        self, CryptoError, ExportKeyingMaterialError, HeaderKey, KeyPair, Keys, UnsupportedVersion,
+        self, CryptoError, ExportKeyingMaterialError, HeaderKey, KeyPair, Keys, RETRY_TAG_LEN,
+        UnsupportedVersion,
     },
+    packet::MAX_PACKET_NUMBER_LEN,
     transport_parameters::TransportParameters,
 };
 
@@ -174,7 +176,7 @@ impl crypto::Session for TlsSession {
     }
 
     fn is_valid_retry(&self, orig_dst_cid: &ConnectionId, header: &[u8], payload: &[u8]) -> bool {
-        let Some(tag_start) = payload.len().checked_sub(16) else {
+        let Some(tag_start) = payload.len().checked_sub(RETRY_TAG_LEN) else {
             return false;
         };
 
@@ -204,6 +206,7 @@ impl crypto::Session for TlsSession {
     }
 }
 
+// The key and the nonce of RFC 9001 section 5.8
 const RETRY_INTEGRITY_KEY_V1: [u8; 16] = [
     0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e,
 ];
@@ -233,7 +236,8 @@ impl<'a> HeaderParts<'a> {
     /// Finds the parts, or returns `None` for a packet that is too short
     fn new(pn_offset: usize, sample_size: usize, packet: &'a mut [u8]) -> Option<Self> {
         // The sample starts where the packet number would end if it had its full length
-        let (header, sample) = packet.split_at_mut_checked(pn_offset.checked_add(4)?)?;
+        let (header, sample) =
+            packet.split_at_mut_checked(pn_offset.checked_add(MAX_PACKET_NUMBER_LEN)?)?;
         let (first, rest) = header.split_first_mut()?;
         let pn_start = pn_offset.checked_sub(1)?;
         Some(Self {
@@ -488,7 +492,7 @@ impl crypto::ServerConfig for QuicServerConfig {
         clippy::expect_used,
         reason = "AES-GCM fails only for input of many gigabytes, and a packet has at most 64 KiB"
     )]
-    fn retry_tag(&self, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; 16] {
+    fn retry_tag(&self, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; RETRY_TAG_LEN] {
         let mut pseudo_packet = Vec::with_capacity(packet.len() + orig_dst_cid.len() + 1);
         orig_dst_cid.encode_long(&mut pseudo_packet);
         pseudo_packet.extend_from_slice(packet);
@@ -497,7 +501,7 @@ impl crypto::ServerConfig for QuicServerConfig {
         let tag = key
             .seal_in_place_separate_tag(nonce, aead::Aad::from(pseudo_packet), &mut [])
             .expect("the packet is not too long");
-        let mut result = [0; 16];
+        let mut result = [0; RETRY_TAG_LEN];
         result.copy_from_slice(tag.as_ref());
         result
     }

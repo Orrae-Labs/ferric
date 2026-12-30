@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, ops::Range};
 
 use bytes::{Buf, BufMut};
 
@@ -51,7 +51,7 @@ impl Code {
     /// Create QUIC error code from TLS alert code
     #[must_use]
     pub fn crypto(code: u8) -> Self {
-        Self(0x100 | u64::from(code))
+        Self(CRYPTO_ERRORS.start | u64::from(code))
     }
 }
 
@@ -65,14 +65,21 @@ impl coding::Codec for Code {
 }
 
 impl From<Code> for u64 {
-    fn from(x: Code) -> Self {
-        x.0
+    fn from(code: Code) -> Self {
+        code.0
     }
 }
 
+/// The codes that carry an alert of TLS in their lowest byte (RFC 9000 section 20.1)
+const CRYPTO_ERRORS: Range<u64> = 0x100..0x200;
+
 macro_rules! errors {
     {$($name:ident($val:expr) $desc:expr;)*} => {
-        #[expect(non_snake_case, unused)]
+        #[expect(
+            non_snake_case,
+            unused,
+            reason = "the constructors have the names of RFC 9000, which has more errors than this crate reports"
+        )]
         impl Error {
             $(
             pub(crate) fn $name<T>(reason: T) -> Self where T: Into<String> {
@@ -94,7 +101,7 @@ macro_rules! errors {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 match self.0 {
                     $($val => f.write_str(stringify!($name)),)*
-                    x if (0x100..0x200).contains(&x) => write!(f, "Code::crypto({:02x})", x & 0xff),
+                    code if CRYPTO_ERRORS.contains(&code) => write!(f, "Code::crypto({:02x})", code & 0xff),
                     _ => write!(f, "Code({:x})", self.0),
                 }
             }
@@ -105,7 +112,7 @@ macro_rules! errors {
                 match self.0 {
                     $($val => f.write_str($desc),)*
                     // We're trying to be abstract over the crypto protocol, so human-readable descriptions here are tricky.
-                    _ if self.0 >= 0x100 && self.0 < 0x200 => write!(f, "the cryptographic handshake failed: error {}", self.0 & 0xFF),
+                    code if CRYPTO_ERRORS.contains(&code) => write!(f, "the cryptographic handshake failed: error {}", code & 0xff),
                     _ => f.write_str("unknown error"),
                 }
             }

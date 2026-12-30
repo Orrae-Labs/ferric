@@ -112,7 +112,7 @@ impl StreamsState {
         }
 
         // MAX_DATA
-        if pending.max_data && buf.len() + 9 < max_size {
+        if pending.max_data && buf.len() + frame::ONE_FIELD_SIZE_BOUND < max_size {
             pending.max_data = false;
 
             // `local_max_data` can grow bigger than `VarInt`.
@@ -135,7 +135,7 @@ impl StreamsState {
         }
 
         // MAX_STREAM_DATA
-        while buf.len() + 17 < max_size {
+        while buf.len() + frame::TWO_FIELDS_SIZE_BOUND < max_size {
             let Some(&id) = pending.max_stream_data.iter().next() else {
                 break;
             };
@@ -165,7 +165,7 @@ impl StreamsState {
 
         // MAX_STREAMS
         for dir in Dir::iter() {
-            if !pending.max_stream_id[dir] || buf.len() + 9 >= max_size {
+            if !pending.max_stream_id[dir] || buf.len() + frame::ONE_FIELD_SIZE_BOUND >= max_size {
                 continue;
             }
 
@@ -201,7 +201,8 @@ impl StreamsState {
                 self.streams_blocked[dir] = StreamsBlocked::Reported;
                 pending.streams_blocked[dir] = true;
             }
-            if !pending.streams_blocked[dir] || buf.len() + 9 >= max_size {
+            if !pending.streams_blocked[dir] || buf.len() + frame::ONE_FIELD_SIZE_BOUND >= max_size
+            {
                 continue;
             }
             pending.streams_blocked[dir] = false;
@@ -226,7 +227,7 @@ impl StreamsState {
         }
 
         // DATA_BLOCKED
-        if pending.data_blocked && buf.len() + 9 < max_size {
+        if pending.data_blocked && buf.len() + frame::ONE_FIELD_SIZE_BOUND < max_size {
             pending.data_blocked = false;
             // The peer may have raised the limit since the frame was queued
             if self.can_send_data_blocked() {
@@ -239,7 +240,7 @@ impl StreamsState {
         }
 
         // STREAM_DATA_BLOCKED
-        while buf.len() + 17 < max_size {
+        while buf.len() + frame::TWO_FIELDS_SIZE_BOUND < max_size {
             let Some(&id) = pending.stream_data_blocked.iter().next() else {
                 break;
             };

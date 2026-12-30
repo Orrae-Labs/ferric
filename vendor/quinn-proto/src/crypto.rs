@@ -137,6 +137,9 @@ pub trait ClientConfig: Send + Sync {
     ) -> Result<Box<dyn Session>, ConnectError>;
 }
 
+/// Length of the integrity tag at the end of a Retry packet (RFC 9001 section 5.8)
+pub const RETRY_TAG_LEN: usize = 16;
+
 /// Server-side configuration for the crypto protocol
 pub trait ServerConfig: Send + Sync {
     /// Create the initial set of keys given the client's initial destination `ConnectionId`
@@ -153,7 +156,7 @@ pub trait ServerConfig: Send + Sync {
     /// Generate the integrity tag for a retry packet
     ///
     /// Never called if `initial_keys` rejected the version of the packet.
-    fn retry_tag(&self, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; 16];
+    fn retry_tag(&self, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; RETRY_TAG_LEN];
 
     /// Start a server session with this configuration
     ///

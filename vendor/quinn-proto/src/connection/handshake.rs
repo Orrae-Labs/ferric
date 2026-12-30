@@ -17,6 +17,7 @@ use super::{
 use crate::{
     Duration, Frame, Instant, TransportError, TransportErrorCode, VarInt,
     cast::from_usize,
+    crypto::RETRY_TAG_LEN,
     frame::{self, NewConnectionId},
     packet::{InitialPacket, Packet, SpaceId},
     shared::{Arrival, ConnectionId, EndpointEventInner},
@@ -203,13 +204,13 @@ impl Connection {
     /// Starts over with the token of a Retry packet
     pub(super) fn process_retry(&mut self, now: Instant, rem_cid: ConnectionId, packet: Packet) {
         if self.total_authed_packets > 0
-                    || rem_cid == self.rem_cids.active()
-                    || packet.payload.len() <= 16 // token + 16 byte tag
-                    || !self.crypto.is_valid_retry(
-                        &self.rem_cids.active(),
-                        &packet.header_data,
-                        &packet.payload,
-                    )
+            || rem_cid == self.rem_cids.active()
+            || packet.payload.len() <= RETRY_TAG_LEN
+            || !self.crypto.is_valid_retry(
+                &self.rem_cids.active(),
+                &packet.header_data,
+                &packet.payload,
+            )
         {
             trace!("discarding invalid Retry");
             // - After the client has received and processed an Initial or Retry
@@ -265,7 +266,7 @@ impl Connection {
         }
         self.streams.retransmit_all_for_0rtt();
 
-        let token_len = packet.payload.len() - 16;
+        let token_len = packet.payload.len() - RETRY_TAG_LEN;
         if let ConnectionSide::Client { token, .. } = &mut self.side {
             *token = packet.payload.freeze().split_to(token_len);
         }
@@ -385,7 +386,7 @@ impl Connection {
         self.crypto
             .transport_parameters()?
             .ok_or_else(|| TransportError {
-                code: TransportErrorCode::crypto(0x6d),
+                code: TransportErrorCode::crypto(MISSING_EXTENSION),
                 frame: None,
                 reason: "transport parameters missing".into(),
             })
@@ -504,6 +505,9 @@ impl Connection {
         Ok(())
     }
 }
+
+/// The alert of TLS for a handshake without transport parameters (RFC 9001 section 8.2)
+const MISSING_EXTENSION: u8 = 0x6d;
 
 /// The lower of the two timeouts, where zero stands for none (RFC 9000 sections 10.1 and 18.2)
 pub(super) fn negotiate_max_idle_timeout(

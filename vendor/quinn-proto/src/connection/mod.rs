@@ -2,6 +2,7 @@ use std::{
     collections::VecDeque,
     fmt,
     net::{IpAddr, SocketAddr},
+    ops::Range,
     sync::Arc,
 };
 
@@ -299,7 +300,7 @@ impl Connection {
             // simultaneous key update by both is just like a regular key update with a really fast
             // response. Inspired by quic-go's similar behavior of performing the first key update
             // at the 100th short-header packet.
-            key_phase_size: rng.random_range(10..1000),
+            key_phase_size: rng.random_range(FIRST_KEY_PHASE_SIZES),
             peer_params: TransportParameters::default(),
             orig_rem_cid: rem_cid,
             initial_dst_cid: init_cid,
@@ -792,8 +793,11 @@ pub enum Event {
     DatagramsUnblocked,
 }
 
+/// After how many packets a new connection updates its keys for the first time
+const FIRST_KEY_PHASE_SIZES: Range<u64> = 10..1000;
+
 const fn get_max_ack_delay(params: &TransportParameters) -> Duration {
-    Duration::from_micros(params.max_ack_delay.0 * 1000)
+    Duration::from_millis(params.max_ack_delay.0)
 }
 
 #[cfg(test)]

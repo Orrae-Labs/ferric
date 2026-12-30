@@ -168,7 +168,7 @@ impl Assembler {
         // of memory allocated. This limits over-allocation in proportion to the
         // buffered data. The constants are chosen somewhat arbitrarily and try to
         // balance between defragmentation overhead and over-allocation.
-        let threshold = 32768.max(buffered * 3 / 2);
+        let threshold = MIN_OVER_ALLOCATION.max(buffered * 3 / 2);
         // Small gapped frames hold over-allocation below the threshold, so bound the count too.
         if over_allocation > threshold || self.data.len() > COMPACT_THRESHOLD {
             self.defragment();
@@ -290,6 +290,9 @@ impl PartialEq for Buffer {
 /// Error indicating that too many chunks are buffered due to maliciously small/gapped frames
 #[derive(Debug)]
 pub(super) struct TooManyChunks;
+
+/// Over-allocation below which a stream is never defragmented
+const MIN_OVER_ALLOCATION: usize = 32 * 1024;
 
 /// Bound on the number of distinct spans kept for a stream
 ///

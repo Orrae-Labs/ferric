@@ -166,7 +166,7 @@ impl PathData {
             return u64::MAX;
         }
         self.total_recvd
-            .saturating_mul(3)
+            .saturating_mul(AMPLIFICATION_FACTOR)
             .saturating_sub(self.total_sent)
     }
 
@@ -205,6 +205,10 @@ impl PathData {
         self.generation
     }
 }
+
+/// How many times as much as it received may be sent to an address that is not validated (RFC 9000
+/// section 8.1)
+const AMPLIFICATION_FACTOR: u64 = 3;
 
 /// RTT estimation for a particular network path
 #[derive(Copy, Clone)]

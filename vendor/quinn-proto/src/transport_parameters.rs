@@ -13,8 +13,8 @@ use rand::{Rng, RngExt, seq::SliceRandom as _};
 use thiserror::Error;
 
 use crate::{
-    LOC_CID_COUNT, MAX_CID_SIZE, MAX_STREAM_COUNT, RESET_TOKEN_SIZE, ResetToken, Side,
-    TIMER_GRANULARITY, TransportError, VarInt,
+    LOC_CID_COUNT, MAX_CID_SIZE, MAX_STREAM_COUNT, MIN_INITIAL_SIZE, RESET_TOKEN_SIZE, ResetToken,
+    Side, TIMER_GRANULARITY, TransportError, VarInt,
     cast::{as_micros, from_usize, to_u16, to_usize},
     cid_generator::ConnectionIdGenerator,
     cid_queue::CidQueue,
@@ -249,7 +249,7 @@ impl PreferredAddress {
             return Err(Error::Malformed);
         }
         let cid = ConnectionId::from_buf(buf, cid_len);
-        if buf.remaining() < 16 {
+        if buf.remaining() < RESET_TOKEN_SIZE {
             return Err(Error::Malformed);
         }
         let mut token = [0; RESET_TOKEN_SIZE];
@@ -317,7 +317,7 @@ impl TransportParameters {
                 TransportParameterId::StatelessResetToken => {
                     if let Some(ref x) = self.stateless_reset_token {
                         buf.write_var(id as u64);
-                        buf.write_var(16);
+                        buf.write_var(RESET_TOKEN_SIZE as u64);
                         buf.put_slice(x);
                     }
                 }
@@ -434,12 +434,12 @@ impl TransportParameters {
                     decode_cid(len, &mut params.original_dst_cid, buf)?;
                 }
                 TransportParameterId::StatelessResetToken => {
-                    if len != 16 || params.stateless_reset_token.is_some() {
+                    if len != RESET_TOKEN_SIZE || params.stateless_reset_token.is_some() {
                         return Err(Error::Malformed);
                     }
-                    let mut tok = [0; RESET_TOKEN_SIZE];
-                    buf.copy_to_slice(&mut tok);
-                    params.stateless_reset_token = Some(tok.into());
+                    let mut token = [0; RESET_TOKEN_SIZE];
+                    buf.copy_to_slice(&mut token);
+                    params.stateless_reset_token = Some(token.into());
                 }
                 TransportParameterId::DisableActiveMigration => {
                     if len != 0 || params.disable_active_migration {
@@ -460,7 +460,7 @@ impl TransportParameters {
                     decode_cid(len, &mut params.retry_src_cid, buf)?;
                 }
                 TransportParameterId::MaxDatagramFrameSize => {
-                    if len > 8 || params.max_datagram_frame_size.is_some() {
+                    if len > VarInt::MAX_SIZE || params.max_datagram_frame_size.is_some() {
                         return Err(Error::Malformed);
                     }
                     params.max_datagram_frame_size = Some(buf.get()?);
@@ -507,7 +507,7 @@ impl TransportParameters {
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2-6.2.1
             || self.active_connection_id_limit.0 < 2
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2-4.10.1
-            || self.max_udp_payload_size.0 < 1200
+            || self.max_udp_payload_size.0 < u64::from(MIN_INITIAL_SIZE)
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-4.6-2
             || self.initial_max_streams_bidi.0 > MAX_STREAM_COUNT
             || self.initial_max_streams_uni.0 > MAX_STREAM_COUNT

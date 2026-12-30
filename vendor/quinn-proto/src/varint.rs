@@ -17,6 +17,9 @@ impl VarInt {
     /// The largest representable value
     pub const MAX: Self = Self((1 << 62) - 1);
 
+    /// How many bytes the longest encoding has
+    pub(crate) const MAX_SIZE: usize = 8;
+
     /// Construct a `VarInt` infallibly
     #[must_use]
     pub const fn from_u32(value: u32) -> Self {

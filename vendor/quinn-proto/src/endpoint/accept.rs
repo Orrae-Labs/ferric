@@ -11,7 +11,8 @@ use super::{
     incoming::{Incoming, IncomingImproperDropWarner},
 };
 use crate::{
-    Duration, INITIAL_MTU, Instant, MIN_INITIAL_SIZE, ResetToken, Transmit, TransportError,
+    Duration, INITIAL_MTU, Instant, MIN_INITIAL_DST_CID_LEN, MIN_INITIAL_SIZE, ResetToken,
+    Transmit, TransportError,
     config::ServerConfig,
     connection::{Connection, ConnectionError, NewConnection, SideArgs},
     crypto::Keys,
@@ -329,11 +330,10 @@ impl Endpoint {
         &self,
         header: &ProtectedInitialHeader,
     ) -> Result<(), TransportError> {
-        // RFC9000 §7.2 dictates that initial (client-chosen) destination CIDs must be at least 8
-        // bytes. If this is a Retry packet, then the length must instead match our usual CID
+        // The client chose this ID itself, unless it comes from us. If this is a Retry packet, then the length must instead match our usual CID
         // length. If we ever issue non-Retry address validation tokens via `NEW_TOKEN`, then we'll
         // also need to validate CID length for those after decoding the token.
-        if header.dst_cid.len() < 8
+        if header.dst_cid.len() < MIN_INITIAL_DST_CID_LEN
             && (header.token_pos.is_empty()
                 || header.dst_cid.len() != self.local_cid_generator.cid_len())
         {

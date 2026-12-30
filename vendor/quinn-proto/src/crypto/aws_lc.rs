@@ -8,7 +8,7 @@ impl crypto::HmacKey for hmac::Key {
     }
 
     fn signature_len(&self) -> usize {
-        32
+        self.algorithm().digest_algorithm().output_len
     }
 
     fn verify(&self, data: &[u8], signature: &[u8]) -> Result<(), CryptoError> {

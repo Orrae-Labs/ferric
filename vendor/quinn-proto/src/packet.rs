@@ -224,7 +224,7 @@ impl PartialDecode {
         let too_short = PacketDecodeError::InvalidHeader(
             "packet too short to extract header protection sample",
         );
-        if packet_length < pn_offset + 4 + header_crypto.sample_size() {
+        if packet_length < pn_offset + MAX_PACKET_NUMBER_LEN + header_crypto.sample_size() {
             return Err(too_short);
         }
 
@@ -390,7 +390,7 @@ impl Header {
                 ref dst_cid,
                 ref src_cid,
             } => {
-                buf.write(0x80u8 | random);
+                buf.write(LONG_HEADER_FORM | random);
                 buf.write::<u32>(0);
                 dst_cid.encode_long(buf);
                 src_cid.encode_long(buf);
@@ -496,8 +496,8 @@ impl PartialEncode {
         let pn_pos = header_len - pn_len;
         if write_len {
             let len = buf.len() - header_len + pn_len;
-            assert!(len < 2usize.pow(14)); // Fits in reserved space
-            let len = u16::try_from(len).unwrap_or(u16::MAX) | (0b01 << 14);
+            assert!(len < 1 << 14, "the length does not fit in its two bytes");
+            let len = u16::try_from(len).unwrap_or(u16::MAX) | TWO_BYTE_VARINT;
             if let Some(slot) = buf.get_mut(pn_pos - 2..pn_pos) {
                 slot.copy_from_slice(&len.to_be_bytes());
             }
@@ -508,9 +508,9 @@ impl PartialEncode {
         }
 
         debug_assert!(
-            pn_pos + 4 + header_crypto.sample_size() <= buf.len(),
+            pn_pos + MAX_PACKET_NUMBER_LEN + header_crypto.sample_size() <= buf.len(),
             "packet must be padded to at least {} bytes for header protection sampling",
-            pn_pos + 4 + header_crypto.sample_size()
+            pn_pos + MAX_PACKET_NUMBER_LEN + header_crypto.sample_size()
         );
         header_crypto.encrypt(pn_pos, buf);
     }
@@ -749,7 +749,7 @@ impl PacketNumber {
     /// Decodes the packet number after a header whose first byte is `tag`
     pub(crate) fn decode<R: Buf>(tag: u8, buf: &mut R) -> Result<Self, PacketDecodeError> {
         use PacketNumber::{U8, U16, U24, U32};
-        Ok(match tag & 0b11 {
+        Ok(match tag & PACKET_NUMBER_LEN_BITS {
             0b00 => U8(buf.get()?),
             0b01 => U16(buf.get()?),
             0b10 => {
@@ -850,7 +850,7 @@ impl LongHeaderType {
             LongType::{Handshake, ZeroRtt},
         };
         debug_assert!(first & LONG_HEADER_FORM != 0, "not a long packet");
-        match (first & 0x30) >> 4 {
+        match (first & LONG_TYPE_BITS) >> LONG_TYPE_SHIFT {
             0x0 => Initial,
             0x1 => Standard(ZeroRtt),
             0x2 => Standard(Handshake),
@@ -867,9 +867,9 @@ impl From<LongHeaderType> for u8 {
         };
         match ty {
             Initial => LONG_HEADER_FORM | FIXED_BIT,
-            Standard(ZeroRtt) => LONG_HEADER_FORM | FIXED_BIT | (0x1 << 4),
-            Standard(Handshake) => LONG_HEADER_FORM | FIXED_BIT | (0x2 << 4),
-            Retry => LONG_HEADER_FORM | FIXED_BIT | (0x3 << 4),
+            Standard(ZeroRtt) => LONG_HEADER_FORM | FIXED_BIT | (0x1 << LONG_TYPE_SHIFT),
+            Standard(Handshake) => LONG_HEADER_FORM | FIXED_BIT | (0x2 << LONG_TYPE_SHIFT),
+            Retry => LONG_HEADER_FORM | FIXED_BIT | (0x3 << LONG_TYPE_SHIFT),
         }
     }
 }
@@ -907,12 +907,23 @@ impl From<coding::UnexpectedEnd> for PacketDecodeError {
     }
 }
 
+/// The longest encoding of a packet number, and how far the sample for header protection is from
+/// the start of the packet number, whatever its length is (RFC 9001 section 5.4.2)
+pub(crate) const MAX_PACKET_NUMBER_LEN: usize = 4;
+
+/// The bits which say that a varint takes two bytes (RFC 9000 section 16)
+const TWO_BYTE_VARINT: u16 = 0b01 << 14;
+
+// The bits in the first byte of a packet (RFC 9000 section 17)
 pub(crate) const LONG_HEADER_FORM: u8 = 0x80;
 pub(crate) const FIXED_BIT: u8 = 0x40;
 pub(crate) const SPIN_BIT: u8 = 0x20;
 const SHORT_RESERVED_BITS: u8 = 0x18;
 const LONG_RESERVED_BITS: u8 = 0x0c;
 const KEY_PHASE_BIT: u8 = 0x04;
+const PACKET_NUMBER_LEN_BITS: u8 = 0x03;
+const LONG_TYPE_BITS: u8 = 0x30;
+const LONG_TYPE_SHIFT: u32 = 4;
 
 /// Packet number space identifiers
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]

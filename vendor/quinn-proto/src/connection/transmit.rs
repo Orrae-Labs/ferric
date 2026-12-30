@@ -17,7 +17,7 @@ use crate::{
     cast::{from_usize, to_u16},
     coding::BufMutExt,
     frame::{self, FrameStruct},
-    packet::{PacketNumber, SpaceId},
+    packet::{MAX_PACKET_NUMBER_LEN, PacketNumber, SpaceId},
     shared::EcnCodepoint,
 };
 
@@ -716,7 +716,7 @@ impl Connection {
     /// latency and packet loss.
     pub(super) fn predict_1rtt_overhead(&self, pn: Option<u64>) -> usize {
         // Without a number, the upper bound
-        let pn_len = pn.map_or(4, |pn| {
+        let pn_len = pn.map_or(MAX_PACKET_NUMBER_LEN, |pn| {
             let largest_acked = self.spaces[SpaceId::Data].largest_acked_packet;
             PacketNumber::new(pn, largest_acked.unwrap_or(0)).len()
         });
@@ -841,17 +841,32 @@ const MAX_LONG_HEADER_DATAGRAM_SIZE: u16 = (1 << 14) - 1;
 /// packet is when packet space changes).
 const MIN_PACKET_SPACE: usize = MAX_HANDSHAKE_OR_0RTT_HEADER_SIZE + 32;
 
-/// Length of the cryptographic tag of a packet (RFC 9001 section 5.3)
-const TAG_LEN: usize = 16;
+/// Length of the cryptographic tag of a packet, which is the same for all cipher suites of QUIC (RFC
+/// 9001 section 5.3)
+pub(super) const TAG_LEN: usize = 16;
 
 /// The space that a datagram with a 1-RTT packet needs: flags, connection ID, packet number and
 /// tag, a `PATH_CHALLENGE` and a short ACK
-const MIN_1RTT_DATAGRAM_SPACE: usize = 1 + MAX_CID_SIZE + 4 + TAG_LEN + 9 + 11;
+const MIN_1RTT_DATAGRAM_SPACE: usize = 1
+    + MAX_CID_SIZE
+    + MAX_PACKET_NUMBER_LEN
+    + TAG_LEN
+    + frame::ONE_FIELD_SIZE_BOUND
+    + SHORT_ACK_SIZE;
+
+/// The size of an ACK frame with one range and short numbers
+const SHORT_ACK_SIZE: usize = 11;
 
 /// Largest amount of space that could be occupied by a Handshake or 0-RTT packet's header
 ///
 /// Excludes packet-type-specific fields such as packet number or Initial token
 // https://www.rfc-editor.org/rfc/rfc9000.html#name-0-rtt: flags + version + dcid len + dcid +
 // scid len + scid + length + pn
-const MAX_HANDSHAKE_OR_0RTT_HEADER_SIZE: usize =
-    1 + 4 + 1 + MAX_CID_SIZE + 1 + MAX_CID_SIZE + VarInt::from_u32(u16::MAX as u32).size() + 4;
+const MAX_HANDSHAKE_OR_0RTT_HEADER_SIZE: usize = 1
+    + 4
+    + 1
+    + MAX_CID_SIZE
+    + 1
+    + MAX_CID_SIZE
+    + VarInt::from_u32(u16::MAX as u32).size()
+    + MAX_PACKET_NUMBER_LEN;

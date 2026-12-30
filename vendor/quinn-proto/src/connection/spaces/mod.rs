@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, mem, ops::Bound};
 
 use super::assembler::Assembler;
-use crate::{Instant, connection::StreamsState, crypto::Keys, frame};
+use crate::{Instant, VarInt, connection::StreamsState, crypto::Keys, frame};
 
 mod dedup;
 mod packet_number_filter;
@@ -150,8 +150,8 @@ impl PacketSpace {
     /// In the Data space, the connection's [`PacketNumberFilter`] must be used rather than calling
     /// this directly.
     pub(super) fn get_tx_number(&mut self) -> u64 {
-        // TODO: Handle packet number overflow gracefully
-        assert!(self.next_packet_number < 2u64.pow(62));
+        // Unreachable: at a million packets a second it would take 146,000 years
+        assert!(self.next_packet_number <= VarInt::MAX.into_inner());
         let number = self.next_packet_number;
         self.next_packet_number += 1;
         self.sent_with_keys += 1;

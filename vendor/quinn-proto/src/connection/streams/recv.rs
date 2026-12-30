@@ -5,7 +5,9 @@ use thiserror::Error;
 use tracing::debug;
 
 use super::state::get_or_insert_recv;
-use super::{ClosedStream, Retransmits, ShouldTransmit, StreamId, StreamsState};
+use super::{
+    ClosedStream, Retransmits, ShouldTransmit, StreamId, StreamsState, WINDOW_UPDATE_FRACTION,
+};
 use crate::connection::assembler::{Assembler, Chunk};
 use crate::connection::streams::state::StreamRecv;
 use crate::{TransportError, VarInt, frame};
@@ -55,7 +57,7 @@ impl Recv {
         max_data: u64,
     ) -> Result<(u64, bool), TransportError> {
         let end = frame.offset + frame.data.len() as u64;
-        if end >= 2u64.pow(62) {
+        if end > VarInt::MAX.into_inner() {
             return Err(TransportError::FLOW_CONTROL_ERROR(
                 "maximum stream offset too large",
             ));
@@ -130,15 +132,9 @@ impl Recv {
     ) -> (u64, ShouldTransmit) {
         let max_stream_data = self.assembler.bytes_read() + stream_receive_window;
 
-        // Only announce a window update if it's significant enough
-        // to make it worthwhile sending a MAX_STREAM_DATA frame.
-        // We use here a fraction of the configured stream receive window to make
-        // the decision, and accommodate for streams using bigger windows requiring
-        // less updates. A fixed size would also work - but it would need to be
-        // smaller than `stream_receive_window` in order to make sure the stream
-        // does not get stuck.
         let diff = max_stream_data - self.sent_max_stream_data;
-        let transmit = self.can_send_flow_control() && diff >= (stream_receive_window / 8);
+        let transmit =
+            self.can_send_flow_control() && diff >= stream_receive_window / WINDOW_UPDATE_FRACTION;
         (max_stream_data, ShouldTransmit(transmit))
     }
 

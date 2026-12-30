@@ -213,7 +213,7 @@ impl StreamId {
     /// Which side of a connection initiated the stream
     #[must_use]
     pub const fn initiator(self) -> Side {
-        if self.0 & 0x1 == 0 {
+        if self.0 & SERVER_INITIATED_BIT == 0 {
             Side::Client
         } else {
             Side::Server
@@ -222,7 +222,11 @@ impl StreamId {
     /// Which directions data flows in
     #[must_use]
     pub const fn dir(self) -> Dir {
-        if self.0 & 0x2 == 0 { Dir::Bi } else { Dir::Uni }
+        if self.0 & UNIDIRECTIONAL_BIT == 0 {
+            Dir::Bi
+        } else {
+            Dir::Uni
+        }
     }
     /// Distinguishes streams of the same initiator and directionality
     #[must_use]
@@ -275,10 +279,18 @@ pub struct Transmit {
     pub src_ip: Option<IpAddr>,
 }
 
+/// The bits of a stream ID that say what kind of stream it is (RFC 9000 section 2.1)
+const SERVER_INITIATED_BIT: u64 = 0x1;
+const UNIDIRECTIONAL_BIT: u64 = 0x2;
+
 /// The maximum number of CIDs we bother to issue per connection
 const LOC_CID_COUNT: u64 = 8;
 const RESET_TOKEN_SIZE: usize = 16;
+/// What a stateless reset has at least before its token (RFC 9000 section 10.3)
+const RESET_MIN_UNPREDICTABLE_LEN: usize = 5;
 const MAX_CID_SIZE: usize = 20;
+/// The shortest connection ID that a client may invent for a server (RFC 9000 section 7.2)
+const MIN_INITIAL_DST_CID_LEN: usize = 8;
 const MIN_INITIAL_SIZE: u16 = 1200;
 /// <https://www.rfc-editor.org/rfc/rfc9000.html#name-datagram-size>
 const INITIAL_MTU: u16 = 1200;

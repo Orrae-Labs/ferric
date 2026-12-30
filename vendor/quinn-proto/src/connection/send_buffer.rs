@@ -123,7 +123,7 @@ impl SendBuffer {
     ///   in the STREAM frames metadata (`true`), or whether it can be omitted
     ///   since the selected range will fill the whole packet.
     pub(super) fn poll_transmit(&mut self, mut max_len: usize) -> (Range<u64>, bool) {
-        debug_assert!(max_len >= 8 + 8);
+        debug_assert!(max_len >= 2 * VarInt::MAX_SIZE);
         let mut encode_length = false;
 
         if let Some(range) = self.retransmits.pop_min() {
@@ -136,7 +136,7 @@ impl SendBuffer {
             }
             if range.end - range.start < max_len as u64 {
                 encode_length = true;
-                max_len -= 8;
+                max_len -= VarInt::MAX_SIZE;
             }
 
             let end = range.end.min((max_len as u64).saturating_add(range.start));
@@ -155,7 +155,7 @@ impl SendBuffer {
         }
         if self.offset - self.unsent < max_len as u64 {
             encode_length = true;
-            max_len -= 8;
+            max_len -= VarInt::MAX_SIZE;
         }
 
         let end = self

@@ -9,8 +9,9 @@ use thiserror::Error;
 
 use crate::NoneTokenLog;
 use crate::{
-    DEFAULT_SUPPORTED_VERSIONS, Duration, MAX_CID_SIZE, QUIC_V1, RandomConnectionIdGenerator,
-    SystemTime, TokenLog, TokenMemoryCache, TokenStore, VarInt, VarIntBoundsExceeded,
+    DEFAULT_SUPPORTED_VERSIONS, Duration, MAX_CID_SIZE, MAX_UDP_PAYLOAD, MIN_INITIAL_SIZE, QUIC_V1,
+    RandomConnectionIdGenerator, SystemTime, TokenLog, TokenMemoryCache, TokenStore, VarInt,
+    VarIntBoundsExceeded,
     cid_generator::{ConnectionIdGenerator, HashedConnectionIdGenerator},
     crypto::{self, HandshakeTokenKey, HmacKey},
     shared::ConnectionId,
@@ -88,7 +89,7 @@ impl EndpointConfig {
     ///
     /// If `value` is less than 1200 or more than 65527.
     pub fn max_udp_payload_size(&mut self, value: u16) -> Result<&mut Self, ConfigError> {
-        if !(1200..=65_527).contains(&value) {
+        if !(MIN_INITIAL_SIZE..=MAX_UDP_PAYLOAD).contains(&value) {
             return Err(ConfigError::OutOfBounds);
         }
 

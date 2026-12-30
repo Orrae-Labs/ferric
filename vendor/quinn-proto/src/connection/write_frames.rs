@@ -170,7 +170,7 @@ impl Connection {
         max_size: usize,
     ) {
         // PATH_CHALLENGE
-        if buf.len() + 9 < max_size {
+        if buf.len() + frame::ONE_FIELD_SIZE_BOUND < max_size {
             // Transmit challenges with every outgoing frame on an unvalidated path
             let is_small = self.path.amplification_budget() < u64::from(MIN_INITIAL_SIZE);
             if let Some(challenge) = &mut self.path.challenge {
@@ -191,7 +191,7 @@ impl Connection {
         }
 
         // PATH_RESPONSE
-        if buf.len() + 9 < max_size
+        if buf.len() + frame::ONE_FIELD_SIZE_BOUND < max_size
             && let Some(token) = self.path_responses.pop_on_path(self.path.remote)
         {
             sent.non_retransmits = true;
@@ -218,20 +218,17 @@ impl Connection {
                 break;
             };
 
-            // Calculate the maximum amount of crypto data we can store in the buffer.
-            // Since the offset is known, we can reserve the exact size required to encode it.
-            // For length we reserve 2bytes which allows to encode up to 2^14,
-            // which is more than what fits into normally sized QUIC frames.
+            // The offset is known, so that the exact size of its encoding can be left free
             let max_crypto_data_size = max_size
                 - buf.len()
                 - 1 // Frame Type
                 - VarInt(frame.offset).size()
-                - 2; // Maximum encoded length for frame size, given we send less than 2^14 bytes
+                - VarInt(MAX_CRYPTO_DATA_LEN as u64).size();
 
             let len = frame
                 .data
                 .len()
-                .min(2usize.pow(14) - 1)
+                .min(MAX_CRYPTO_DATA_LEN)
                 .min(max_crypto_data_size);
 
             let data = frame.data.split_to(len);
@@ -283,7 +280,7 @@ impl Connection {
         }
 
         // RETIRE_CONNECTION_ID
-        while buf.len() + frame::RETIRE_CONNECTION_ID_SIZE_BOUND < max_size {
+        while buf.len() + frame::ONE_FIELD_SIZE_BOUND < max_size {
             let Some(seq) = space.pending.retire_cids.pop() else {
                 break;
             };
@@ -410,6 +407,9 @@ impl Connection {
         stats.frame_tx.acks += 1;
     }
 }
+
+/// The most data in a CRYPTO frame: the largest length that is encoded in two bytes
+const MAX_CRYPTO_DATA_LEN: usize = (1 << 14) - 1;
 
 #[derive(Default)]
 pub(super) struct SentFrames {

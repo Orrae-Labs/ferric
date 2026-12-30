@@ -15,13 +15,14 @@ use slab::Slab;
 use tracing::{debug, error, trace, warn};
 
 use crate::{
-    Instant, MAX_CID_SIZE, MIN_INITIAL_SIZE, RESET_TOKEN_SIZE, ResetToken, Side, Transmit,
+    Instant, MAX_CID_SIZE, MIN_INITIAL_SIZE, RESET_MIN_UNPREDICTABLE_LEN, RESET_TOKEN_SIZE,
+    ResetToken, Side, Transmit,
     cast::from_usize,
     cid_generator::ConnectionIdGenerator,
     coding::BufMutExt,
     config::{ClientConfig, EndpointConfig, ServerConfig},
     connection::{Connection, NewConnection, SideArgs},
-    packet::{FixedLengthConnectionIdParser, Header, PacketDecodeError, PartialDecode},
+    packet::{FIXED_BIT, FixedLengthConnectionIdParser, Header, PacketDecodeError, PartialDecode},
     shared::{
         ConnectionEvent, ConnectionEventInner, ConnectionId, DatagramConnectionEvent, EcnCodepoint,
         EndpointEvent, EndpointEventInner, FourTuple, IssuedCid,
@@ -283,15 +284,15 @@ impl Endpoint {
         trace!("sending version negotiation");
         // Negotiate versions
         Header::VersionNegotiate {
-            random: self.rng.random::<u8>() | 0x40,
+            random: self.rng.random::<u8>() | FIXED_BIT,
             src_cid: server_cid,
             dst_cid: client_cid,
         }
         .encode(buf);
         // Grease with a reserved version
         buf.write::<u32>(match version {
-            0x0a1a_2a3a => 0x0a1a_2a4a,
-            _ => 0x0a1a_2a3a,
+            RESERVED_VERSION => OTHER_RESERVED_VERSION,
+            _ => RESERVED_VERSION,
         });
         for &version in &self.config.supported_versions {
             buf.write(version);
@@ -307,10 +308,8 @@ impl Endpoint {
         dst_cid: ConnectionId,
         buf: &mut Vec<u8>,
     ) -> Option<Transmit> {
-        /// Minimum amount of padding for the stateless reset to look like a short-header packet
-        const MIN_PADDING_LEN: usize = 5;
         /// Resets with at least this much padding can't possibly be distinguished from real packets
-        const IDEAL_MIN_PADDING_LEN: usize = MIN_PADDING_LEN + MAX_CID_SIZE;
+        const IDEAL_MIN_PADDING_LEN: usize = RESET_MIN_UNPREDICTABLE_LEN + MAX_CID_SIZE;
 
         if self
             .last_stateless_reset
@@ -323,7 +322,7 @@ impl Endpoint {
         // Prevent amplification attacks and reset loops by ensuring we pad to at most 1 byte
         // smaller than the inciting packet.
         let max_padding_len = match inciting_dgram_len.checked_sub(RESET_TOKEN_SIZE) {
-            Some(headroom) if headroom > MIN_PADDING_LEN => headroom - 1,
+            Some(headroom) if headroom > RESET_MIN_UNPREDICTABLE_LEN => headroom - 1,
             _ => {
                 debug!(
                     "ignoring unexpected {} byte packet: not larger than minimum stateless reset size",
@@ -348,7 +347,7 @@ impl Endpoint {
         buf.resize(padding_len, 0);
         self.rng.fill_bytes(buf);
         if let Some(first) = buf.first_mut() {
-            *first = 0b0100_0000 | (*first >> 2);
+            *first = FIXED_BIT | (*first >> 2);
         }
         buf.extend_from_slice(&ResetToken::new(&*self.config.reset_key, dst_cid));
 
@@ -596,6 +595,11 @@ struct ConnectionMeta {
 /// Internal identifier for a `Connection` currently associated with an endpoint
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct ConnectionHandle(pub usize);
+
+/// Versions of the form 0x?a?a?a?a, which make sure that clients ignore those they do not know
+/// (RFC 9000 section 15)
+const RESERVED_VERSION: u32 = 0x0a1a_2a3a;
+const OTHER_RESERVED_VERSION: u32 = 0x0a1a_2a4a;
 
 impl From<ConnectionHandle> for usize {
     fn from(handle: ConnectionHandle) -> Self {

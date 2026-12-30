@@ -2,7 +2,10 @@ use std::{collections::VecDeque, mem};
 
 use rustc_hash::FxHashMap;
 
-use super::{Recv, Send, ShouldTransmit, StreamEvent, StreamHalf, pending::PendingStreamsQueue};
+use super::{
+    Recv, Send, ShouldTransmit, StreamEvent, StreamHalf, WINDOW_UPDATE_FRACTION,
+    pending::PendingStreamsQueue,
+};
 use crate::{Dir, Side, StreamId, VarInt, per::PerDir, transport_parameters::TransportParameters};
 
 mod receive;
@@ -358,13 +361,8 @@ impl StreamsState {
             return ShouldTransmit(false);
         }
 
-        // Only announce a window update if it's significant enough
-        // to make it worthwhile sending a MAX_DATA frame.
-        // We use a fraction of the configured connection receive window to make
-        // the decision, to accommodate for connection using bigger windows requiring
-        // less updates.
         let diff = self.local_max_data - self.sent_max_data.into_inner();
-        ShouldTransmit(diff >= (self.receive_window / 8))
+        ShouldTransmit(diff >= self.receive_window / WINDOW_UPDATE_FRACTION)
     }
 
     /// Update counters for removal of a stream

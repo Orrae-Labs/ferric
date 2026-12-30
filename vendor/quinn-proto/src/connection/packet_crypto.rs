@@ -6,7 +6,7 @@ use crate::crypto::{HeaderKey, KeyPair, PacketKey};
 use crate::packet::{Packet, PartialDecode, SpaceId};
 use crate::per::PerSpace;
 use crate::token::ResetToken;
-use crate::{RESET_TOKEN_SIZE, TransportError};
+use crate::{RESET_MIN_UNPREDICTABLE_LEN, RESET_TOKEN_SIZE, TransportError};
 
 /// Removes header protection of a packet, or returns `None` if the packet was dropped
 pub(super) fn unprotect_header(
@@ -39,7 +39,7 @@ pub(super) fn unprotect_header(
     };
 
     let packet = partial_decode.data();
-    let stateless_reset = packet.len() >= RESET_TOKEN_SIZE + 5
+    let stateless_reset = packet.len() >= RESET_MIN_UNPREDICTABLE_LEN + RESET_TOKEN_SIZE
         && stateless_reset_token.is_some_and(|expected| {
             packet
                 .last_chunk::<RESET_TOKEN_SIZE>()

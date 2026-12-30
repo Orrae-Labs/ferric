@@ -47,6 +47,12 @@ pub(crate) trait FrameStruct {
     const SIZE_BOUND: usize;
 }
 
+/// What a frame needs that has a type of one byte and one other field of at most eight
+pub(crate) const ONE_FIELD_SIZE_BOUND: usize = 1 + VarInt::MAX_SIZE;
+
+/// What a frame needs that has a type of one byte and two other fields of at most eight
+pub(crate) const TWO_FIELDS_SIZE_BOUND: usize = 1 + 2 * VarInt::MAX_SIZE;
+
 macro_rules! frame_types {
     {$($name:ident = $val:expr,)*} => {
         impl FrameType {
@@ -75,18 +81,26 @@ macro_rules! frame_types {
     }
 }
 
+/// The bits in the type of a STREAM frame (RFC 9000 section 19.8)
+const STREAM_FIN: u8 = 0x01;
+const STREAM_LEN: u8 = 0x02;
+const STREAM_OFF: u8 = 0x04;
+
+/// The bit in the type of a DATAGRAM frame that has a length (RFC 9221 section 4)
+const DATAGRAM_LEN: u8 = 0x01;
+
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 struct StreamInfo(u8);
 
 impl StreamInfo {
     const fn fin(self) -> bool {
-        self.0 & 0x01 != 0
+        self.0 & STREAM_FIN != 0
     }
     const fn len(self) -> bool {
-        self.0 & 0x02 != 0
+        self.0 & STREAM_LEN != 0
     }
     const fn off(self) -> bool {
-        self.0 & 0x04 != 0
+        self.0 & STREAM_OFF != 0
     }
 }
 
@@ -95,7 +109,7 @@ struct DatagramInfo(u8);
 
 impl DatagramInfo {
     const fn len(self) -> bool {
-        self.0 & 0x01 != 0
+        self.0 & DATAGRAM_LEN != 0
     }
 }
 
@@ -188,10 +202,10 @@ impl Frame {
             Stream(ref stream) => {
                 let mut ty = *STREAM_TYS.start();
                 if stream.fin {
-                    ty |= 0x01;
+                    ty |= STREAM_FIN as u64;
                 }
                 if stream.offset != 0 {
-                    ty |= 0x04;
+                    ty |= STREAM_OFF as u64;
                 }
                 FrameType(ty)
             }
@@ -310,7 +324,7 @@ impl From<TransportError> for ConnectionClose {
 }
 
 impl FrameStruct for ConnectionClose {
-    const SIZE_BOUND: usize = 1 + 8 + 8 + 8;
+    const SIZE_BOUND: usize = 1 + 3 * VarInt::MAX_SIZE;
 }
 
 impl ConnectionClose {
@@ -359,7 +373,7 @@ impl fmt::Display for ApplicationClose {
 }
 
 impl FrameStruct for ApplicationClose {
-    const SIZE_BOUND: usize = 1 + 8 + 8;
+    const SIZE_BOUND: usize = TWO_FIELDS_SIZE_BOUND;
 }
 
 impl ApplicationClose {
@@ -494,7 +508,7 @@ pub(crate) struct Stream {
 }
 
 impl FrameStruct for Stream {
-    const SIZE_BOUND: usize = 1 + 8 + 8 + 8;
+    const SIZE_BOUND: usize = 1 + 3 * VarInt::MAX_SIZE;
 }
 
 /// Metadata from a stream frame
@@ -520,13 +534,13 @@ impl StreamMeta {
     pub(crate) fn encode<W: BufMut>(&self, length: bool, out: &mut W) {
         let mut ty = *STREAM_TYS.start();
         if self.offsets.start != 0 {
-            ty |= 0x04;
+            ty |= u64::from(STREAM_OFF);
         }
         if length {
-            ty |= 0x02;
+            ty |= u64::from(STREAM_LEN);
         }
         if self.fin {
-            ty |= 0x01;
+            ty |= u64::from(STREAM_FIN);
         }
         out.write_var(ty); // 1 byte
         out.write(self.id); // <=8 bytes
@@ -549,7 +563,7 @@ pub(crate) struct Crypto {
 }
 
 impl Crypto {
-    pub(crate) const SIZE_BOUND: usize = 17;
+    pub(crate) const SIZE_BOUND: usize = TWO_FIELDS_SIZE_BOUND;
 
     pub(crate) fn encode<W: BufMut>(&self, out: &mut W) {
         out.write(FrameType::CRYPTO);
@@ -872,7 +886,7 @@ pub(crate) struct ResetStream {
 }
 
 impl FrameStruct for ResetStream {
-    const SIZE_BOUND: usize = 1 + 8 + 8 + 8;
+    const SIZE_BOUND: usize = 1 + 3 * VarInt::MAX_SIZE;
 }
 
 impl ResetStream {
@@ -891,7 +905,7 @@ pub(crate) struct StopSending {
 }
 
 impl FrameStruct for StopSending {
-    const SIZE_BOUND: usize = 1 + 8 + 8;
+    const SIZE_BOUND: usize = TWO_FIELDS_SIZE_BOUND;
 }
 
 impl StopSending {
@@ -921,11 +935,8 @@ impl NewConnectionId {
 }
 
 impl FrameStruct for NewConnectionId {
-    const SIZE_BOUND: usize = 1 + 8 + 8 + 1 + MAX_CID_SIZE + RESET_TOKEN_SIZE;
+    const SIZE_BOUND: usize = TWO_FIELDS_SIZE_BOUND + 1 + MAX_CID_SIZE + RESET_TOKEN_SIZE;
 }
-
-/// Smallest number of bytes this type of frame is guaranteed to fit within.
-pub(crate) const RETIRE_CONNECTION_ID_SIZE_BOUND: usize = 9;
 
 /// An unreliable datagram
 #[derive(Debug, Clone)]
@@ -935,12 +946,16 @@ pub struct Datagram {
 }
 
 impl FrameStruct for Datagram {
-    const SIZE_BOUND: usize = 1 + 8;
+    const SIZE_BOUND: usize = ONE_FIELD_SIZE_BOUND;
 }
 
 impl Datagram {
     pub(crate) fn encode(&self, length: bool, out: &mut Vec<u8>) {
-        out.write(FrameType(*DATAGRAM_TYS.start() | u64::from(length))); // 1 byte
+        let mut ty = *DATAGRAM_TYS.start();
+        if length {
+            ty |= u64::from(DATAGRAM_LEN);
+        }
+        out.write(FrameType(ty)); // 1 byte
         if length {
             out.write_var(from_usize(self.data.len())); // <= 8 bytes
         }

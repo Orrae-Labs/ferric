@@ -442,3 +442,9 @@ enum StreamHalf {
     Send,
     Recv,
 }
+
+/// The peer hears of a larger window once it grew by this fraction of the configured one
+///
+/// Fewer frames say so than if it heard of every read. A fixed amount could be more than a small
+/// window, and the stream would get stuck.
+const WINDOW_UPDATE_FRACTION: u64 = 8;
