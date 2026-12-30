@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use super::{Connection, loss::ack_delay, negotiate_max_idle_timeout};
+use super::{Connection, handshake::negotiate_max_idle_timeout, loss::ack_delay};
 use crate::{
     Duration, Endpoint, EndpointConfig, Frame, Instant, Side, TransportErrorCode, VarInt,
     frame::{self, Close},
