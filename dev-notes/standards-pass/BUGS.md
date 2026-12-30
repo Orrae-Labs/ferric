@@ -20,13 +20,9 @@ Fixed and refuted entries are deleted from this list, so the counts below only s
 
 ### ferron-doctest
 
-### ferron-entrypoint
 
-- `entrypoint/src/panic.rs:13` (low confidence): If location() were None, the fallback reports the location inside panic_hook as the crash site, a wrong value presented as the real one (also at lines 24-26).
 
-### ferron-metrics-process
 
-- `modules/metrics-process/src/linux.rs:88` (medium confidence): `std::thread::available_parallelism` replaces the `num_cpus` crate, and the rest of the workspace already uses it (core/src/runtime.rs:194, modules/http-proxy/src/connections/mod.rs:207). windows.rs:109 has the same call. This is the only use of `num_cpus` in these crates.
 
 ### ferron-passwd
 
@@ -34,15 +30,10 @@ Fixed and refuted entries are deleted from this list, so the counts below only s
 
 ## Batch 2
 
-### ferron-admin-api
-
-- `modules/admin-api/src/handlers/status.rs:35` (low confidence): An mtime before the epoch, which the clock cannot represent here, is reported as 0, and a client cannot tell it from a real value.
-
 
 
 ### ferron-tls-acme
 
-- `modules/tls-acme/src/config.rs:579` (high confidence): load_native_certs returns the certificates it loaded together with any errors (rustls-native-certs-0.8.5/src/lib.rs:130-135). This arm discards all loaded native roots when any error is present, for example one unreadable file in SSL_CERT_DIR. A private ACME CA that is trusted only through the system store then fails verification. found_any is a mut flag set inside the loop and read afterwards. `root_store.is_empty()` at line 609 can never be true because webpki roots are always added at line 603.
 - `modules/tls-acme/src/resolver.rs:195` (high confidence): build_normal_config runs on every handshake (line 269) and in get_tls_config. ConfigBuilder::with_cert_resolver creates a new ServerSessionMemoryCache::new(256) for each ServerConfig (rustls-0.23.49/src/server/builder.rs:101-113). Every connection therefore gets an empty session cache, and stateful session resumption never succeeds. The builder is also cloned for each handshake.
 - `modules/tls-acme/src/challenge_sync.rs:27` (medium confidence): Files shared between nodes have no version and no deny_unknown_fields. The same applies to TlsAlpn01ChallengeFile (line 34) and cache.rs:152 CertificateCacheData. A peer built against another layout decodes without error into the wrong shape. prune_expired_challenges (line 268) also relies on which shape happens to parse, and its comment calls the TLS shape a "superset", which it is not: it has no key_authorization.
 - `modules/tls-acme/src/lib.rs:1052` (low confidence): GLOBAL_REGISTRY is a OnceLock (core/src/registry.rs:59). If register_modules runs again with a new registry, the set fails silently and DNS providers keep resolving against the first registry. Line 483 shows the same missing-owner pattern: `.unwrap_or_else(|| Arc::new(CompositeEventSink::new(vec![])))` silently replaces a missing event sink with a no-op.
@@ -62,8 +53,5 @@ Fixed and refuted entries are deleted from this list, so the counts below only s
 
 ### FIXME left in code
 
-- `types/tls/src/config.rs:420`: Not in the audit list. `ocsp { enabled false }` is reported as disabled OCSP by the best-practice check, but OcspConfig::from_config ignores the nested directive and keeps stapling on. A fix would change behaviour, so it has a FIXME.
 
-### ferron-observability
 
-- `types/observability/src/sink_builder.rs:59` (medium confidence): A provider error is discarded with no log, and an unknown or non-string provider name is skipped silently at lines 45 to 51. If a provider fails here, that global backend simply receives no events. The five current providers always return Ok, so the error half is latent.

@@ -40,6 +40,7 @@ pub fn build_composite_sink(
                 continue;
             };
 
+            // Validation refuses a block with a missing or unknown provider.
             let Some(provider) = observability_registry.get(provider_name) else {
                 continue;
             };
@@ -49,10 +50,14 @@ pub fn build_composite_sink(
                 sink: None,
                 control_plane_metadata: control_plane_metadata.clone(),
             };
-            if provider.execute(&mut ctx).is_ok()
-                && let Some(sink) = ctx.sink
-            {
-                sinks.push(sink);
+            match provider.execute(&mut ctx) {
+                Ok(()) => sinks.extend(ctx.sink),
+                Err(error) => {
+                    ferric_core::log_error!(
+                        "The observability provider '{}' does not work: {error}",
+                        provider.name()
+                    );
+                }
             }
         }
     }

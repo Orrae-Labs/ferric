@@ -2,32 +2,26 @@ use std::io::Write as _;
 
 fn panic_hook(panic_info: &std::panic::PanicHookInfo) {
     let payload_any = panic_info.payload();
-    let payload: Option<&str> = payload_any
+    let payload = payload_any
         .downcast_ref::<&str>()
         .copied()
-        .or_else(|| payload_any.downcast_ref::<String>().map(String::as_str));
+        .or_else(|| payload_any.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("<unknown crash>");
+    let location = panic_info
+        .location()
+        .map_or_else(|| "<unknown location>".to_owned(), ToString::to_string);
 
     if !ferric_core::logging::is_init()
         && ferric_core::logging::init_stdio_logger(ferric_core::logging::LogLevel::Error).is_err()
     {
         let _nobody_reads_stderr = writeln!(
             std::io::stderr(),
-            "Ferric web server just crashed (failed to init the logger): {} (at {})",
-            payload.unwrap_or("<unknown crash>"),
-            panic_info
-                .location()
-                .unwrap_or(std::panic::Location::caller())
+            "Ferric web server just crashed (failed to init the logger): {payload} (at {location})"
         );
         return;
     }
 
-    ferric_core::log_error!(
-        "Ferric web server just crashed (!): {} (at {})",
-        payload.unwrap_or("<unknown crash>"),
-        panic_info
-            .location()
-            .unwrap_or(std::panic::Location::caller())
-    );
+    ferric_core::log_error!("Ferric web server just crashed (!): {payload} (at {location})");
 
     ferric_core::log_error!("Ferric version: {}", crate::build::PKG_VERSION);
     ferric_core::log_error!("Build target: {}", crate::build::BUILD_TARGET);
