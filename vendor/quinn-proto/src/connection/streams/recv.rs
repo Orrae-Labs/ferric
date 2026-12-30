@@ -64,6 +64,13 @@ impl Recv {
             return Err(TransportError::FINAL_SIZE_ERROR(""));
         }
 
+        if frame.fin && end < self.end {
+            debug!(end, received = self.end, "final size error");
+            return Err(TransportError::FINAL_SIZE_ERROR(
+                "lower than high water mark",
+            ));
+        }
+
         let new_bytes = self.credit_consumed_by(end, received, max_data)?;
 
         // Stopped streams don't need to wait for the actual data, they just need to know

@@ -2928,7 +2928,7 @@ impl Connection {
                 debug!(offset, "peer claims to be blocked at connection level");
             }
             Frame::StreamDataBlocked { id, offset } => {
-                self.process_stream_data_blocked(id, offset)?;
+                self.streams.received_stream_data_blocked(id, offset)?;
             }
             Frame::StreamsBlocked { dir, limit } => {
                 if limit > MAX_STREAM_COUNT {
@@ -2941,8 +2941,8 @@ impl Connection {
                     limit, dir
                 );
             }
-            Frame::StopSending(frame) => {
-                self.process_stop_sending(frame)?;
+            Frame::StopSending(frame::StopSending { id, error_code }) => {
+                self.streams.received_stop_sending(id, error_code)?;
             }
             Frame::RetireConnectionId { sequence } => {
                 let allow_more_cids = self
@@ -2989,42 +2989,6 @@ impl Connection {
                 }
             }
         }
-        Ok(())
-    }
-
-    /// The peer has more data for a stream than we allow
-    fn process_stream_data_blocked(&self, id: StreamId, offset: u64) -> Result<(), TransportError> {
-        if id.initiator() == self.side.side() && id.dir() == Dir::Uni {
-            debug!("got STREAM_DATA_BLOCKED on send-only {}", id);
-            return Err(TransportError::STREAM_STATE_ERROR(
-                "STREAM_DATA_BLOCKED on send-only stream",
-            ));
-        }
-        debug!(
-            stream = %id,
-            offset, "peer claims to be blocked at stream level"
-        );
-        Ok(())
-    }
-
-    /// The peer does not want more data of a stream
-    fn process_stop_sending(
-        &mut self,
-        frame::StopSending { id, error_code }: frame::StopSending,
-    ) -> Result<(), TransportError> {
-        if id.initiator() != self.side.side() {
-            if id.dir() == Dir::Uni {
-                debug!("got STOP_SENDING on recv-only {}", id);
-                return Err(TransportError::STREAM_STATE_ERROR(
-                    "STOP_SENDING on recv-only stream",
-                ));
-            }
-        } else if self.streams.is_local_unopened(id) {
-            return Err(TransportError::STREAM_STATE_ERROR(
-                "STOP_SENDING on unopened stream",
-            ));
-        }
-        self.streams.received_stop_sending(id, error_code);
         Ok(())
     }
 

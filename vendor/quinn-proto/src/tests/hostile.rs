@@ -532,7 +532,10 @@ fn keys_are_not_used_beyond_their_limit() {
             None,
         ),
     ] {
-        let mut pair = Pair::default();
+        let mut endpoint_config = EndpointConfig::default();
+        // Without a key update of its own accord
+        endpoint_config.rng_seed(Some([1; 32]));
+        let mut pair = Pair::new(Arc::new(endpoint_config), server_config());
         let (client_ch, server_ch) = pair.connect();
         pair.drive();
         let conn = pair.server_conn_mut(server_ch);
@@ -630,4 +633,53 @@ fn client_does_not_probe_with_1rtt_before_handshake_done() {
     assert_ne!(packets, [] as [u8; 0]);
     // The packets of the handshake have a long header
     assert!(packets.iter().all(|first| first & 0x80 != 0));
+}
+
+/// Checks what the server says to a client that sends `payloads` in packets of their own
+fn assert_refused(expected: Option<TransportErrorCode>, payloads: &[&[u8]]) {
+    let mut pair = Pair::default();
+    let (client_ch, server_ch) = pair.connect();
+    pair.drive();
+    let (now, client) = (pair.time, pair.client.addr);
+    for payload in payloads {
+        let packet =
+            pair.client_conn_mut(client_ch)
+                .encode_packet(now, SpaceId::Data, payload, SMALL);
+        deliver(&mut pair.server, now, client, packet);
+    }
+    let code = close_code(pair.server_conn_mut(server_ch));
+    assert_eq!(code, expected, "{payloads:?}");
+}
+
+/// RFC 9000 section 4.5: data beyond the final size is an error, whichever comes first.
+#[test]
+fn final_size_below_received_data() {
+    const DATA: &[u8] = &[0x0e, 2, 5, 1, b'x'];
+    let _guard = subscribe();
+    assert_refused(None, &[DATA, &[0x0f, 2, 5, 1, b'x']]);
+    assert_refused(
+        Some(TransportErrorCode::FINAL_SIZE_ERROR),
+        &[DATA, &[0x0f, 2, 0, 1, b'x']],
+    );
+}
+
+/// RFC 9000 sections 4.6, 19.5 and 19.13: frames for streams that can't exist are errors.
+#[test]
+fn frames_of_streams_that_do_not_exist() {
+    const STREAM_DATA_BLOCKED: u8 = 0x15;
+    const STOP_SENDING: u8 = 0x05;
+    let _guard = subscribe();
+    for frame_type in [STREAM_DATA_BLOCKED, STOP_SENDING] {
+        assert_refused(None, &[&[frame_type, 0, 0]]);
+        // The bidirectional stream 1000 of the client
+        assert_refused(
+            Some(TransportErrorCode::STREAM_LIMIT_ERROR),
+            &[&[frame_type, 0x4f, 0xa0, 0]],
+        );
+        // The bidirectional stream 0 of the server
+        assert_refused(
+            Some(TransportErrorCode::STREAM_STATE_ERROR),
+            &[&[frame_type, 1, 0]],
+        );
+    }
 }
