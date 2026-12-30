@@ -859,6 +859,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **HTTP/3 keeps the queues of routers short**: BBR calculated a sending rate that the server did not use. It sent faster, and packets waited or got lost in front of the slowest link.
 - **HTTP/3 connections notice a longer path and share a link more evenly**: BBR kept the lowest round-trip time of the whole connection. It now measures it again after 10 seconds, with nearly empty queues, and no longer does so at the start of a connection or after a pause.
 - **HTTP/3 limits what is in flight at the start of a connection**: the congestion window of BBR grew without its limit until the speed of the network was known.
+- **HTTP/3 stops probing for more speed in time**: when a client acknowledged many packets at once, BBR could go on sending faster than the network, because it looked at what was left in flight.
 
 #### HTTP basic authentication
 

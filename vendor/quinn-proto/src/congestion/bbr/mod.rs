@@ -41,7 +41,6 @@ pub struct Bbr {
     current_cycle_offset: usize,
     init_cwnd: u64,
     min_cwnd: u64,
-    prev_in_flight_count: u64,
     min_rtt: Option<MinRtt>,
     exiting_quiescence: bool,
     pacing_rate: u64,
@@ -80,7 +79,6 @@ impl Bbr {
             current_cycle_offset: 0,
             init_cwnd: initial_window,
             min_cwnd: calculate_min_window(u64::from(current_mtu)),
-            prev_in_flight_count: 0,
             min_rtt: None,
             exiting_quiescence: false,
             pacing_rate: 0,
@@ -151,7 +149,7 @@ impl Bbr {
         }
     }
 
-    fn update_gain_cycle_phase(&mut self, now: Instant, in_flight: u64) {
+    fn update_gain_cycle_phase(&mut self, now: Instant, in_flight: u64, bytes_acked: u64) {
         // In most cases, the cycle is advanced after an RTT passes.
         let min_rtt_passed =
             self.last_cycle_start
@@ -166,7 +164,7 @@ impl Bbr {
         // hold that much.
         let probing = self.pacing_gain > 1.0
             && !self.loss_state.has_losses()
-            && self.prev_in_flight_count < self.get_target_cwnd(self.pacing_gain);
+            && in_flight + bytes_acked < self.get_target_cwnd(self.pacing_gain);
 
         // If pacing gain is below 1.0, the connection is trying to drain the extra
         // queue which could have been incurred by probing prior to it.  If the
@@ -453,7 +451,7 @@ impl Controller for Bbr {
         );
 
         if self.mode == Mode::ProbeBw {
-            self.update_gain_cycle_phase(now, in_flight);
+            self.update_gain_cycle_phase(now, in_flight, bytes_acked);
         }
 
         if is_round_start && !self.is_at_full_bandwidth {
@@ -469,7 +467,6 @@ impl Controller for Bbr {
         self.calculate_cwnd(bytes_acked, excess_acked);
         self.calculate_recovery_window(bytes_acked, self.loss_state.lost_bytes, in_flight);
 
-        self.prev_in_flight_count = in_flight;
         self.loss_state.reset();
     }
 
@@ -978,6 +975,24 @@ mod tests {
         // 500 packets fill the path
         assert!((450..=510).contains(&lowest), "{lowest}");
         assert!((600..=650).contains(&highest), "{highest}");
+    }
+
+    /// Section 4.3.4.3: a phase with a gain above 1 ends when this much was in flight before an
+    /// acknowledgment, even if that confirms most of it.
+    #[test]
+    fn the_probe_ends_with_acknowledgments_of_whole_flights() {
+        let mut path = Path::new();
+        let mut bbr = bbr();
+        path.run(&mut bbr, Duration::from_secs(3));
+        while bbr.current_cycle_offset != 0 {
+            path.run(&mut bbr, Duration::from_millis(1));
+        }
+        let target = bbr.get_target_cwnd(bbr.pacing_gain);
+        path.now += path.round_trip_time * 2;
+        bbr.update_gain_cycle_phase(path.now, 0, target - 1);
+        assert!(bbr.pacing_gain > 1.0);
+        bbr.update_gain_cycle_phase(path.now, 0, target);
+        assert!(bbr.pacing_gain < 1.0);
     }
 
     /// A peer that acknowledges very fast and then does nothing for a day, on a path that seems to
