@@ -324,9 +324,7 @@ impl Bbr {
         // time.
         if self.is_at_full_bandwidth {
             self.cwnd = target_window.min(self.cwnd + bytes_acked);
-        } else if f64::from(self.cwnd_gain) < to_f64(target_window)
-            || self.max_bandwidth.delivered() < self.init_cwnd
-        {
+        } else if self.cwnd < target_window || self.max_bandwidth.delivered() < self.init_cwnd {
             // If the connection is not yet out of startup phase, do not decrease
             // the window.
             self.cwnd += bytes_acked;
@@ -371,6 +369,8 @@ impl Bbr {
     }
 
     /// <https://datatracker.ietf.org/doc/html/draft-cardwell-iccrg-bbr-congestion-control#section-4.3.2.2>
+    ///
+    /// As in quiche, a round trip with losses and without growth is enough too.
     fn check_if_full_bw_reached(&mut self, app_limited: bool) {
         if app_limited {
             return;
@@ -856,6 +856,19 @@ mod tests {
             path.acknowledge(&mut bbr);
         }
         assert_eq!(bbr.max_bandwidth.get_estimate(), before);
+    }
+
+    /// Section 4.2.3.6: before the pipe is full, the window grows up to its target, which is 2.885
+    /// times the bandwidth-delay product.
+    #[test]
+    fn the_window_stops_at_its_target_in_startup() {
+        let mut path = Path::new();
+        let mut bbr = bbr();
+        while bbr.mode == Mode::Startup {
+            path.run(&mut bbr, Duration::from_millis(1));
+            assert!(bbr.window() <= 3 * PATH_CAPACITY, "{} bytes", bbr.window());
+        }
+        assert!(bbr.window() > 2 * PATH_CAPACITY);
     }
 
     /// Section 4.3.5: only a measurement that is 10 seconds old has to be repeated.
