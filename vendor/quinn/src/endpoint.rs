@@ -449,6 +449,8 @@ impl Drop for EndpointDriver {
         // Drop all outgoing channels, signaling the termination of the endpoint to the associated
         // connections.
         endpoint.receiver.connections.senders.clear();
+        drop(endpoint);
+        self.0.shared.idle.notify_waiters();
     }
 }
 

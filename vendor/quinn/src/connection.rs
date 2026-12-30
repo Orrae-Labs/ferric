@@ -271,7 +271,21 @@ impl Future for ConnectionDriver {
             conn.terminate(e, &self.conn.shared);
             return Poll::Ready(Ok(()));
         }
-        let mut keep_going = conn.drive_transmit(cx)?;
+        let mut keep_going = match conn.drive_transmit(cx) {
+            Ok(keep_going) => keep_going,
+            Err(error) => {
+                // Nothing drives the connection any more, so nobody must wait for it.
+                conn.terminate(
+                    ConnectionError::TransportError(proto::TransportError {
+                        code: proto::TransportErrorCode::INTERNAL_ERROR,
+                        frame: None,
+                        reason: format!("cannot send: {error}"),
+                    }),
+                    &self.conn.shared,
+                );
+                return Poll::Ready(Err(error));
+            }
+        };
         // If a timer expires, there might be more to transmit. When we transmit something, we
         // might need to reset a timer. Hence, we must loop until neither happens.
         keep_going |= conn.drive_timer(cx);
@@ -980,7 +994,7 @@ impl Drop for ConnectionRef {
 
         let conn = &mut *self.state.lock();
 
-        if !conn.inner.is_closed() {
+        if !conn.inner.is_closed() && conn.error.is_none() {
             // If the driver is alive, it's just it and us, so we'd better shut it down. If it's
             // not, we can't do any harm. If there were any streams being opened, then either
             // the connection will be closed for an unrelated reason or a fresh reference will

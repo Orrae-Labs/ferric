@@ -30,8 +30,8 @@ use tracing_subscriber::EnvFilter;
 use udp::{RecvMeta, Transmit};
 
 use super::{
-    AsyncUdpSocket, Connection, Endpoint, EndpointConfig, RecvStream, Runtime as _, SendStream,
-    TransportConfig, UdpPoller, tls,
+    AsyncUdpSocket, Connection, ConnectionError, Endpoint, EndpointConfig, RecvStream,
+    Runtime as _, SendStream, TransportConfig, UdpPoller, tls,
 };
 
 #[test]
@@ -1106,7 +1106,6 @@ impl AsyncUdpSocket for FaultySocket {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
-        let count = std::task::ready!(self.inner.poll_recv(cx, bufs, meta))?;
         if self
             .faults
             .failing_receives
@@ -1117,6 +1116,7 @@ impl AsyncUdpSocket for FaultySocket {
         {
             return Poll::Ready(Err(io::Error::other("cannot receive")));
         }
+        let count = std::task::ready!(self.inner.poll_recv(cx, bufs, meta))?;
         if self.faults.without_stride.load(Ordering::SeqCst) {
             for meta in meta.iter_mut().take(count) {
                 meta.stride = 0;
@@ -1189,4 +1189,46 @@ async fn datagrams_without_a_stride_arrive() {
     let (endpoint, faults) = faulty_endpoint();
     faults.without_stride.store(true, Ordering::SeqCst);
     let (_client, _server) = soon(connect_to_itself(&endpoint)).await;
+}
+
+// Requirement: if a connection cannot send any more, everything that waits for it learns that.
+#[tokio::test]
+async fn a_connection_that_cannot_send_ends() {
+    let _guard = subscribe();
+    let (endpoint, faults) = faulty_endpoint();
+    let (client, _server) = soon(connect_to_itself(&endpoint)).await;
+    let accepting = client.clone();
+    let accepting = tokio::spawn(async move { accepting.accept_uni().await.unwrap_err() });
+    faults.failing_sends.store(true, Ordering::SeqCst);
+    client
+        .open_uni()
+        .await
+        .unwrap()
+        .write_all(b"hello")
+        .await
+        .unwrap();
+    std::assert_matches!(
+        soon(accepting).await.unwrap(),
+        ConnectionError::TransportError(_)
+    );
+    std::assert_matches!(
+        soon(client.closed()).await,
+        ConnectionError::TransportError(_)
+    );
+}
+
+// Requirement: after an endpoint gave up its socket, nobody waits for its connections forever.
+#[tokio::test]
+async fn an_endpoint_that_ends_is_idle() {
+    let _guard = subscribe();
+    let (endpoint, faults) = faulty_endpoint();
+    let (_client, _server) = soon(connect_to_itself(&endpoint)).await;
+    faults.failing_receives.store(usize::MAX, Ordering::SeqCst);
+    // The driver of the endpoint runs only when there is something to receive.
+    let address = endpoint.local_addr().unwrap();
+    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .send_to(b"datagram", address)
+        .unwrap();
+    soon(endpoint.wait_idle()).await;
 }
