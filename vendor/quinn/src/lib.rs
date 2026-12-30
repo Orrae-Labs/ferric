@@ -46,7 +46,6 @@ use std::sync::Arc;
 mod connection;
 mod endpoint;
 mod incoming;
-mod mutex;
 mod recv_stream;
 mod runtime;
 mod send_stream;

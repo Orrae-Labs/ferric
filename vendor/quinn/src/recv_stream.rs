@@ -270,7 +270,7 @@ impl RecvStream {
     /// Discards unread data and notifies the peer to stop transmitting. Once stopped, further
     /// attempts to operate on a stream will yield `ClosedStream` errors.
     pub fn stop(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
-        let mut conn = self.conn.state.lock("RecvStream::stop");
+        let mut conn = self.conn.state.lock();
         if self.is_0rtt && conn.check_0rtt().is_err() {
             return Ok(());
         }
@@ -306,7 +306,7 @@ impl RecvStream {
     /// This operation is cancel-safe.
     pub async fn received_reset(&mut self) -> Result<Option<VarInt>, ResetError> {
         poll_fn(|cx| {
-            let mut conn = self.conn.state.lock("RecvStream::reset");
+            let mut conn = self.conn.state.lock();
             if self.is_0rtt && conn.check_0rtt().is_err() {
                 return Poll::Ready(Err(ResetError::ZeroRttRejected));
             }
@@ -359,7 +359,7 @@ impl RecvStream {
             return Poll::Ready(Ok(None));
         }
 
-        let mut conn = self.conn.state.lock("RecvStream::poll_read");
+        let mut conn = self.conn.state.lock();
         if self.is_0rtt {
             conn.check_0rtt().map_err(|()| ReadError::ZeroRttRejected)?;
         }
@@ -527,7 +527,7 @@ impl Drop for RecvStream {
                 !self
                     .conn
                     .state
-                    .lock("RecvStream:drop")
+                    .lock()
                     .blocked_readers
                     .contains_key(&self.stream),
                 "Stream {} should not have a blocked reader when all data read is true",
@@ -535,7 +535,7 @@ impl Drop for RecvStream {
             );
             return;
         }
-        let mut conn = self.conn.state.lock("RecvStream::drop");
+        let mut conn = self.conn.state.lock();
 
         // clean up any previously registered wakers
         conn.blocked_readers.remove(&self.stream);

@@ -7,12 +7,13 @@ use std::{
     net::{Ipv6Addr, SocketAddr, UdpSocket},
     ops::RangeFrom,
     str,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use assert_matches::assert_matches;
 use bytes::BytesMut;
 use lazy_static::lazy_static;
+use parking_lot::Mutex;
 use rustls::{
     KeyLogFile,
     client::WebPkiServerVerifier,
@@ -68,11 +69,11 @@ impl Pair {
     pub(super) fn new_from_endpoint(client: Endpoint, server: Endpoint) -> Self {
         let server_addr = SocketAddr::new(
             Ipv6Addr::LOCALHOST.into(),
-            SERVER_PORTS.lock().unwrap().next().unwrap(),
+            SERVER_PORTS.lock().next().unwrap(),
         );
         let client_addr = SocketAddr::new(
             Ipv6Addr::LOCALHOST.into(),
-            CLIENT_PORTS.lock().unwrap().next().unwrap(),
+            CLIENT_PORTS.lock().next().unwrap(),
         );
         let now = Instant::now();
         Self {
@@ -730,7 +731,7 @@ impl TokenLog for SimpleTokenLog {
         _issued: SystemTime,
         _lifetime: Duration,
     ) -> Result<(), TokenReuseError> {
-        if self.0.lock().unwrap().insert(nonce) {
+        if self.0.lock().insert(nonce) {
             Ok(())
         } else {
             Err(TokenReuseError)

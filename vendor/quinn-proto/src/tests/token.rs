@@ -3,6 +3,7 @@
 use std::io::Cursor;
 
 use bytes::BytesMut;
+use parking_lot::Mutex;
 
 use super::*;
 use crate::packet::{FixedLengthConnectionIdParser, Header, ProtectedHeader};
@@ -308,14 +309,14 @@ fn use_same_token_twice() {
 
     impl TokenStore for EvilTokenStore {
         fn insert(&self, _server_name: &str, token: Bytes) {
-            let mut lock = self.0.lock().unwrap();
+            let mut lock = self.0.lock();
             if lock.is_empty() {
                 *lock = token;
             }
         }
 
         fn take(&self, _server_name: &str) -> Option<Bytes> {
-            let lock = self.0.lock().unwrap();
+            let lock = self.0.lock();
             if lock.is_empty() {
                 None
             } else {
@@ -444,12 +445,12 @@ impl FakeTimeSource {
     }
 
     pub(super) fn advance(&self, dur: Duration) {
-        *self.0.lock().unwrap() += dur;
+        *self.0.lock() += dur;
     }
 }
 
 impl TimeSource for FakeTimeSource {
     fn now(&self) -> SystemTime {
-        *self.0.lock().unwrap()
+        *self.0.lock()
     }
 }

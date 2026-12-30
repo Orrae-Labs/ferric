@@ -32,10 +32,9 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::os::unix::io::AsFd;
 #[cfg(windows)]
 use std::os::windows::io::AsSocket;
-use std::{
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
 
 #[cfg(any(unix, windows))]
 mod cmsg;
@@ -154,7 +153,7 @@ fn log_sendmsg_error(
     transmit: &Transmit,
 ) {
     let now = Instant::now();
-    let last_send_error = &mut *last_send_error.lock().expect("poisend lock");
+    let last_send_error = &mut *last_send_error.lock();
     if now.saturating_duration_since(*last_send_error) > IO_ERROR_LOG_INTERVAL {
         *last_send_error = now;
         log::warn!(

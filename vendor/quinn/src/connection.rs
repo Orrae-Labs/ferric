@@ -13,6 +13,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use parking_lot::Mutex;
 use pin_project_lite::pin_project;
 use rustc_hash::FxHashMap;
 use thiserror::Error;
@@ -21,7 +22,6 @@ use tracing::{Instrument, Span, debug_span};
 
 use crate::{
     ConnectionEvent, Duration, Instant, VarInt,
-    mutex::Mutex,
     recv_stream::RecvStream,
     runtime::{AsyncTimer, AsyncUdpSocket, Runtime, UdpPoller},
     send_stream::SendStream,
@@ -126,7 +126,7 @@ impl Connecting {
     pub fn into_0rtt(mut self) -> Result<(Connection, ZeroRttAccepted), Self> {
         // This lock borrows `self` and would normally be dropped at the end of this scope, so we'll
         // have to release it explicitly before returning `self` by value.
-        let conn = (self.conn.as_mut().unwrap()).state.lock("into_0rtt");
+        let conn = (self.conn.as_mut().unwrap()).state.lock();
 
         let is_ok = conn.inner.has_0rtt() || conn.inner.side().is_server();
         drop(conn);
@@ -153,7 +153,7 @@ impl Connecting {
             let _ = x.await;
         }
         let conn = self.conn.as_ref().unwrap();
-        let inner = conn.state.lock("handshake");
+        let inner = conn.state.lock();
         inner
             .inner
             .crypto_session()
@@ -179,7 +179,7 @@ impl Connecting {
     /// Will panic if called after `poll` has returned `Ready`.
     pub fn local_ip(&self) -> Option<IpAddr> {
         let conn = self.conn.as_ref().unwrap();
-        let inner = conn.state.lock("local_ip");
+        let inner = conn.state.lock();
 
         inner.inner.local_ip()
     }
@@ -189,7 +189,7 @@ impl Connecting {
     /// Will panic if called after `poll` has returned `Ready`.
     pub fn remote_address(&self) -> SocketAddr {
         let conn_ref: &ConnectionRef = self.conn.as_ref().expect("used after yielding Ready");
-        conn_ref.state.lock("remote_address").inner.remote_address()
+        conn_ref.state.lock().inner.remote_address()
     }
 }
 
@@ -198,7 +198,7 @@ impl Future for Connecting {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
         Pin::new(&mut self.connected).poll(cx).map(|_| {
             let conn = self.conn.take().unwrap();
-            let inner = conn.state.lock("connecting");
+            let inner = conn.state.lock();
             if inner.connected {
                 drop(inner);
                 Ok(Connection(conn))
@@ -245,7 +245,7 @@ struct ConnectionDriver {
 impl ConnectionDriver {
     fn new(conn: ConnectionRef) -> Self {
         let span = {
-            let conn = &mut conn.state.lock("poll");
+            let conn = &mut conn.state.lock();
             debug_span!("drive", id = conn.handle.0)
         };
 
@@ -257,7 +257,7 @@ impl Future for ConnectionDriver {
     type Output = Result<(), io::Error>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        let conn = &mut *self.conn.state.lock("poll");
+        let conn = &mut *self.conn.state.lock();
         let _guard = self.span.enter();
 
         if let Err(e) = conn.process_conn_events(&self.conn.shared, cx) {
@@ -375,7 +375,7 @@ impl Connection {
     /// and [`ConnectionError::ApplicationClosed`].
     pub async fn closed(&self) -> ConnectionError {
         {
-            let conn = self.0.state.lock("closed");
+            let conn = self.0.state.lock();
             if let Some(error) = conn.error.as_ref() {
                 return error.clone();
             }
@@ -387,7 +387,7 @@ impl Connection {
         .await;
         self.0
             .state
-            .lock("closed")
+            .lock()
             .error
             .as_ref()
             .expect("closed without an error")
@@ -398,7 +398,7 @@ impl Connection {
     ///
     /// Returns `None` if the connection is still open.
     pub fn close_reason(&self) -> Option<ConnectionError> {
-        self.0.state.lock("close_reason").error.clone()
+        self.0.state.lock().error.clone()
     }
 
     /// Close the connection immediately.
@@ -433,7 +433,7 @@ impl Connection {
     /// [`Endpoint::wait_idle()`]: crate::Endpoint::wait_idle
     /// [`close()`]: Connection::close
     pub fn close(&self, error_code: VarInt, reason: &[u8]) {
-        let conn = &mut *self.0.state.lock("close");
+        let conn = &mut *self.0.state.lock();
         conn.close(error_code, Bytes::copy_from_slice(reason), &self.0.shared);
     }
 
@@ -446,7 +446,7 @@ impl Connection {
     /// Previously queued datagrams which are still unsent may be discarded to make space for this
     /// datagram, in order of oldest to newest.
     pub fn send_datagram(&self, data: Bytes) -> Result<(), SendDatagramError> {
-        let conn = &mut *self.0.state.lock("send_datagram");
+        let conn = &mut *self.0.state.lock();
         if let Some(ref x) = conn.error {
             return Err(SendDatagramError::ConnectionLost(x.clone()));
         }
@@ -493,12 +493,7 @@ impl Connection {
     ///
     /// [`send_datagram()`]: Connection::send_datagram
     pub fn max_datagram_size(&self) -> Option<usize> {
-        self.0
-            .state
-            .lock("max_datagram_size")
-            .inner
-            .datagrams()
-            .max_size()
+        self.0.state.lock().inner.datagrams().max_size()
     }
 
     /// Bytes available in the outgoing datagram buffer
@@ -506,17 +501,12 @@ impl Connection {
     /// When greater than zero, calling [`send_datagram()`](Self::send_datagram) with a datagram of
     /// at most this size is guaranteed not to cause older datagrams to be dropped.
     pub fn datagram_send_buffer_space(&self) -> usize {
-        self.0
-            .state
-            .lock("datagram_send_buffer_space")
-            .inner
-            .datagrams()
-            .send_buffer_space()
+        self.0.state.lock().inner.datagrams().send_buffer_space()
     }
 
     /// The side of the connection (client or server)
     pub fn side(&self) -> Side {
-        self.0.state.lock("side").inner.side()
+        self.0.state.lock().inner.side()
     }
 
     /// The peer's UDP address
@@ -524,7 +514,7 @@ impl Connection {
     /// If `ServerConfig::migration` is `true`, clients may change addresses at will, e.g. when
     /// switching to a cellular internet connection.
     pub fn remote_address(&self) -> SocketAddr {
-        self.0.state.lock("remote_address").inner.remote_address()
+        self.0.state.lock().inner.remote_address()
     }
 
     /// The local IP address which was used when the peer established
@@ -537,32 +527,27 @@ impl Connection {
     /// information. See [`quinn_udp::RecvMeta::dst_ip`](udp::RecvMeta::dst_ip) for a list of
     /// supported platforms when using [`quinn_udp`](udp) for I/O, which is the default.
     pub fn local_ip(&self) -> Option<IpAddr> {
-        self.0.state.lock("local_ip").inner.local_ip()
+        self.0.state.lock().inner.local_ip()
     }
 
     /// Current best estimate of this connection's latency (round-trip-time)
     pub fn rtt(&self) -> Duration {
-        self.0.state.lock("rtt").inner.rtt()
+        self.0.state.lock().inner.rtt()
     }
 
     /// Minimum RTT seen on this path, ignoring ack delay
     pub fn min_rtt(&self) -> Duration {
-        self.0.state.lock("min_rtt").inner.min_rtt()
+        self.0.state.lock().inner.min_rtt()
     }
 
     /// Returns connection statistics
     pub fn stats(&self) -> ConnectionStats {
-        self.0.state.lock("stats").inner.stats()
+        self.0.state.lock().inner.stats()
     }
 
     /// Current state of the congestion control algorithm, for debugging purposes
     pub fn congestion_state(&self) -> Box<dyn Controller> {
-        self.0
-            .state
-            .lock("congestion_state")
-            .inner
-            .congestion_state()
-            .clone_box()
+        self.0.state.lock().inner.congestion_state().clone_box()
     }
 
     /// Parameters negotiated during the handshake
@@ -573,12 +558,7 @@ impl Connection {
     ///
     /// [`Connection::handshake_data()`]: crate::Connecting::handshake_data
     pub fn handshake_data(&self) -> Option<Box<dyn Any>> {
-        self.0
-            .state
-            .lock("handshake_data")
-            .inner
-            .crypto_session()
-            .handshake_data()
+        self.0.state.lock().inner.crypto_session().handshake_data()
     }
 
     /// Cryptographic identity of the peer
@@ -587,12 +567,7 @@ impl Connection {
     /// [`Session`](proto::crypto::Session). For the default `rustls` session, the return value can
     /// be [`downcast`](Box::downcast) to a <code>Vec<[rustls::pki_types::CertificateDer]></code>
     pub fn peer_identity(&self) -> Option<Box<dyn Any>> {
-        self.0
-            .state
-            .lock("peer_identity")
-            .inner
-            .crypto_session()
-            .peer_identity()
+        self.0.state.lock().inner.crypto_session().peer_identity()
     }
 
     /// A stable identifier for this connection
@@ -607,11 +582,7 @@ impl Connection {
     ///
     /// This primarily exists for testing purposes.
     pub fn force_key_update(&self) {
-        self.0
-            .state
-            .lock("force_key_update")
-            .inner
-            .force_key_update()
+        self.0.state.lock().inner.force_key_update()
     }
 
     /// Derive keying material from this connection's TLS session secrets.
@@ -630,7 +601,7 @@ impl Connection {
     ) -> Result<(), proto::crypto::ExportKeyingMaterialError> {
         self.0
             .state
-            .lock("export_keying_material")
+            .lock()
             .inner
             .crypto_session()
             .export_keying_material(output, label, context)
@@ -641,7 +612,7 @@ impl Connection {
     /// No streams may be opened by the peer unless fewer than `count` are already open. Large
     /// `count`s increase both minimum and worst-case memory consumption.
     pub fn set_max_concurrent_uni_streams(&self, count: VarInt) {
-        let mut conn = self.0.state.lock("set_max_concurrent_uni_streams");
+        let mut conn = self.0.state.lock();
         conn.inner.set_max_concurrent_streams(Dir::Uni, count);
         // May need to send MAX_STREAMS to make progress
         conn.wake();
@@ -649,14 +620,14 @@ impl Connection {
 
     /// See [`proto::TransportConfig::send_window()`]
     pub fn set_send_window(&self, send_window: u64) {
-        let mut conn = self.0.state.lock("set_send_window");
+        let mut conn = self.0.state.lock();
         conn.inner.set_send_window(send_window);
         conn.wake();
     }
 
     /// See [`proto::TransportConfig::receive_window()`]
     pub fn set_receive_window(&self, receive_window: VarInt) {
-        let mut conn = self.0.state.lock("set_receive_window");
+        let mut conn = self.0.state.lock();
         conn.inner.set_receive_window(receive_window);
         conn.wake();
     }
@@ -666,7 +637,7 @@ impl Connection {
     /// No streams may be opened by the peer unless fewer than `count` are already open. Large
     /// `count`s increase both minimum and worst-case memory consumption.
     pub fn set_max_concurrent_bi_streams(&self, count: VarInt) {
-        let mut conn = self.0.state.lock("set_max_concurrent_bi_streams");
+        let mut conn = self.0.state.lock();
         conn.inner.set_max_concurrent_streams(Dir::Bi, count);
         // May need to send MAX_STREAMS to make progress
         conn.wake();
@@ -719,7 +690,7 @@ fn poll_open<'a>(
     mut notify: Pin<&mut Notified<'a>>,
     dir: Dir,
 ) -> Poll<Result<(ConnectionRef, StreamId, bool), ConnectionError>> {
-    let mut state = conn.state.lock("poll_open");
+    let mut state = conn.state.lock();
     if let Some(ref e) = state.error {
         return Poll::Ready(Err(e.clone()));
     } else if let Some(id) = state.inner.streams().open(dir) {
@@ -786,7 +757,7 @@ fn poll_accept<'a>(
     mut notify: Pin<&mut Notified<'a>>,
     dir: Dir,
 ) -> Poll<Result<(ConnectionRef, StreamId, bool), ConnectionError>> {
-    let mut state = conn.state.lock("poll_accept");
+    let mut state = conn.state.lock();
     // Check for incoming streams before checking `state.error` so that already-received streams,
     // which are necessarily finite, can be drained from a closed connection.
     if let Some(id) = state.inner.streams().accept(dir) {
@@ -820,7 +791,7 @@ impl Future for ReadDatagram<'_> {
     type Output = Result<Bytes, ConnectionError>;
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
-        let mut state = this.conn.state.lock("ReadDatagram::poll");
+        let mut state = this.conn.state.lock();
         // Check for buffered datagrams before checking `state.error` so that already-received
         // datagrams, which are necessarily finite, can be drained from a closed connection.
         if let Some(x) = state.inner.datagrams().recv() {
@@ -855,7 +826,7 @@ impl Future for SendDatagram<'_> {
     type Output = Result<(), SendDatagramError>;
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
-        let mut state = this.conn.state.lock("SendDatagram::poll");
+        let mut state = this.conn.state.lock();
         if let Some(ref e) = state.error {
             return Poll::Ready(Err(SendDatagramError::ConnectionLost(e.clone())));
         }
@@ -949,7 +920,7 @@ impl Drop for ConnectionRef {
             return;
         }
 
-        let conn = &mut *self.state.lock("drop");
+        let conn = &mut *self.state.lock();
 
         if !conn.inner.is_closed() {
             // If the driver is alive, it's just it and us, so we'd better shut it down. If it's

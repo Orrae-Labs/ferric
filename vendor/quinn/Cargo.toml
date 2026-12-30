@@ -21,7 +21,6 @@ repository = "https://github.com/quinn-rs/quinn"
 
 [package.metadata.docs.rs]
 features = [
-    "lock_tracking",
     "rustls-aws-lc-rs",
     "rustls-ring",
     "runtime-tokio",
@@ -44,7 +43,6 @@ default = [
     "rustls-ring",
     "bloom",
 ]
-lock_tracking = []
 log = [
     "tracing/log",
     "proto/log",
@@ -172,3 +170,6 @@ default-features = false
 
 [dependencies.socket2]
 version = ">=0.5, <0.7"
+
+[dependencies.parking_lot]
+version = "0.12"

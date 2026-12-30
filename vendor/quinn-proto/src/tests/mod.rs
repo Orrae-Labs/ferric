@@ -2,7 +2,7 @@ use std::{
     convert::TryInto,
     iter, mem,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use assert_matches::assert_matches;
@@ -614,7 +614,7 @@ fn zero_rtt_happypath() {
 
     pair.client.addr = SocketAddr::new(
         Ipv6Addr::LOCALHOST.into(),
-        CLIENT_PORTS.lock().unwrap().next().unwrap(),
+        CLIENT_PORTS.lock().next().unwrap(),
     );
     info!("resuming session");
     let client_ch = pair.begin_connect(config);
@@ -779,7 +779,7 @@ fn test_zero_rtt_incoming_limit<F: FnOnce(&mut ServerConfig)>(configure_server: 
 
     pair.client.addr = SocketAddr::new(
         Ipv6Addr::LOCALHOST.into(),
-        CLIENT_PORTS.lock().unwrap().next().unwrap(),
+        CLIENT_PORTS.lock().next().unwrap(),
     );
     info!("resuming session");
     pair.server.handle_incoming = Box::new(|_| IncomingConnectionBehavior::Wait);
@@ -1656,7 +1656,7 @@ fn migration() {
 
     pair.client.addr = SocketAddr::new(
         Ipv4Addr::new(127, 0, 0, 1).into(),
-        CLIENT_PORTS.lock().unwrap().next().unwrap(),
+        CLIENT_PORTS.lock().next().unwrap(),
     );
     pair.client_conn_mut(client_ch).ping();
 
@@ -2935,7 +2935,7 @@ fn migrate_detects_new_mtu_and_respects_original_peer_max_udp_payload_size() {
     pair.mtu = 1500;
     pair.client.addr = SocketAddr::new(
         Ipv4Addr::new(127, 0, 0, 1).into(),
-        CLIENT_PORTS.lock().unwrap().next().unwrap(),
+        CLIENT_PORTS.lock().next().unwrap(),
     );
     pair.client_conn_mut(client_ch).ping();
     pair.drive();
@@ -4176,7 +4176,7 @@ fn path_changes_unblock_oversized_datagrams() {
         if migrate {
             pair.client
                 .addr
-                .set_port(CLIENT_PORTS.lock().unwrap().next().unwrap());
+                .set_port(CLIENT_PORTS.lock().next().unwrap());
             pair.client_conn_mut(client_ch).ping();
             pair.drive_client();
             // Process migration without transmitting, so sends cannot free the buffer first.

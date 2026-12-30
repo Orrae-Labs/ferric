@@ -3,10 +3,10 @@ use std::{
     f64::consts::LN_2,
     hash::{BuildHasher, Hasher},
     mem::{size_of, take},
-    sync::Mutex,
 };
 
 use fastbloom::BloomFilter;
+use parking_lot::Mutex;
 use rustc_hash::FxBuildHasher;
 use tracing::{trace, warn};
 
@@ -67,7 +67,7 @@ impl TokenLog for BloomTokenLog {
             return Err(TokenReuseError);
         }
 
-        let mut guard = self.0.lock().unwrap();
+        let mut guard = self.0.lock();
         let state = &mut *guard;
 
         // calculate how many periods past period 1 the token expires
@@ -294,7 +294,7 @@ mod test {
             let token = rng.random::<u128>();
             let result = log.check_and_insert(token, issued, lifetime);
             {
-                let filter = &log.0.lock().unwrap().filter_1;
+                let filter = &log.0.lock().filter_1;
                 if let Filter::Set(ref hset) = *filter {
                     assert!(hset.capacity() * size_of::<u64>() <= 800);
                     assert_eq!(hset.len(), i + 1);
@@ -307,7 +307,7 @@ mod test {
         }
 
         assert!(
-            matches!(log.0.get_mut().unwrap().filter_1, Filter::Bloom { .. }),
+            matches!(log.0.get_mut().filter_1, Filter::Bloom { .. }),
             "didn't bloom"
         );
     }

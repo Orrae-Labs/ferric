@@ -1,10 +1,10 @@
 use std::{
     io::{self, IoSliceMut},
-    sync::Mutex,
     time::Instant,
 };
 
 use super::{IO_ERROR_LOG_INTERVAL, RecvMeta, Transmit, UdpSockRef, log_sendmsg_error};
+use parking_lot::Mutex;
 
 /// Fallback UDP socket interface that stubs out all special functionality
 ///

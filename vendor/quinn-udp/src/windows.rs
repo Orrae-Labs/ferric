@@ -4,12 +4,12 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     os::windows::io::AsRawSocket,
     ptr,
-    sync::Mutex,
     time::Instant,
 };
 
 use libc::{c_int, c_uint};
 use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use windows_sys::Win32::Networking::WinSock;
 
 use crate::{
