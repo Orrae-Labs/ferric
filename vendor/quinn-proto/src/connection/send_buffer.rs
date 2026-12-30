@@ -54,11 +54,9 @@ impl SendBuffer {
     }
 
     /// Discard a range of acknowledged stream data
-    pub(super) fn ack(&mut self, mut range: Range<u64>) {
-        // Clamp the range to data which is still tracked
+    pub(super) fn ack(&mut self, range: Range<u64>) {
+        let range = self.tracked_part(&range);
         let base_offset = self.base_offset();
-        range.start = base_offset.max(range.start);
-        range.end = base_offset.max(range.end);
 
         if range.start == base_offset && self.acks.is_empty() {
             // The usual case, in which the set of ranges is not needed
@@ -73,6 +71,56 @@ impl SendBuffer {
         {
             self.advance(to_usize(prefix.end - prefix.start));
         }
+    }
+
+    /// The part of `range` that is neither acknowledged nor cut off
+    ///
+    /// Packets in flight can have data that `truncate` has removed since.
+    fn tracked_part(&self, range: &Range<u64>) -> Range<u64> {
+        let (base, end) = (self.base_offset(), self.offset);
+        range.start.clamp(base, end)..range.end.clamp(base, end)
+    }
+
+    /// Drops the data at `limit` and beyond, which is not wanted any more
+    ///
+    /// What is acknowledged stays so, also beyond `limit`. Nothing can be written afterwards.
+    pub(super) fn truncate(&mut self, limit: u64) {
+        let base = self.base_offset();
+        let end = limit.max(base);
+        let mut excess = to_usize(self.offset.saturating_sub(end));
+        if excess == 0 {
+            return;
+        }
+        while excess > 0
+            && let Some(last) = self.unacked_segments.pop_back()
+        {
+            let kept = last.len().saturating_sub(excess);
+            excess -= last.len() - kept;
+            if kept == 0 {
+                continue;
+            }
+            let is_front = self.unacked_segments.is_empty();
+            let trimmed = if is_front { self.front_trimmed } else { 0 };
+            let segment = if kept < usize::midpoint(last.len(), trimmed) {
+                // The allocation would be held for a small part of it
+                if is_front {
+                    self.front_trimmed = 0;
+                }
+                Bytes::copy_from_slice(last.get(..kept).unwrap_or_default())
+            } else {
+                last.slice(..kept)
+            };
+            self.unacked_segments.push_back(segment);
+        }
+        if self.unacked_segments.is_empty() {
+            self.front_trimmed = 0;
+        }
+        self.offset = end;
+        self.unacked_len = to_usize(end - base);
+        self.unsent = self.unsent.min(end);
+        self.acks.remove(end..u64::MAX);
+        self.retransmits.remove(end..u64::MAX);
+        // If the segment at `cursor` is gone, its offset is beyond all data, and `get` starts over
     }
 
     /// The first offset that is not acknowledged
@@ -199,17 +247,9 @@ impl SendBuffer {
         &[]
     }
 
-    /// Release abandoned data while preserving the final offset for `RESET_STREAM`
-    pub(super) fn discard(&mut self) {
-        *self = Self {
-            offset: self.offset,
-            unsent: self.offset,
-            ..Self::default()
-        };
-    }
-
     /// Queue a range of sent but unacknowledged data to be retransmitted
     pub(super) fn retransmit(&mut self, range: Range<u64>) {
+        let range = self.tracked_part(&range);
         debug_assert!(range.end <= self.unsent, "unsent data can't be lost");
         self.retransmits.insert(range);
     }
@@ -245,6 +285,8 @@ impl SendBuffer {
 
 #[cfg(test)]
 mod tests {
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+
     use super::*;
 
     #[test]
@@ -525,5 +567,110 @@ mod tests {
         assert_eq!(buf.get(10..12), b"kl");
         buf.ack(10..11);
         assert_eq!(buf.get(11..12), b"l");
+    }
+
+    /// What a byte of the stream waits for
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Byte {
+        ToSend,
+        InFlight,
+        Acked,
+    }
+
+    /// Whatever was sent, lost and acknowledged before and after a cut, the buffer sends each byte
+    /// below it until it is acknowledged, no other one, and then holds nothing
+    #[test]
+    fn truncated_data_matches_the_model() {
+        for seed in 0..256 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut buf = SendBuffer::new();
+            let mut model = Vec::new();
+            let mut in_flight: Vec<Range<u64>> = Vec::new();
+            let mut is_cut = false;
+            for step in 0..150 {
+                let context = format!("seed {seed}, step {step}");
+                let is_last_part = step >= 100;
+                match rng.random_range(0..7) {
+                    0 | 1 if !is_cut && !is_last_part => {
+                        let start = model.len();
+                        let end = start + rng.random_range(1..50);
+                        model.resize(end, Byte::ToSend);
+                        let bytes: Vec<u8> = (start..end)
+                            .map(|offset| u8::try_from(offset % 251).unwrap())
+                            .collect();
+                        buf.write(bytes.into());
+                    }
+                    2 if !is_last_part => {
+                        let limit = rng.random_range(0..=model.len());
+                        let base = model.iter().position(|&byte| byte != Byte::Acked);
+                        model.truncate(limit.max(base.unwrap_or(model.len())));
+                        buf.truncate(limit as u64);
+                        is_cut = true;
+                    }
+                    3 if !in_flight.is_empty() => {
+                        let range = in_flight.swap_remove(rng.random_range(0..in_flight.len()));
+                        set(&mut model, &range, Byte::Acked);
+                        buf.ack(range);
+                    }
+                    4 if !in_flight.is_empty() && !is_last_part => {
+                        let range = in_flight.swap_remove(rng.random_range(0..in_flight.len()));
+                        set(&mut model, &range, Byte::ToSend);
+                        buf.retransmit(range);
+                    }
+                    _ if buf.has_unsent_data() => {
+                        let (range, _) = buf.poll_transmit(rng.random_range(16..80));
+                        assert!(!range.is_empty(), "{context}");
+                        let mut offset = range.start;
+                        while offset < range.end {
+                            let bytes = buf.get(offset..range.end);
+                            assert_ne!(bytes, [] as [u8; 0], "{context}");
+                            for &byte in bytes {
+                                assert_eq!(u64::from(byte), offset % 251, "{context}");
+                                assert_eq!(model[to_usize(offset)], Byte::ToSend, "{context}");
+                                offset += 1;
+                            }
+                        }
+                        set(&mut model, &range, Byte::InFlight);
+                        in_flight.push(range);
+                    }
+                    _ => {}
+                }
+                let is_acked = model.iter().all(|&byte| byte == Byte::Acked);
+                assert_eq!(buf.is_fully_acked(), is_acked, "{context}");
+                assert_eq!(
+                    buf.has_unsent_data(),
+                    model.contains(&Byte::ToSend),
+                    "{context}"
+                );
+                assert_eq!(buf.offset(), model.len() as u64, "{context}");
+                let base = model.iter().position(|&byte| byte != Byte::Acked);
+                let held = model.len() - base.unwrap_or(model.len());
+                assert!(buf.buffered() >= held as u64, "{context}");
+                assert!(!is_acked || buf.buffered() == 0, "{context}");
+            }
+        }
+    }
+
+    fn set(model: &mut [Byte], range: &Range<u64>, state: Byte) {
+        let end = to_usize(range.end).min(model.len());
+        let start = to_usize(range.start).min(end);
+        model[start..end].fill(state);
+    }
+
+    /// A small rest of a large write does not keep the memory of all of it
+    #[test]
+    fn small_rest_is_copied() {
+        for (acked, limit, is_copied) in [(0, 400, true), (0, 600, false), (500, 700, true)] {
+            let data = Bytes::from(vec![7; 1000]);
+            let mut buf = SendBuffer::new();
+            buf.write(data.clone());
+            buf.poll_transmit(2000);
+            buf.ack(0..acked);
+            buf.truncate(limit);
+            assert_eq!(data.is_unique(), is_copied, "{acked} {limit}");
+            let held = limit - if is_copied { acked } else { 0 };
+            assert_eq!(buf.buffered(), held);
+            assert_eq!(buf.get(acked..limit).len() as u64, limit - acked);
+        }
     }
 }

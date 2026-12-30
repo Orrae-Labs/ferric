@@ -2,7 +2,7 @@
 
 use std::{collections::VecDeque, ops::Range};
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     Dir, SocketAddr, StreamId, TransportError, VarInt, cid_queue::CidQueue,
@@ -21,6 +21,11 @@ pub(in crate::connection) struct Retransmits {
     pub(in crate::connection) max_stream_id: PerDir<bool>,
     pub(in crate::connection) streams_blocked: PerDir<bool>,
     pub(in crate::connection) reset_stream: Vec<(StreamId, VarInt)>,
+    /// `RESET_STREAM_AT` frames with the reliable size of each
+    ///
+    /// The size matters only for a packet that was sent. A frame that is still to be sent gets the
+    /// current one.
+    pub(in crate::connection) reset_stream_at: FxHashMap<StreamId, u64>,
     pub(in crate::connection) stop_sending: Vec<frame::StopSending>,
     pub(in crate::connection) max_stream_data: FxHashSet<StreamId>,
     pub(in crate::connection) stream_data_blocked: FxHashSet<StreamId>,
@@ -77,6 +82,10 @@ impl Retransmits {
             && (!self.streams_blocked.bi || !streams.can_send_streams_blocked(Dir::Bi))
             && (!self.streams_blocked.uni || !streams.can_send_streams_blocked(Dir::Uni))
             && self.reset_stream.is_empty()
+            && self
+                .reset_stream_at
+                .keys()
+                .all(|&id| !streams.can_send_reset_at(id))
             && self.stop_sending.is_empty()
             && self
                 .max_stream_data
@@ -111,6 +120,7 @@ impl ::std::ops::BitOrAssign for Retransmits {
             self.streams_blocked[dir] |= rhs.streams_blocked[dir];
         }
         self.reset_stream.extend_from_slice(&rhs.reset_stream);
+        self.reset_stream_at.extend(rhs.reset_stream_at);
         self.stop_sending.extend_from_slice(&rhs.stop_sending);
         self.max_stream_data.extend(&rhs.max_stream_data);
         self.stream_data_blocked.extend(&rhs.stream_data_blocked);

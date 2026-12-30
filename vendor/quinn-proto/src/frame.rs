@@ -928,6 +928,20 @@ pub(crate) struct ResetStreamAt {
     pub(crate) reliable_size: VarInt,
 }
 
+impl FrameStruct for ResetStreamAt {
+    const SIZE_BOUND: usize = 1 + 4 * VarInt::MAX_SIZE;
+}
+
+impl ResetStreamAt {
+    pub(crate) fn encode<W: BufMut>(&self, out: &mut W) {
+        out.write(FrameType::RESET_STREAM_AT); // 1 byte
+        out.write(self.id); // <= 8 bytes
+        out.write(self.error_code); // <= 8 bytes
+        out.write(self.final_offset); // <= 8 bytes
+        out.write(self.reliable_size); // <= 8 bytes
+    }
+}
+
 impl From<ResetStream> for ResetStreamAt {
     fn from(frame: ResetStream) -> Self {
         Self {
@@ -1109,6 +1123,22 @@ mod tests {
             };
             assert_matches!(decode(payload).unwrap()[..], [Frame::ResetStreamAt(x)] if x == frame);
         }
+        // Each length of a varint, up to the bound
+        let values = [0, 1 << 6, 1 << 14, 1 << 30, VarInt::MAX.into_inner()];
+        for (value, length) in values.into_iter().zip([5, 9, 17, 33, 33]) {
+            let frame = ResetStreamAt {
+                id: StreamId(value),
+                error_code: VarInt(value),
+                final_offset: VarInt(value),
+                reliable_size: VarInt(value),
+            };
+            let mut buf = Vec::new();
+            frame.encode(&mut buf);
+            assert_eq!(buf.len(), length);
+            assert!(buf.len() <= ResetStreamAt::SIZE_BOUND);
+            assert_matches!(decode(&buf).unwrap()[..], [Frame::ResetStreamAt(x)] if x == frame);
+        }
+
         assert_eq!(decode(&[0x24, 2, 7, 5, 6]).unwrap_err().reason, "malformed");
         for length in 1..5 {
             decode(&[0x24, 2, 7, 5, 5][..length]).unwrap_err();

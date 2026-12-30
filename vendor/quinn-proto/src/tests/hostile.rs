@@ -306,7 +306,7 @@ fn retry_needs_another_connection_id() {
 }
 
 /// Two endpoints of which the client has a session ticket
-fn pair_with_ticket() -> (Pair, ClientConfig) {
+pub(super) fn pair_with_ticket() -> (Pair, ClientConfig) {
     let mut pair = Pair::default();
     let config = client_config();
     let (client_ch, server_ch) = pair.connect_with(config.clone());
@@ -625,7 +625,7 @@ fn client_probes_with_all_keys() {
     assert_ne!(stats.frame_rx.immediate_ack, 0);
 }
 
-fn close_code(conn: &mut Connection) -> Option<TransportErrorCode> {
+pub(super) fn close_code(conn: &mut Connection) -> Option<TransportErrorCode> {
     std::iter::from_fn(|| conn.poll()).find_map(|event| match event {
         Event::ConnectionLost {
             reason: ConnectionError::TransportError(error),

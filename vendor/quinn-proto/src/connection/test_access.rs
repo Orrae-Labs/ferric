@@ -118,6 +118,12 @@ impl Connection {
             .saturating_sub(self.path.in_flight.bytes)
     }
 
+    /// How much received stream data still lacks its flow control credit, and how much is held to
+    /// be sent
+    pub(crate) const fn unsettled_stream_data(&self) -> (u64, u64) {
+        self.streams.unsettled()
+    }
+
     /// Whether no timers but keepalive, idle, rtt, pushnewcid, and key discard are running
     pub(crate) fn is_idle(&self) -> bool {
         Timer::VALUES

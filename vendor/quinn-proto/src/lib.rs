@@ -48,8 +48,9 @@ pub use varint::{VarInt, VarIntBoundsExceeded};
 mod connection;
 pub use crate::connection::{
     Chunk, Chunks, ClosedStream, Connection, ConnectionError, ConnectionStats, Datagrams, Event,
-    FinishError, FrameStats, PathStats, ReadError, RecvStream, RttEstimator, SendDatagramError,
-    SendStream, ShouldTransmit, StreamEvent, Streams, UdpStats, WriteError, Written,
+    FinishError, FrameStats, PathStats, ReadError, RecvStream, ResetAtError, RttEstimator,
+    SendDatagramError, SendStream, ShouldTransmit, StreamEvent, Streams, UdpStats, WriteError,
+    Written,
 };
 
 mod config;

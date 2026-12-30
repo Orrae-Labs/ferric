@@ -130,6 +130,8 @@ pub(in crate::connection) struct StreamsState {
     initial_max_stream_data_uni: VarInt,
     initial_max_stream_data_bidi_local: VarInt,
     initial_max_stream_data_bidi_remote: VarInt,
+    /// Whether the peer understands `RESET_STREAM_AT` frames
+    pub(super) peer_supports_reset_at: bool,
 
     /// The shrink to be applied to `local_max_data` when `receive_window` is shrunk
     receive_window_shrink_debt: u64,
@@ -185,6 +187,7 @@ impl StreamsState {
             initial_max_stream_data_uni: 0u32.into(),
             initial_max_stream_data_bidi_local: 0u32.into(),
             initial_max_stream_data_bidi_remote: 0u32.into(),
+            peer_supports_reset_at: false,
             receive_window_shrink_debt: 0,
             streams_blocked: PerDir::default(),
             data_blocked_limit: None,
@@ -203,6 +206,7 @@ impl StreamsState {
         self.initial_max_stream_data_uni = params.initial_max_stream_data_uni;
         self.initial_max_stream_data_bidi_local = params.initial_max_stream_data_bidi_local;
         self.initial_max_stream_data_bidi_remote = params.initial_max_stream_data_bidi_remote;
+        self.peer_supports_reset_at = params.reset_stream_at;
         self.max[Dir::Bi] = params.initial_max_streams_bidi.into();
         self.max[Dir::Uni] = params.initial_max_streams_uni.into();
         // A server can try to open a stream before the parameters of the client arrive
@@ -268,6 +272,13 @@ impl StreamsState {
         (self.max_data - self.data_sent)
             // `send_window` can be set after construction to something *less* than `buffered_data`
             .min(self.send_window.saturating_sub(self.buffered_data))
+    }
+
+    /// How much received data still lacks its flow control credit, and how much is held to be sent
+    #[cfg(test)]
+    pub(in crate::connection) const fn unsettled(&self) -> (u64, u64) {
+        let returned = self.local_max_data - self.receive_window;
+        (self.data_recvd - returned, self.buffered_data)
     }
 
     /// Yield stream events

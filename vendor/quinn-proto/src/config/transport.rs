@@ -44,6 +44,8 @@ pub struct TransportConfig {
     pub(crate) datagram_send_buffer_size: usize,
     #[cfg(test)]
     pub(crate) deterministic_packet_numbers: bool,
+    #[cfg(test)]
+    pub(crate) reset_stream_at: bool,
 
     pub(crate) congestion_controller_factory: Arc<dyn congestion::ControllerFactory + Send + Sync>,
 
@@ -311,6 +313,15 @@ impl TransportConfig {
         self
     }
 
+    /// Whether to tell the peer that this side understands `RESET_STREAM_AT` frames
+    ///
+    /// Without it, this side looks like one that does not implement them.
+    #[cfg(test)]
+    pub(crate) const fn reset_stream_at(&mut self, enabled: bool) -> &mut Self {
+        self.reset_stream_at = enabled;
+        self
+    }
+
     /// How to construct new `congestion::Controller`s
     ///
     /// Typically the refcounted configuration of a `congestion::Controller`,
@@ -381,6 +392,8 @@ impl Default for TransportConfig {
             datagram_send_buffer_size: 1024 * 1024,
             #[cfg(test)]
             deterministic_packet_numbers: false,
+            #[cfg(test)]
+            reset_stream_at: true,
 
             congestion_controller_factory: Arc::new(congestion::CubicConfig::default()),
 
@@ -415,6 +428,8 @@ impl fmt::Debug for TransportConfig {
             datagram_send_buffer_size,
             #[cfg(test)]
                 deterministic_packet_numbers: _,
+            #[cfg(test)]
+                reset_stream_at: _,
             congestion_controller_factory: _,
             enable_segmentation_offload,
         } = self;

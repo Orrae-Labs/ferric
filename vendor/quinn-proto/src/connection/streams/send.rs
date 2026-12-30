@@ -35,9 +35,9 @@ impl Send {
         })
     }
 
-    /// Whether the stream has been reset
+    /// Whether the stream has been reset, and none of its data is delivered any more
     pub(super) const fn is_reset(&self) -> bool {
-        matches!(self.state, SendState::ResetSent)
+        matches!(self.state, SendState::ResetSent { .. })
     }
 
     pub(super) fn finish(&mut self) -> Result<(), FinishError> {
@@ -88,14 +88,72 @@ impl Send {
         Ok(result)
     }
 
-    /// Update stream state due to a reset sent by the local application
-    pub(super) fn reset(&mut self) {
-        use SendState::{DataSent, Ready, ResetSent};
-        if let DataSent { .. } | Ready = self.state {
-            self.state = ResetSent;
-            self.pending.discard();
-            self.fin_pending = false;
+    /// Abandon all data of the stream
+    ///
+    /// Returns the error code for the `RESET_STREAM` frame, or `None` if the stream was reset
+    /// before. The code of a reset can't change any more, also if that delivers some data.
+    pub(super) fn reset(&mut self, error_code: VarInt) -> Option<VarInt> {
+        let error_code = match self.state {
+            SendState::Ready | SendState::DataSent { .. } => error_code,
+            SendState::ResetAtSent { error_code, .. } => error_code,
+            SendState::ResetSent { .. } => return None,
+        };
+        self.state = SendState::ResetSent {
+            final_size: self.offset(),
+        };
+        self.pending = SendBuffer::new();
+        self.fin_pending = false;
+        Some(error_code)
+    }
+
+    /// How many bytes from the start of the stream are to be delivered, unless it was reset
+    pub(super) const fn reliable_size(&self) -> Option<u64> {
+        match self.state {
+            SendState::Ready | SendState::DataSent { .. } => Some(self.pending.offset()),
+            SendState::ResetAtSent { reliable_size, .. } => Some(reliable_size),
+            SendState::ResetSent { .. } => None,
         }
+    }
+
+    /// Abandon the data of the stream beyond `reliable_size`
+    ///
+    /// The size must not exceed the previous one. Returns whether the peer has to hear of it.
+    pub(super) fn reset_at(&mut self, error_code: VarInt, reliable_size: u64) -> bool {
+        let (error_code, final_size) = match self.state {
+            SendState::Ready | SendState::DataSent { .. } => (error_code, self.pending.offset()),
+            SendState::ResetAtSent {
+                error_code,
+                final_size,
+                reliable_size: previous,
+                ..
+            } if reliable_size < previous => (error_code, final_size),
+            SendState::ResetAtSent { .. } | SendState::ResetSent { .. } => return false,
+        };
+        self.state = SendState::ResetAtSent {
+            error_code,
+            final_size,
+            reliable_size,
+            frame_acked: false,
+        };
+        self.pending.truncate(reliable_size);
+        self.fin_pending = false;
+        true
+    }
+
+    /// Process the acknowledgment of a `RESET_STREAM_AT` frame that had `size` as reliable size
+    ///
+    /// Returns whether the peer has all that it is to get. It does not have to know the current
+    /// size if it only acknowledged a larger one.
+    pub(super) const fn ack_reset_at(&mut self, size: u64) -> bool {
+        if let SendState::ResetAtSent {
+            reliable_size,
+            frame_acked,
+            ..
+        } = &mut self.state
+        {
+            *frame_acked |= size == *reliable_size;
+        }
+        self.is_delivered()
     }
 
     /// Handle `STOP_SENDING`
@@ -114,11 +172,24 @@ impl Send {
     /// Returns whether the stream has been finished and all data has been acknowledged by the peer
     pub(super) fn ack(&mut self, frame: frame::StreamMeta) -> bool {
         self.pending.ack(frame.offsets);
-        let SendState::DataSent { finish_acked } = &mut self.state else {
-            return false;
-        };
-        *finish_acked |= frame.fin;
-        *finish_acked && self.pending.is_fully_acked()
+        if let SendState::DataSent { finish_acked } = &mut self.state {
+            *finish_acked |= frame.fin;
+        }
+        self.is_delivered()
+    }
+
+    /// Whether the peer has acknowledged the end of the stream and all data that it is to get
+    const fn is_delivered(&self) -> bool {
+        match self.state {
+            SendState::DataSent {
+                finish_acked: is_end_acked,
+            }
+            | SendState::ResetAtSent {
+                frame_acked: is_end_acked,
+                ..
+            } => is_end_acked && self.pending.is_fully_acked(),
+            SendState::Ready | SendState::ResetSent { .. } => false,
+        }
     }
 
     /// Handle increase to stream-level flow control limit
@@ -133,8 +204,14 @@ impl Send {
         was_blocked
     }
 
+    /// How many bytes the application has written, which is the final size once it is done
     pub(super) const fn offset(&self) -> u64 {
-        self.pending.offset()
+        match self.state {
+            SendState::Ready | SendState::DataSent { .. } => self.pending.offset(),
+            SendState::ResetAtSent { final_size, .. } | SendState::ResetSent { final_size } => {
+                final_size
+            }
+        }
     }
 
     pub(super) fn is_pending(&self) -> bool {
@@ -285,8 +362,18 @@ pub(super) enum SendState {
     Ready,
     /// Stream was finished; now sending retransmits only
     DataSent { finish_acked: bool },
-    /// Sent RESET
-    ResetSent,
+    /// Stream was reset, but the data below `reliable_size` is still delivered
+    ///
+    /// The peer has not stopped the stream then, and `reliable_size` is not 0.
+    ResetAtSent {
+        error_code: VarInt,
+        final_size: u64,
+        reliable_size: u64,
+        /// Whether a frame with the current `reliable_size` was acknowledged
+        frame_acked: bool,
+    },
+    /// Stream was reset; now sending `RESET_STREAM` only
+    ResetSent { final_size: u64 },
 }
 
 /// Reasons why attempting to finish a stream might fail
@@ -303,6 +390,23 @@ pub enum FinishError {
     /// The stream has not been opened or was already finished or reset
     #[error("closed stream")]
     ClosedStream,
+}
+
+/// Reasons why a stream can't be reset with a part of its data delivered
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum ResetAtError {
+    /// The stream has not been opened, was already reset, or all of its data has arrived
+    #[error("closed stream")]
+    ClosedStream,
+    /// The peer does not support it. Nothing was changed, so a normal reset is possible.
+    #[error("the peer does not support resets with a reliable size")]
+    Unsupported,
+    /// More was to be delivered than was written, or than an earlier call has left
+    #[error("only {limit} bytes can still be delivered")]
+    TooLarge {
+        /// The largest size that is possible now
+        limit: u64,
+    },
 }
 
 #[cfg(test)]

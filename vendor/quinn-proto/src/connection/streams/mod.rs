@@ -18,7 +18,7 @@ use state::{StreamsBlocked, get_or_insert_recv, get_or_insert_send};
 
 pub use recv::{Chunks, ReadError};
 pub(super) use send::{ByteSlice, BytesArray};
-pub use send::{FinishError, WriteError, Written};
+pub use send::{FinishError, ResetAtError, WriteError, Written};
 pub(super) use state::StreamsState;
 
 /// Access to streams
@@ -322,19 +322,61 @@ impl SendStream<'_> {
             .map(get_or_insert_send(max_send_data))
             .ok_or(ClosedStream { _private: () })?;
 
-        if matches!(stream.state, SendState::ResetSent) {
-            // Redundant reset call
-            return Err(ClosedStream { _private: () });
-        }
-
         // Restore the portion of the send window consumed by the data that we aren't about to
         // send. We leave flow control alone because the peer's responsible for issuing additional
         // credit based on the final offset communicated in the RESET_STREAM frame we send.
         self.state.buffered_data -= stream.pending.buffered();
-        stream.reset();
-        self.pending.reset_stream.push((self.id, error_code));
-
         // Don't reopen an already-closed stream we haven't forgotten yet
+        let error_code = stream
+            .reset(error_code)
+            .ok_or(ClosedStream { _private: () })?;
+        self.pending.reset_stream.push((self.id, error_code));
+        Ok(())
+    }
+
+    /// Abandon transmitting data on a stream, except for its first `reliable_size` bytes
+    ///
+    /// The peer still gets these, also if they have to be sent again, and then the error code
+    /// (draft-ietf-quic-reliable-stream-reset). Nothing can be written any more. Another call can
+    /// lower the size, but the error code stays that of the first one. [`reset`](Self::reset)
+    /// abandons the rest too, and so does the peer when it stops the stream.
+    ///
+    /// Once the peer has everything, a [`StreamEvent::Finished`] is generated. With a size of 0,
+    /// or if the peer has stopped the stream, this is the same as [`reset`](Self::reset).
+    ///
+    /// # Errors
+    ///
+    /// If the stream was reset before, if its data has arrived already, if less than
+    /// `reliable_size` was written or left by an earlier call, or if the peer does not support it
+    /// ([`Connection::peer_supports_reset_at`](crate::Connection::peer_supports_reset_at)). An
+    /// error changes nothing.
+    pub fn reset_at(&mut self, error_code: VarInt, reliable_size: u64) -> Result<(), ResetAtError> {
+        let max_send_data = self.state.max_send_data(self.id);
+        let stream = self
+            .state
+            .send
+            .get_mut(&self.id)
+            .map(get_or_insert_send(max_send_data))
+            .ok_or(ResetAtError::ClosedStream)?;
+        let limit = stream.reliable_size().ok_or(ResetAtError::ClosedStream)?;
+        if reliable_size > limit {
+            return Err(ResetAtError::TooLarge { limit });
+        }
+        if reliable_size == 0 || stream.stop_reason.is_some() {
+            return self
+                .reset(error_code)
+                .map_err(|ClosedStream { .. }| ResetAtError::ClosedStream);
+        }
+        if !self.state.peer_supports_reset_at {
+            return Err(ResetAtError::Unsupported);
+        }
+
+        let buffered = stream.pending.buffered();
+        if stream.reset_at(error_code, reliable_size) {
+            self.pending.reset_stream_at.insert(self.id, reliable_size);
+        }
+        // As for `reset`, the peer returns the flow control credit of what is not sent
+        self.state.buffered_data -= buffered - stream.pending.buffered();
         Ok(())
     }
 
@@ -392,7 +434,7 @@ pub enum StreamEvent {
         /// Which stream is now writable
         id: StreamId,
     },
-    /// A finished stream has been fully acknowledged or stopped
+    /// A stream that was finished, or reset with a reliable size, has been fully acknowledged
     Finished {
         /// Which stream has been finished
         id: StreamId,

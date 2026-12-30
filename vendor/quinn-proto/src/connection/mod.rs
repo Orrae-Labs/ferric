@@ -77,8 +77,8 @@ pub use paths::RttEstimator;
 pub(crate) use side::{NewConnection, SideArgs};
 pub use stats::{ConnectionStats, FrameStats, PathStats, UdpStats};
 pub use streams::{
-    Chunks, ClosedStream, FinishError, ReadError, RecvStream, SendStream, ShouldTransmit,
-    StreamEvent, Streams, WriteError, Written,
+    Chunks, ClosedStream, FinishError, ReadError, RecvStream, ResetAtError, SendStream,
+    ShouldTransmit, StreamEvent, Streams, WriteError, Written,
 };
 
 /// Protocol state and logic for a single QUIC connection
@@ -744,6 +744,15 @@ impl Connection {
         if self.streams.set_receive_window(receive_window) {
             self.spaces[SpaceId::Data].pending.max_data = true;
         }
+    }
+
+    /// Whether the peer understands a reset that still delivers the start of a stream
+    ///
+    /// [`SendStream::reset_at`] needs it. A client knows it after the handshake, or before if it
+    /// has 0-RTT keys, and a server as soon as it has a connection.
+    #[must_use]
+    pub const fn peer_supports_reset_at(&self) -> bool {
+        self.peer_params.reset_stream_at
     }
 
     const fn peer_supports_ack_frequency(&self) -> bool {

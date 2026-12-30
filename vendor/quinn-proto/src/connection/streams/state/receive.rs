@@ -99,11 +99,15 @@ impl StreamsState {
     }
 
     /// Process incoming `STOP_SENDING` frame
+    ///
+    /// Returns the `RESET_STREAM` frame to send, if any. The application decides on it, except for
+    /// a stream that it has reset already: then the data that was still to be delivered is of no
+    /// use any more (draft-ietf-quic-reliable-stream-reset section 5.4).
     pub(crate) fn received_stop_sending(
         &mut self,
         id: StreamId,
         error_code: VarInt,
-    ) -> Result<(), TransportError> {
+    ) -> Result<Option<(StreamId, VarInt)>, TransportError> {
         self.validate_send_id(id).inspect_err(|_| {
             debug!("received illegal STOP_SENDING frame");
         })?;
@@ -113,15 +117,20 @@ impl StreamsState {
             .get_mut(&id)
             .map(get_or_insert_send(max_send_data))
         else {
-            return Ok(());
+            return Ok(None);
         };
 
+        let mut reset = None;
         if stream.try_stop(error_code) {
+            if let SendState::ResetAtSent { .. } = stream.state {
+                self.buffered_data -= stream.pending.buffered();
+                reset = stream.reset(error_code).map(|code| (id, code));
+            }
             self.events
                 .push_back(StreamEvent::Stopped { id, error_code });
             self.on_stream_frame(false, id);
         }
-        Ok(())
+        Ok(reset)
     }
 
     /// Process incoming `STREAM_DATA_BLOCKED` frame
@@ -141,12 +150,28 @@ impl StreamsState {
         match self.send.entry(id) {
             hash_map::Entry::Vacant(_) => {}
             hash_map::Entry::Occupied(e) => {
-                if e.get().as_ref().map(|s| s.state) == Some(SendState::ResetSent) {
+                if e.get().as_ref().is_some_and(|s| s.is_reset()) {
                     e.remove_entry();
                     self.stream_freed(id, StreamHalf::Send);
                 }
             }
         }
+    }
+
+    /// Process the acknowledgment of a `RESET_STREAM_AT` frame that had `size` as reliable size
+    pub(crate) fn reset_at_acked(&mut self, id: StreamId, size: u64) {
+        if let Some(stream) = self.send.get_mut(&id).and_then(|s| s.as_mut())
+            && stream.ack_reset_at(size)
+        {
+            self.on_delivered(id);
+        }
+    }
+
+    /// Drops the state of a stream whose peer has everything
+    fn on_delivered(&mut self, id: StreamId) {
+        self.send.remove(&id);
+        self.stream_freed(id, StreamHalf::Send);
+        self.events.push_back(StreamEvent::Finished { id });
     }
 
     /// Notify the application that new streams were opened or a stream became readable.
@@ -172,16 +197,8 @@ impl StreamsState {
     }
 
     pub(crate) fn received_ack_of(&mut self, frame: frame::StreamMeta) {
-        let mut entry = match self.send.entry(frame.id) {
-            hash_map::Entry::Vacant(_) => return,
-            hash_map::Entry::Occupied(e) => e,
-        };
-
-        let Some(stream) = entry.get_mut().as_mut() else {
-            // Because we only call this after sending data on this stream,
-            // this should be unreachable. If we did somehow screw that up,
-            // then we might hit an underflow below with unpredictable effects down
-            // the line. Best to short-circuit.
+        let Some(stream) = self.send.get_mut(&frame.id).and_then(|s| s.as_mut()) else {
+            // The stream is closed. An open one has state, as its data was sent.
             return;
         };
 
@@ -198,9 +215,7 @@ impl StreamsState {
             return;
         }
 
-        entry.remove_entry();
-        self.stream_freed(id, StreamHalf::Send);
-        self.events.push_back(StreamEvent::Finished { id });
+        self.on_delivered(id);
     }
 
     pub(crate) fn received_max_streams(

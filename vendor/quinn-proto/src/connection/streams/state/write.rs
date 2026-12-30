@@ -18,12 +18,12 @@ use crate::{
 impl StreamsState {
     /// Whether any stream data is queued, regardless of control frames
     pub(crate) fn can_send_stream_data(&self) -> bool {
-        // Reset streams may linger in the pending stream list, but will never produce stream frames
+        // Streams that were reset may linger in the pending stream list with nothing left to send
         self.pending.iter().any(|stream| {
             self.send
                 .get(&stream.id)
                 .and_then(|s| s.as_ref())
-                .is_some_and(|s| !s.is_reset())
+                .is_some_and(|s| s.is_pending())
         })
     }
 
@@ -62,6 +62,33 @@ impl StreamsState {
         })
     }
 
+    /// The `RESET_STREAM_AT` frame that stream `id` needs, if any
+    fn reset_at_frame(&self, id: StreamId) -> Option<frame::ResetStreamAt> {
+        match self.send.get(&id)?.as_ref()?.state {
+            SendState::ResetAtSent {
+                error_code,
+                final_size,
+                reliable_size,
+                frame_acked: false,
+            } => Some(frame::ResetStreamAt {
+                id,
+                error_code,
+                // Both are within the limit that the peer sent as a varint
+                final_offset: VarInt(final_size),
+                reliable_size: VarInt(reliable_size),
+            }),
+            SendState::ResetAtSent { .. }
+            | SendState::Ready
+            | SendState::DataSent { .. }
+            | SendState::ResetSent { .. } => None,
+        }
+    }
+
+    /// Whether a `RESET_STREAM_AT` frame could be sent for stream `id`
+    pub(crate) fn can_send_reset_at(&self, id: StreamId) -> bool {
+        self.reset_at_frame(id).is_some()
+    }
+
     pub(in crate::connection) fn write_control_frames(
         &mut self,
         buf: &mut Vec<u8>,
@@ -70,28 +97,7 @@ impl StreamsState {
         stats: &mut FrameStats,
         max_size: usize,
     ) {
-        // RESET_STREAM
-        while buf.len() + frame::ResetStream::SIZE_BOUND < max_size {
-            let Some((id, error_code)) = pending.reset_stream.pop() else {
-                break;
-            };
-            let Some(stream) = self.send.get_mut(&id).and_then(|s| s.as_mut()) else {
-                continue;
-            };
-            trace!(stream = %id, "RESET_STREAM");
-            retransmits
-                .get_or_create()
-                .reset_stream
-                .push((id, error_code));
-            frame::ResetStream {
-                id,
-                error_code,
-                // The offset is within the limit that the peer sent as a varint
-                final_offset: VarInt(stream.offset()),
-            }
-            .encode(buf);
-            stats.reset_stream += 1;
-        }
+        self.write_reset_frames(buf, pending, retransmits, stats, max_size);
 
         // STOP_SENDING
         while buf.len() + frame::StopSending::SIZE_BOUND < max_size {
@@ -187,6 +193,58 @@ impl StreamsState {
         self.write_blocked_frames(buf, pending, retransmits, stats, max_size);
     }
 
+    fn write_reset_frames(
+        &self,
+        buf: &mut Vec<u8>,
+        pending: &mut Retransmits,
+        retransmits: &mut ThinRetransmits,
+        stats: &mut FrameStats,
+        max_size: usize,
+    ) {
+        // RESET_STREAM
+        while buf.len() + frame::ResetStream::SIZE_BOUND < max_size {
+            let Some((id, error_code)) = pending.reset_stream.pop() else {
+                break;
+            };
+            let Some(stream) = self.send.get(&id).and_then(|s| s.as_ref()) else {
+                continue;
+            };
+            trace!(stream = %id, "RESET_STREAM");
+            retransmits
+                .get_or_create()
+                .reset_stream
+                .push((id, error_code));
+            frame::ResetStream {
+                id,
+                error_code,
+                // The offset is within the limit that the peer sent as a varint
+                final_offset: VarInt(stream.offset()),
+            }
+            .encode(buf);
+            stats.reset_stream += 1;
+        }
+
+        // RESET_STREAM_AT
+        while buf.len() + frame::ResetStreamAt::SIZE_BOUND < max_size {
+            let Some(&id) = pending.reset_stream_at.keys().next() else {
+                break;
+            };
+            pending.reset_stream_at.remove(&id);
+            // The stream may have been reset since, or an earlier frame was acknowledged after all
+            let Some(frame) = self.reset_at_frame(id) else {
+                continue;
+            };
+            let reliable_size = frame.reliable_size.into_inner();
+            trace!(stream = %id, reliable_size, "RESET_STREAM_AT");
+            retransmits
+                .get_or_create()
+                .reset_stream_at
+                .insert(id, reliable_size);
+            frame.encode(buf);
+            stats.reset_stream_at += 1;
+        }
+    }
+
     fn write_blocked_frames(
         &mut self,
         buf: &mut Vec<u8>,
@@ -279,10 +337,9 @@ impl StreamsState {
                 continue;
             };
 
-            // Reset streams aren't removed from the pending list and still exist while the peer
-            // hasn't acknowledged the reset, but should not generate STREAM frames, so we need to
-            // check for them explicitly.
-            if stream.is_reset() {
+            // Streams that were reset aren't removed from the pending list and still exist while
+            // the peer hasn't acknowledged the reset, but have nothing or less to send.
+            if !stream.is_pending() {
                 continue;
             }
 
@@ -335,11 +392,13 @@ impl StreamsState {
         if stream.is_reset() {
             return;
         }
-        if !stream.is_pending() {
+        let was_pending = stream.is_pending();
+        // A stream that was reset does not end with a FIN any more
+        stream.fin_pending |= frame.fin && matches!(stream.state, SendState::DataSent { .. });
+        stream.pending.retransmit(frame.offsets);
+        if !was_pending && stream.is_pending() {
             self.pending.push_pending(frame.id, stream.priority);
         }
-        stream.fin_pending |= frame.fin;
-        stream.pending.retransmit(frame.offsets);
     }
 
     pub(crate) fn retransmit_all_for_0rtt(&mut self) {

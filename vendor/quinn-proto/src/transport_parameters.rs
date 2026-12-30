@@ -171,6 +171,9 @@ impl TransportParameters {
                 .datagram_receive_buffer_size
                 .map(|size| to_u16(size).into()),
             grease_quic_bit: endpoint_config.grease_quic_bit,
+            #[cfg(test)]
+            reset_stream_at: config.reset_stream_at,
+            #[cfg(not(test))]
             reset_stream_at: true,
             min_ack_delay: Some(VarInt(as_micros(TIMER_GRANULARITY))),
             grease_transport_parameter: Some(ReservedTransportParameter::random(rng)),

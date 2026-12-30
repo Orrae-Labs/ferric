@@ -187,6 +187,9 @@ impl Connection {
             for (id, _) in &retransmits.reset_stream {
                 self.streams.reset_acked(*id);
             }
+            for (&id, &reliable_size) in &retransmits.reset_stream_at {
+                self.streams.reset_at_acked(id, reliable_size);
+            }
         }
 
         for frame in info.stream_frames {

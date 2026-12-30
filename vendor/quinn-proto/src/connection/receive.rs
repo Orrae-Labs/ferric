@@ -616,7 +616,11 @@ impl Connection {
                 );
             }
             Frame::StopSending(frame::StopSending { id, error_code }) => {
-                self.streams.received_stop_sending(id, error_code)?;
+                let reset = self.streams.received_stop_sending(id, error_code)?;
+                self.spaces[SpaceId::Data]
+                    .pending
+                    .reset_stream
+                    .extend(reset);
             }
             Frame::RetireConnectionId { sequence } => {
                 self.process_retire_connection_id(now, sequence)?;
