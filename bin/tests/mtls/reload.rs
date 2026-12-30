@@ -915,7 +915,7 @@ fn hosts_without_an_http_port_are_validated() {
         (
             "",
             "basic_auth {\nusers {\nalice plaintext\n}\n}",
-            "must be a hashed value",
+            "not a hash of a supported algorithm",
         ),
         ("", "location /a {\nindex /index.php\n}", "`index`"),
     ]) {
