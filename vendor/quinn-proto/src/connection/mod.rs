@@ -752,6 +752,10 @@ impl Connection {
             } else {
                 // We can append/coalesce the next packet into the current
                 // datagram.
+                if ack_eliciting {
+                    let probes = &mut self.spaces[space_id].loss_probes;
+                    *probes = probes.saturating_sub(1);
+                }
                 // Finish current packet without adding extra padding
                 if let Some(builder) = builder_storage.take() {
                     builder.finish_and_track(now, self, sent_frames.take(), buf);
@@ -1275,7 +1279,15 @@ impl Connection {
                         self.path = prev;
                     }
                     self.path.challenge = None;
+                    self.timers.stop(Timer::PathChallenge);
                     self.refresh_reset_token();
+                    // The packets in flight on the previous path need it again
+                    self.set_loss_detection_timer(now);
+                }
+                Timer::PathChallenge => {
+                    if let Some(challenge) = &mut self.path.challenge {
+                        challenge.is_pending = true;
+                    }
                 }
                 Timer::Pacing => trace!("pacing timer expired"),
                 Timer::PushNewCid => {
@@ -1720,6 +1732,14 @@ impl Connection {
             _ => 2,
         };
         self.spaces[space].loss_probes = self.spaces[space].loss_probes.saturating_add(count);
+        // The peer may only have the keys of another space, or may have discarded those of this
+        // one (RFC 9002 section 6.2.4)
+        for other in SpaceId::iter().filter(|&other| other != space) {
+            let other = &mut self.spaces[other];
+            if other.crypto.is_some() && other.has_in_flight() {
+                other.loss_probes = other.loss_probes.max(1);
+            }
+        }
         self.pto_count = self.pto_count.saturating_add(1);
         self.set_loss_detection_timer(now);
     }
@@ -2686,6 +2706,8 @@ impl Connection {
 
         self.events.push_back(Event::Connected);
         self.state = State::Established;
+        // For a server, the handshake is confirmed now, so 1-RTT packets need the timer
+        self.set_loss_detection_timer(now);
         trace!("established");
         Ok(())
     }
@@ -3155,6 +3177,7 @@ impl Connection {
             }
             trace!("new path validated");
             self.timers.stop(Timer::PathValidation);
+            self.timers.stop(Timer::PathChallenge);
             self.path.challenge = None;
             if let Some((_, ref mut prev_path)) = self.prev_path {
                 prev_path.challenge = None;
@@ -3314,7 +3337,7 @@ impl Connection {
 
         if space_id == SpaceId::Data {
             self.write_ack_frequency(buf, &mut sent, pn);
-            self.write_path_frames(buf, &mut sent, max_size);
+            self.write_path_frames(now, buf, &mut sent, max_size);
         }
 
         if !is_0rtt {
@@ -3398,7 +3421,13 @@ impl Connection {
     }
 
     /// Writes the frames that validate the current path
-    fn write_path_frames(&mut self, buf: &mut Vec<u8>, sent: &mut SentFrames, max_size: usize) {
+    fn write_path_frames(
+        &mut self,
+        now: Instant,
+        buf: &mut Vec<u8>,
+        sent: &mut SentFrames,
+        max_size: usize,
+    ) {
         // PATH_CHALLENGE
         if buf.len() + 9 < max_size {
             // Transmit challenges with every outgoing frame on an unvalidated path
@@ -3414,6 +3443,9 @@ impl Connection {
                 buf.write(frame::FrameType::PATH_CHALLENGE);
                 buf.write(token);
                 self.stats.frame_tx.path_challenge += 1;
+                // This frame or its answer may get lost (RFC 9000 section 13.3)
+                self.timers
+                    .set(Timer::PathChallenge, now + self.pto(SpaceId::Data));
             }
         }
 
@@ -3836,6 +3868,12 @@ impl Connection {
         builder.pad_to(size);
         builder.finish(self, &mut buf);
         buf.as_slice().into()
+    }
+
+    /// The number of the packet that was sent last with 1-RTT or 0-RTT keys
+    #[cfg(test)]
+    pub(crate) const fn last_packet_number(&self) -> u64 {
+        self.spaces.data.next_packet_number - 1
     }
 
     #[cfg(test)]

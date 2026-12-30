@@ -512,6 +512,112 @@ fn stateless_reset_after_failed_migration() {
     );
 }
 
+/// RFC 9000 section 13.3: `PATH_CHALLENGE` frames are repeated until the answer arrives, also if
+/// the peer acknowledged their packet.
+#[test]
+fn path_challenge_is_repeated() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let (client_ch, server_ch) = pair.connect();
+    pair.drive();
+    let (now, address) = (pair.time, some_address(1));
+    let packet = pair
+        .client_conn_mut(client_ch)
+        .encode_packet(now, SpaceId::Data, PING, 1200);
+    deliver(&mut pair.server, now, address, packet);
+    let last_number = pair.server_conn_mut(server_ch).last_packet_number();
+    let mut acknowledgment = vec![0x02];
+    acknowledgment.write_var(last_number);
+    acknowledgment.extend([0, 0, 0]);
+    let packet =
+        pair.client_conn_mut(client_ch)
+            .encode_packet(now, SpaceId::Data, &acknowledgment, SMALL);
+    deliver(&mut pair.server, now, address, packet);
+    let conn = pair.server_conn_mut(server_ch);
+    assert_eq!(conn.bytes_in_flight(), 0);
+    assert_eq!(conn.stats().frame_tx.path_challenge, 2, "one for each path");
+    let time = pair.server.next_wakeup().unwrap();
+    pair.server.drive(time, address);
+    let conn = pair.server_conn_mut(server_ch);
+    assert_eq!(conn.remote_address(), address);
+    assert_eq!(conn.stats().frame_tx.path_challenge, 3);
+}
+
+/// RFC 9002 section 6.2: what is in flight has a timer, also after the peer seemed to move for a
+/// while.
+#[test]
+fn failed_migration_keeps_loss_detection() {
+    let _guard = subscribe();
+    let (mut pair, client_ch, server_ch) = connected_with_data();
+    let (client, victim, now) = (pair.client.addr, some_address(1), pair.time);
+    pair.server.drive(now, client);
+    assert!(bytes_to(client, &drain(&mut pair.server)) > 1200);
+    let packet = pair
+        .client_conn_mut(client_ch)
+        .encode_packet(now, SpaceId::Data, PING, SMALL);
+    deliver(&mut pair.server, now, victim, packet);
+    while pair.server_conn_mut(server_ch).remote_address() == victim {
+        let time = pair.server.next_wakeup().unwrap();
+        pair.server.drive(time, victim);
+        pair.time = time;
+    }
+    drain(&mut pair.server);
+    pair.server
+        .drive(pair.time + Duration::from_secs(1), client);
+    assert!(bytes_to(client, &drain(&mut pair.server)) > 0);
+}
+
+/// RFC 9002 section 6.2.1: with the end of the handshake, the packets that a server sent before
+/// get their timer.
+#[test]
+fn server_repeats_data_from_before_end_of_handshake() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    pair.begin_connect(client_config());
+    pair.drive_client();
+    let (now, client) = (pair.time, pair.client.addr);
+    pair.drive_server();
+    let server_ch = pair.server.assert_accept();
+    let stream = pair.server_streams(server_ch).open(Dir::Uni).unwrap();
+    pair.server_send(server_ch, stream)
+        .write(&vec![0; 100_000])
+        .unwrap();
+    pair.server.drive(now, client);
+    drain(&mut pair.server);
+    pair.drive_client();
+    pair.server.drive(now, client);
+    assert!(!pair.server_conn_mut(server_ch).is_handshaking());
+    drain(&mut pair.server);
+    pair.server.drive(now + Duration::from_secs(5), client);
+    assert!(bytes_to(client, &drain(&mut pair.server)) > 0);
+}
+
+/// RFC 9002 section 6.2.4: a probe also has data from the other packet number spaces, because the
+/// server may already have discarded the keys of the handshake.
+#[test]
+fn client_probes_with_all_keys() {
+    let _guard = subscribe();
+    let mut pair = Pair::default();
+    let client_ch = pair.begin_connect(client_config());
+    pair.drive_client();
+    pair.drive_server();
+    pair.drive_client();
+    pair.drive_server();
+    let server_ch = pair.server.assert_accept();
+    assert!(!pair.server_conn_mut(server_ch).is_handshaking());
+    // Neither the answer of the server nor the request arrives
+    pair.client.inbound.clear();
+    let stream = pair.client_streams(client_ch).open(Dir::Uni).unwrap();
+    pair.client_send(client_ch, stream).write(b"data").unwrap();
+    pair.client.drive(pair.time, pair.server.addr);
+    drain(&mut pair.client);
+    pair.time += Duration::from_secs(1);
+    pair.drive_client();
+    pair.server.drive(pair.time, pair.client.addr);
+    let stats = pair.server_conn_mut(server_ch).stats();
+    assert_ne!(stats.frame_rx.immediate_ack, 0);
+}
+
 fn close_code(conn: &mut Connection) -> Option<TransportErrorCode> {
     std::iter::from_fn(|| conn.poll()).find_map(|event| match event {
         Event::ConnectionLost {
