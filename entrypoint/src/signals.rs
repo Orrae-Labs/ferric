@@ -1,18 +1,16 @@
 //! The Unix signals that stop the server, reload its configuration and reopen its log files.
 
-#![cfg(unix)]
-
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use ferric_core::log_info;
-use ferric_core::shutdown::{ShutdownRequest, StopTime, request_reload, request_shutdown};
+use ferric_core::shutdown::{StopTime, request_reload};
 use nix::sys::signal::{SigSet, Signal};
 use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1};
 use signal_hook::iterator::Signals;
 
 use crate::daemon::PidFile;
+use crate::stop::stop_or_exit;
 
 const HANDLED_SIGNALS: [Signal; 5] = [
     Signal::SIGTERM,
@@ -21,9 +19,6 @@ const HANDLED_SIGNALS: [Signal; 5] = [
     Signal::SIGHUP,
     Signal::SIGUSR1,
 ];
-
-/// How long the server has to end after a second signal, before the process exits anyway.
-const FORCED_EXIT_DELAY: Duration = Duration::from_secs(2);
 
 /// The signals that arrive from now on. None is lost before [`listen`](Self::listen).
 #[must_use]
@@ -72,24 +67,14 @@ impl ReceivedSignals {
     }
 }
 
-#[expect(
-    clippy::exit,
-    reason = "a server that is stuck cannot return from `main`, and nothing is left to do for it"
-)]
 fn act_on(signal: i32, pid_file: Option<&PidFile>) {
     let name = Signal::try_from(signal).map_or("an unknown signal", Signal::as_str);
     match signal {
-        SIGTERM | SIGINT | SIGQUIT => match request_shutdown(StopTime::Configured) {
-            ShutdownRequest::Begun => log_info!("Received {name}, stopping"),
-            // No log message, because it can be what blocks the server.
-            ShutdownRequest::Hurried => {
-                std::thread::sleep(FORCED_EXIT_DELAY);
-                if let Some(pid_file) = pid_file {
-                    pid_file.remove();
-                }
-                std::process::exit(1);
+        SIGTERM | SIGINT | SIGQUIT => stop_or_exit(name, StopTime::Configured, || {
+            if let Some(pid_file) = pid_file {
+                pid_file.remove();
             }
-        },
+        }),
         SIGHUP => {
             request_reload();
             log_info!("Received {name}, reloading the configuration");

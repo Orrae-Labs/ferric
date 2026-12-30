@@ -234,13 +234,32 @@ fn serve(mut ferric: Command, config: &Path) -> Result<ExitCode, String> {
     Err(format!("Failed to execute ferric: {error}"))
 }
 
-#[cfg(not(unix))]
+/// Runs `ferric`, which gets the events of the console, too. This process outlives it, so that the
+/// temporary file is removed.
+#[cfg(windows)]
 fn serve(mut ferric: Command, _config: &Path) -> Result<ExitCode, String> {
+    let _ignored_until_ferric_ends = ignore_console_events()
+        .map_err(|error| format!("Failed to set up the handlers for console events: {error}"))?;
     let status = ferric
         .status()
         .map_err(|error| format!("Failed to execute ferric: {error}"))?;
     let code = status.code().and_then(|code| u8::try_from(code).ok());
     Ok(code.map_or(ExitCode::FAILURE, ExitCode::from))
+}
+
+/// Keeps the events of the console from ending this process until the returned value is dropped.
+/// Unlike an attribute of the process, that does not affect `ferric`.
+#[cfg(windows)]
+fn ignore_console_events() -> std::io::Result<impl Sized> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
+
+    Ok((
+        ctrl_c()?,
+        ctrl_break()?,
+        ctrl_close()?,
+        ctrl_logoff()?,
+        ctrl_shutdown()?,
+    ))
 }
 
 /// The name under which the process of [`remove_after_end`] runs, which no command line gives.

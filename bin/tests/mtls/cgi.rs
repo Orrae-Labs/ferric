@@ -256,3 +256,30 @@ fn a_program_does_not_outlive_the_server() {
         drop(client);
     }
 }
+
+// Requirement: the same if the second signal comes while the server waits for the program to exit,
+// however long that took so far.
+#[test]
+fn a_second_signal_kills_a_program_that_was_asked_to_exit() {
+    let lab = Lab::new();
+    let root = lab.path().join("www");
+    add_program(&root, "endless.sh", ENDLESS);
+    let port = free_port();
+    let config = format!(
+        "{{\nshutdown_timeout \"0s\"\ntcp {{\nlisten \"0.0.0.0\"\n}}\n}}\n\
+         *:{port} {{\nroot \"{}\"\ncgi\n}}\n",
+        root.display()
+    );
+    let mut ferric = Ferric::start(lab.path(), "edge", port, &config);
+    let (_client, _output, processes) = begin_endless(port, "stay");
+    ferric.stop();
+    wait_until("the program is asked to exit", || {
+        root.join("cgi-bin/terminated").exists()
+    });
+    // Longer than the hooks get after the second signal.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert!(!ferric.has_ended());
+    ferric.stop();
+    assert_eq!(ferric.exit_status().code(), Some(0), "{}", ferric.log());
+    assert!(!processes.iter().copied().any(is_running));
+}

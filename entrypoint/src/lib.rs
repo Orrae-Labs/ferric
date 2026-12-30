@@ -11,13 +11,17 @@
 //! ```
 
 mod cli;
+#[cfg(windows)]
+mod console_events;
 #[cfg(unix)]
 mod daemon;
 mod panic;
 #[cfg(windows)]
 mod service;
+#[cfg(unix)]
 mod signals;
 mod stop;
+mod supervisor;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write as _;
@@ -55,6 +59,7 @@ use tikv_jemallocator::Jemalloc;
 use crate::cli::WinServiceCommands;
 use crate::cli::{Cli, Commands, ConfigSource, parse_config_params};
 use crate::panic::install_panic_hook;
+use crate::supervisor::Supervisor;
 
 /// A configuration validator registered by a module loader.
 type ConfigValidator = Box<dyn ferric_core::config::validator::ConfigurationValidator>;
@@ -287,7 +292,9 @@ fn main_inner(loaders: Vec<Box<dyn ModuleLoader>>) -> Result<(), EntrypointError
             init_logger(verbose)?;
             #[cfg(unix)]
             signals::ReceivedSignals::begin()?.listen(None)?;
-            run(&config, loaders, &|| {})?;
+            #[cfg(windows)]
+            console_events::ConsoleEvents::begin()?.listen()?;
+            run(&config, loaders, &())?;
         }
         #[cfg(unix)]
         Commands::Daemon {
@@ -365,7 +372,7 @@ fn run_daemon(
     signals.listen(pid_file.clone())?;
 
     log_info!("Starting web server as daemon...");
-    let result = run(config, loaders, &|| {});
+    let result = run(config, loaders, &());
     // The thread for signals has the file, too.
     if let Some(pid_file) = pid_file {
         pid_file.remove();
@@ -827,11 +834,11 @@ fn print_validation_result(
     Ok(())
 }
 
-/// Runs the server until it is told to shut down. Calls `on_started` once it serves clients.
+/// Runs the server until it is told to shut down, and tells `supervisor` about it.
 pub(crate) fn run(
     config: &ConfigSource,
     mut loaders: Vec<Box<dyn ModuleLoader>>,
-    on_started: &dyn Fn(),
+    supervisor: &dyn Supervisor,
 ) -> Result<(), EntrypointError> {
     let mut config_registry = ConfigAdapterRegistry::new();
     let mut registry_builder = RegistryBuilder::new();
@@ -861,7 +868,7 @@ pub(crate) fn run(
         &global_validator_registry,
         &per_protocol_validator_registry,
         &std::rc::Rc::new(scoped_validator_registry),
-        on_started,
+        supervisor,
     )?;
 
     Ok(())
@@ -1082,7 +1089,7 @@ fn load_modules(
     global_validator_registry: &[ConfigValidator],
     per_protocol_validator_registry: &PerProtocolValidators,
     scoped_validator_registry: &ScopedValidators,
-    on_started: &dyn Fn(),
+    supervisor: &dyn Supervisor,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // FIXME: the loop phase is encoded by these two Options (both None before
     // the first load, both Some once running), so the mixed states are
@@ -1123,10 +1130,8 @@ fn load_modules(
                 }
 
                 let start_error = start_modules(modules, runtime, first_time)?;
-                if first_time {
-                    on_started();
-                }
                 record_successful_load(metadata, first_time, start_error.clone());
+                supervisor.ready(start_error.as_deref());
                 reload_state.1.set_state(start_error);
 
                 (runtime, new_watcher, watcher.take())
@@ -1144,6 +1149,7 @@ fn load_modules(
                     }
 
                     reload_state.1.set_state(Some(e.to_string()));
+                    supervisor.ready(Some(&e.to_string()));
 
                     (runtime, watcher, None)
                 }
@@ -1181,6 +1187,7 @@ fn load_modules(
         if shutdown {
             break;
         }
+        supervisor.reloading();
         ferric_core::admin::ADMIN_METRICS
             .reloads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1190,7 +1197,7 @@ fn load_modules(
         }
     }
     if let Some(runtime) = runtime {
-        stop::stop(runtime, shutdown_timeout);
+        stop::stop(runtime, shutdown_timeout, supervisor);
     }
     Ok(())
 }

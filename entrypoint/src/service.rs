@@ -7,13 +7,18 @@ use std::time::Duration;
 
 use crate::EntrypointError;
 use crate::cli::ConfigSource;
+use crate::console_events::STOP_TIME_BEFORE_KILL;
+use crate::supervisor::Supervisor;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::logging::LogLevel;
 use ferric_core::shutdown::{StopTime, request_reload, request_shutdown};
 use windows_service::{
     define_windows_service,
-    service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceStatus, ServiceType},
-    service_control_handler::{self, ServiceControlHandlerResult},
+    service::{
+        ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
+        ServiceType,
+    },
+    service_control_handler::{self, ServiceControlHandlerResult, ServiceStatusHandle},
     service_dispatcher,
 };
 
@@ -73,6 +78,67 @@ pub(crate) fn run_service(
     Ok(())
 }
 
+/// Tells the service control manager about the server.
+struct ServiceStatusReporter {
+    handle: ServiceStatusHandle,
+}
+
+impl ServiceStatusReporter {
+    /// # Errors
+    ///
+    /// Returns an error if the service control manager refuses the status.
+    fn report(&self, state: ServiceState, wait_hint: Duration) -> windows_service::Result<()> {
+        self.send(state, wait_hint, ServiceExitCode::NO_ERROR)
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error if the service control manager refuses the status.
+    fn report_end(&self, exit_code: ServiceExitCode) -> windows_service::Result<()> {
+        self.send(ServiceState::Stopped, Duration::ZERO, exit_code)
+    }
+
+    fn send(
+        &self,
+        current_state: ServiceState,
+        wait_hint: Duration,
+        exit_code: ServiceExitCode,
+    ) -> windows_service::Result<()> {
+        self.handle.set_service_status(ServiceStatus {
+            service_type: ServiceType::OWN_PROCESS,
+            current_state,
+            controls_accepted: if current_state == ServiceState::Running {
+                ServiceControlAccept::STOP
+                    | ServiceControlAccept::SHUTDOWN
+                    | ServiceControlAccept::PARAM_CHANGE
+            } else {
+                ServiceControlAccept::empty()
+            },
+            exit_code,
+            checkpoint: 0,
+            wait_hint,
+            process_id: None,
+        })
+    }
+}
+
+impl Supervisor for ServiceStatusReporter {
+    fn ready(&self, _reload_error: Option<&str>) {
+        if let Err(error) = self.report(ServiceState::Running, Duration::ZERO) {
+            ferric_core::log_error!("Cannot report that the service runs: {error}");
+        }
+    }
+
+    /// The service serves clients meanwhile, and Windows has no status for this.
+    fn reloading(&self) {}
+
+    fn stopping(&self, limit: Duration) {
+        if let Err(error) = self.report(ServiceState::StopPending, limit) {
+            ferric_core::log_error!("Cannot report that the service stops: {error}");
+        }
+    }
+}
+
 fn service_main(_arguments: Vec<std::ffi::OsString>) {
     if let Err(e) = run_service_impl() {
         ferric_core::log_error!("The {SERVICE_NAME} service failed: {e}");
@@ -80,13 +146,16 @@ fn service_main(_arguments: Vec<std::ffi::OsString>) {
 }
 
 fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
-    use windows_service::service::ServiceState;
-
     let event_handler = move |control_event| -> ServiceControlHandlerResult {
         match control_event {
             ServiceControl::Stop => {
                 ferric_core::log_debug!("Service stop signal received");
                 request_shutdown(StopTime::Configured);
+                ServiceControlHandlerResult::NoError
+            }
+            ServiceControl::Shutdown => {
+                ferric_core::log_debug!("The system shuts down");
+                request_shutdown(STOP_TIME_BEFORE_KILL);
                 ServiceControlHandlerResult::NoError
             }
             ServiceControl::ParamChange => {
@@ -103,7 +172,6 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
             | ServiceControl::NetBindRemove
             | ServiceControl::Pause
             | ServiceControl::Preshutdown
-            | ServiceControl::Shutdown
             | ServiceControl::HardwareProfileChange(_)
             | ServiceControl::PowerEvent(_)
             | ServiceControl::SessionChange(_)
@@ -114,39 +182,13 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let status_handle = service_control_handler::register(SERVICE_NAME, event_handler)?;
-
-    let set_state = |current_state, exit_code| {
-        let is_running = current_state == ServiceState::Running;
-        status_handle.set_service_status(ServiceStatus {
-            service_type: ServiceType::OWN_PROCESS,
-            current_state,
-            controls_accepted: if is_running {
-                ServiceControlAccept::STOP | ServiceControlAccept::PARAM_CHANGE
-            } else {
-                ServiceControlAccept::empty()
-            },
-            exit_code,
-            checkpoint: 0,
-            wait_hint: if current_state == ServiceState::StartPending {
-                START_TIMEOUT
-            } else {
-                Duration::ZERO
-            },
-            process_id: None,
-        })
+    let status = ServiceStatusReporter {
+        handle: service_control_handler::register(SERVICE_NAME, event_handler)?,
     };
-
-    let result = set_state(ServiceState::StartPending, ServiceExitCode::NO_ERROR)
+    let result = status
+        .report(ServiceState::StartPending, START_TIMEOUT)
         .map_err(|error| EntrypointError::Failed(Box::new(error)))
-        .and_then(|()| {
-            serve(&|| {
-                ferric_core::log_info!("{SERVICE_NAME} service started");
-                if let Err(error) = set_state(ServiceState::Running, ServiceExitCode::NO_ERROR) {
-                    ferric_core::log_error!("Cannot report that the service runs: {error}");
-                }
-            })
-        });
+        .and_then(|()| serve(&status));
     // The process can end as soon as the service is reported as stopped, so the log comes first.
     let exit_code = match &result {
         Ok(()) => {
@@ -158,13 +200,13 @@ fn run_service_impl() -> Result<(), Box<dyn std::error::Error>> {
             ServiceExitCode::ServiceSpecific(1)
         }
     };
-    set_state(ServiceState::Stopped, exit_code)?;
+    status.report_end(exit_code)?;
 
     Ok(())
 }
 
 /// Runs the server with what [`run_service`] left in [`LAUNCH`].
-fn serve(on_started: &dyn Fn()) -> Result<(), EntrypointError> {
+fn serve(status: &ServiceStatusReporter) -> Result<(), EntrypointError> {
     let launch = LAUNCH
         .lock()
         .take()
@@ -180,7 +222,7 @@ fn serve(on_started: &dyn Fn()) -> Result<(), EntrypointError> {
         }
     }
 
-    crate::run(&launch.config, launch.loaders, on_started)
+    crate::run(&launch.config, launch.loaders, status)
 }
 
 #[expect(

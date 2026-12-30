@@ -13,6 +13,7 @@
 //! A task that belongs to one configuration takes [`CONFIGURATION_TOKEN`] while
 //! that configuration loads, and ends when the token is cancelled.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
@@ -35,10 +36,18 @@ static HURRY_TOKEN: LazyLock<CancellationToken> = LazyLock::new(CancellationToke
 /// [`HURRY_TOKEN`].
 static ABORT_TOKEN: LazyLock<CancellationToken> = LazyLock::new(|| HURRY_TOKEN.child_token());
 
+/// Whether [`ABORT_TOKEN`] is cancelled. Connections ask at every write, and the token has a lock.
+static IS_ABORTED: AtomicBool = AtomicBool::new(false);
+
 static CLIENT_WORK: LazyLock<TaskTracker> = LazyLock::new(TaskTracker::new);
 
-/// The [`StopTime`] of the first request to stop.
-static STOP_TIME: OnceLock<StopTime> = OnceLock::new();
+/// The first request to stop.
+static STOP_REQUEST: OnceLock<StopRequest> = OnceLock::new();
+
+struct StopRequest {
+    time: StopTime,
+    at: Instant,
+}
 
 /// How long the work for clients may go on after a stop is requested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,22 +70,36 @@ pub enum ShutdownRequest {
 /// Stops the server. The first request lets the work for clients end by itself, and
 /// any further one breaks it off.
 pub fn request_shutdown(time: StopTime) -> ShutdownRequest {
-    if STOP_TIME.set(time).is_ok() {
+    let request = StopRequest {
+        time,
+        at: Instant::now(),
+    };
+    if STOP_REQUEST.set(request).is_ok() {
         SHUTDOWN_TOKEN.cancel();
         ShutdownRequest::Begun
     } else {
+        IS_ABORTED.store(true, Ordering::Release);
         HURRY_TOKEN.cancel();
         ShutdownRequest::Hurried
     }
 }
 
-/// How long the work for clients may go on, if the configuration allows `configured`.
+/// How long the work for clients may go on after the request to stop, if the configuration
+/// allows `configured`.
 #[must_use]
 pub fn drain_time(configured: Duration) -> Duration {
-    match STOP_TIME.get() {
-        Some(StopTime::AtMost(limit)) => configured.min(*limit),
+    match STOP_REQUEST.get().map(|request| request.time) {
+        Some(StopTime::AtMost(limit)) => configured.min(limit),
         Some(StopTime::Configured) | None => configured,
     }
+}
+
+/// How long ago the first request to stop was, or zero if there was none.
+#[must_use]
+pub fn time_since_request() -> Duration {
+    STOP_REQUEST
+        .get()
+        .map_or(Duration::ZERO, |request| request.at.elapsed())
 }
 
 #[must_use]
@@ -114,12 +137,14 @@ pub async fn client_work_finished() {
 
 /// Makes the work for clients break off. Only the end of the server calls this.
 pub fn abort_client_work() {
+    IS_ABORTED.store(true, Ordering::Release);
     ABORT_TOKEN.cancel();
 }
 
+/// Whether the work for clients has to break off. This is cheap enough for every write.
 #[must_use]
 pub fn is_client_work_aborted() -> bool {
-    ABORT_TOKEN.is_cancelled()
+    IS_ABORTED.load(Ordering::Acquire)
 }
 
 /// Resolves once the work for clients has to break off. A client may not take what
@@ -301,7 +326,9 @@ static EXIT_HOOKS: parking_lot::Mutex<Vec<ExitHook>> = parking_lot::Mutex::new(V
 
 /// How long the hooks of [`before_exit`] may take in total.
 const EXIT_HOOKS_TIMEOUT: Duration = Duration::from_millis(3500);
-/// The same once the stop has to hurry.
+/// The same if the system ends the process soon, see [`StopTime::AtMost`].
+const LIMITED_EXIT_HOOKS_TIMEOUT: Duration = Duration::from_millis(2500);
+/// How long they may take once the stop has to hurry, from then on.
 const HURRIED_EXIT_HOOKS_TIMEOUT: Duration = Duration::from_millis(500);
 /// How often a wait for the hooks looks whether it has to hurry.
 const HURRY_CHECK_INTERVAL: Duration = Duration::from_millis(20);
@@ -315,8 +342,11 @@ pub fn before_exit(hook: impl FnOnce() + Send + 'static) {
     EXIT_HOOKS.lock().push(Box::new(hook));
 }
 
-/// Runs the hooks of [`before_exit`]. Only the end of the server calls this.
+/// Runs the hooks of [`before_exit`]. Only the end of the server calls this. If it runs them
+/// already, this waits for the end of that.
 pub fn run_exit_hooks() {
+    static RUNNING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _running = RUNNING.lock();
     let hooks = std::mem::take(&mut *EXIT_HOOKS.lock());
     let start = Instant::now();
     // Every hook holds a sender until it ends.
@@ -334,17 +364,23 @@ pub fn run_exit_hooks() {
         }
     }
     drop(sender);
+    let mut hurried_at = None;
     loop {
         match ended.recv_timeout(HURRY_CHECK_INTERVAL) {
             Ok(()) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        let limit = if is_hurry_requested() {
-            HURRIED_EXIT_HOOKS_TIMEOUT
-        } else {
-            EXIT_HOOKS_TIMEOUT
+        // A hook needs some time after it sees the hurry, for example to kill a program.
+        if hurried_at.is_none() && is_hurry_requested() {
+            hurried_at = Some(Instant::now());
+        }
+        let limit = match STOP_REQUEST.get().map(|request| request.time) {
+            Some(StopTime::AtMost(_)) => LIMITED_EXIT_HOOKS_TIMEOUT,
+            Some(StopTime::Configured) | None => EXIT_HOOKS_TIMEOUT,
         };
-        if start.elapsed() >= limit {
+        if start.elapsed() >= limit
+            || hurried_at.is_some_and(|at| at.elapsed() >= HURRIED_EXIT_HOOKS_TIMEOUT)
+        {
             crate::log_warn!("Some tasks did not end in time before the end of the server");
             return;
         }

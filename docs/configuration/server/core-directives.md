@@ -142,6 +142,12 @@ The admin API and the Prometheus endpoint stay available until step 5. `/health`
 
 `SIGHUP` reloads the configuration. Several of them in a short time count as one, and Ferric always ends up with the last version of the configuration. While Ferric stops, it does not reload.
 
+On Windows, these events stop Ferric in the same way:
+
+- Ctrl+C and Ctrl+Break in the console. A second one skips the rest of the waiting.
+- The stop of the Windows service.
+- The end of the console window, a logoff and the shutdown of the system. Windows ends the process about 5 seconds later, so clients get at most one second, whatever `shutdown_timeout` says.
+
 ## Network and listeners
 
 The global `tcp` block holds these directives. There can be only one, so put all of them in it.

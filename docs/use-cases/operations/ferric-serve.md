@@ -104,5 +104,5 @@ Compression is on by default.
 
 1. Builds a temporary Ferric configuration from the command-line options.
 2. Writes the configuration to a temporary file.
-3. Runs Ferric with that configuration. On Unix, Ferric replaces the `ferric-serve` process, so signals such as `SIGTERM` reach it.
+3. Runs Ferric with that configuration. On Unix, Ferric replaces the `ferric-serve` process, so signals such as `SIGTERM` reach it. On Windows, Ctrl+C stops Ferric, and `ferric-serve` ends after it.
 4. Removes the temporary file when Ferric has ended.
