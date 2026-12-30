@@ -44,10 +44,7 @@ Fixed and refuted entries are deleted from this list, so the counts below only s
 
 ### ferron-observability-otlp
 
-- `modules/observability-otlp/src/lib.rs:621` (medium confidence): `.ok()` discards the error. `event_sink` is the only channel through which `TracePipelineEntry::init`, `LogPipelineEntry::init` and `MetricPipelineEntry::init` report a failed transport (bad endpoint URI, bad authorization header, unsupported protocol). When this call fails, a misconfigured OTLP exporter drops all telemetry with no log line.
 - `modules/observability-otlp/build.rs:38` (medium confidence): `main` already returns `BuildResult`. An expected failure (a missing submodule) is a panic instead of an error return.
-- `modules/observability-otlp/src/pipeline/logs.rs:264` (medium confidence): The JoinHandle is dropped, which detaches the exporter task. A separate oneshot is hand-rolled to learn when it finishes, and wait_done's comment has to explain that an Err means 'panicked or was aborted', which the JoinHandle would report directly. Dropping a LogPipeline without cancelling the token leaves the task running with nothing able to abort it. The same pattern is in traces.rs:248 and metrics/mod.rs:857.
-- `modules/observability-otlp/src/transport/http_client.rs:20` (high confidence): CertificateResult can hold loaded certs and errors at the same time. load_certs_from_paths_internal keeps going after a bad file and pushes the error, so both vectors can be non-empty (rustls-native-certs-0.8.5/src/lib.rs:159-187 pem_error/io_error push, :240-257 loop over file and dirs). The first guard arm takes any result with an error and drops every cert that did load. Failure scenario: SSL_CERT_DIR holds one unreadable or bad PEM file next to a private CA. Every native cert is discarded, only webpki-roots stay, and OTLP export to a collector signed by that private CA fails TLS verification. The only trace is a warn line.
 
 ### ferron-ocsp-stapler
 

@@ -3,6 +3,7 @@ use std::marker::PhantomData;
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
+use ferric_observability::log_output::with_causes;
 use http::{HeaderValue, StatusCode, Uri};
 use http_body_util::Full;
 use prost::Message;
@@ -11,7 +12,7 @@ use super::client::{
     ExportFailure, ExportResponse, ExportResult, FailureReason, MAX_REQUEST_SIZE,
     MAX_RESPONSE_SIZE, RequestCompression, RetryConfig, TransportFailure, retry_with_backoff,
 };
-use super::http_client::{ClientError, HyperOtelClient, is_certificate_refused};
+use super::http_client::{ClientError, HyperOtelClient, refused_certificate};
 use super::json::request_to_json;
 use super::signal::Signal;
 
@@ -198,16 +199,18 @@ impl<S: Signal> HttpSignal<S> {
                         ));
                     }
                     ClientError::Timeout => TransportFailure::Timeout,
-                    ClientError::Request(error) if is_certificate_refused(&error) => {
-                        return ExportResult::Failure(ExportFailure::Permanent(
-                            FailureReason::CertificateRefused,
-                        ));
+                    ClientError::Request(error) => {
+                        if let Some(detail) = refused_certificate(&error) {
+                            return ExportResult::Failure(ExportFailure::Permanent(
+                                FailureReason::CertificateRefused { detail },
+                            ));
+                        }
+                        TransportFailure::Request {
+                            detail: with_causes(&error),
+                        }
                     }
-                    ClientError::Request(error) => TransportFailure::Request {
-                        detail: error.to_string(),
-                    },
                     ClientError::Body(error) => TransportFailure::ResponseBody {
-                        detail: error.to_string(),
+                        detail: with_causes(&*error),
                     },
                 };
                 return ExportResult::Failure(ExportFailure::Retryable {
@@ -745,6 +748,50 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 
+    // Requirement: the reason of a failure names its cause, for each protocol.
+    #[tokio::test]
+    async fn a_failure_names_its_cause() {
+        let reason = |result| match result {
+            ExportResult::Failure(failure) => failure.reason().to_string(),
+            ExportResult::Success | ExportResult::PartialSuccess { .. } => panic!("no failure"),
+        };
+        let request = sample_trace_request();
+        let retry = RetryConfig {
+            max_attempts: 1,
+            ..test_retry()
+        };
+        let compression = RequestCompression::Identity;
+        let http = |address| {
+            let endpoint = format!("http://{address}").parse().unwrap();
+            let encoding = HttpEncoding::Protobuf;
+            HttpSignal::<TracesSignal>::new(endpoint, encoding, false, None, compression).unwrap()
+        };
+
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = closed.local_addr().unwrap();
+        drop(closed);
+        let endpoint = format!("http://{address}").parse().unwrap();
+        let grpc = GrpcSignal::<TracesSignal>::new(endpoint, false, None, compression).unwrap();
+        for result in [
+            http(address).export(&request, &retry).await,
+            grpc.export(&request, &retry).await,
+        ] {
+            let reason = reason(result);
+            assert!(reason.contains("refused"), "{reason}");
+        }
+
+        let address = spawn_http_server(Arc::new(|_| {
+            let mut response = http::Response::new(Full::new(Bytes::from("bad\ntoken")));
+            *response.status_mut() = StatusCode::UNAUTHORIZED;
+            response
+        }))
+        .await;
+        assert_eq!(
+            reason(http(address).export(&request, &retry).await),
+            r#"the receiver answered with the status 401 Unauthorized: "bad\ntoken""#
+        );
+    }
+
     // Requirement: OTLP specification, "OTLP/HTTP Response" and "OTLP/gRPC Response": only
     // transient errors are retried. A certificate that the client does not trust is none.
     #[tokio::test]
@@ -784,8 +831,11 @@ mod tests {
         .unwrap();
         let grpc = GrpcSignal::<TracesSignal>::new(endpoint, false, None, compression).unwrap();
         let request = sample_trace_request();
-        let refused =
-            ExportResult::Failure(ExportFailure::Permanent(FailureReason::CertificateRefused));
+        let refused = ExportResult::Failure(ExportFailure::Permanent(
+            FailureReason::CertificateRefused {
+                detail: "invalid peer certificate: UnknownIssuer".to_owned(),
+            },
+        ));
         assert_eq!(http.export(&request, &test_retry()).await, refused);
         assert_eq!(connections.load(Ordering::SeqCst), 1);
         assert_eq!(grpc.export(&request, &test_retry()).await, refused);

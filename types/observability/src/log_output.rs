@@ -111,6 +111,22 @@ pub fn format_log_event(
         .ok_or_else(|| FormatError::NoOutput(name.to_owned()))
 }
 
+/// The message of `error`, followed by those of its causes. Errors of HTTP clients
+/// leave the cause out of their own message, such as a refused connection.
+#[must_use]
+pub fn with_causes(error: &(dyn Error + 'static)) -> String {
+    let mut text = error.to_string();
+    for cause in std::iter::successors(error.source(), |&cause| cause.source()) {
+        let message = cause.to_string();
+        // Some errors, such as `io::Error`, already show their cause.
+        if !text.ends_with(&message) {
+            text.push_str(": ");
+            text.push_str(&message);
+        }
+    }
+    text
+}
+
 /// How long the same failure is not reported again.
 const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 

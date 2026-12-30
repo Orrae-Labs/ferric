@@ -21,7 +21,8 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Once};
 
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::convert::{build_resource, build_scope};
@@ -30,7 +31,7 @@ use crate::proto::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, Scop
 use crate::proto::opentelemetry::proto::resource::v1::Resource;
 use crate::transport::client::{ExportResult, OtlpTransport};
 
-use super::BatchConfig;
+use super::{BatchConfig, ExportRunner, wait_for_task};
 
 /// The instrumentation scope a log record is reported under.
 #[derive(Clone, Copy, Debug)]
@@ -92,6 +93,7 @@ impl LogBuffer {
         let records = &self.inner.records;
         if records.push((scope, record)).is_err() {
             self.record_dropped(1);
+            warn_full();
             return false;
         }
         self.inner.notify.notify_one();
@@ -127,18 +129,17 @@ impl LogBuffer {
         ferric_core::admin::ADMIN_METRICS
             .observability_events_dropped
             .fetch_add(n, Ordering::Relaxed);
-        warn_once();
     }
 }
 
 static DROPPED_RECORDS: Once = Once::new();
 
 #[inline]
-fn warn_once() {
+fn warn_full() {
     DROPPED_RECORDS.call_once(|| {
         ferric_core::log_warn!(
-            "OTLP log records dropped (`otlp` observability backend). \
-        This may be caused by a full buffer or a failing OTLP receiver."
+            "OTLP log records dropped (`otlp` observability backend), \
+             because too many wait for an export."
         );
     });
 }
@@ -171,6 +172,7 @@ struct BatchLogExporter {
     exporter: Arc<dyn LogExporter>,
     resource: Resource,
     config: BatchConfig,
+    runner: ExportRunner,
 }
 
 impl BatchLogExporter {
@@ -178,7 +180,7 @@ impl BatchLogExporter {
     /// is empty. Used on interval ticks, on batch-size triggers, and on
     /// shutdown drain.
     #[inline]
-    async fn flush(&self) {
+    async fn flush(&mut self) {
         loop {
             let records = self.buffer.drain_batch(self.config.batch_size);
             if records.is_empty() {
@@ -192,7 +194,7 @@ impl BatchLogExporter {
     /// counting it on persistent failure or when the export timeout
     /// elapses.
     #[inline]
-    async fn export(&self, records: Vec<TaggedRecord>) {
+    async fn export(&mut self, records: Vec<TaggedRecord>) {
         let mut grouped: BTreeMap<&'static str, Vec<LogRecord>> = BTreeMap::new();
         let mut count: u64 = 0;
         for (scope, record) in records {
@@ -214,22 +216,15 @@ impl BatchLogExporter {
                 ..Default::default()
             }],
         };
-        let result = tokio::time::timeout(
-            self.config.export_timeout,
-            self.exporter.export_logs(&request),
-        )
-        .await;
-        match result {
-            Ok(ExportResult::Success | ExportResult::PartialSuccess { .. }) => {}
-            Ok(ExportResult::Failure(_)) | Err(_) => {
-                self.buffer.record_dropped(count);
-            }
+        let is_accepted = self.runner.run(self.exporter.export_logs(&request)).await;
+        if !is_accepted {
+            self.buffer.record_dropped(count);
         }
     }
 
     /// Run until cancellation, then drain the buffer before returning.
     #[inline]
-    async fn run(self, cancel: CancellationToken) {
+    async fn run(mut self, cancel: CancellationToken) {
         let mut interval = tokio::time::interval(self.config.interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -248,14 +243,14 @@ impl BatchLogExporter {
 }
 
 /// Handle to a spawned batch log exporter: the shared buffer (for the event
-/// loop to push into) and a completion signal for shutdown draining.
+/// loop to push into) and its task.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct LogPipeline {
     pub(crate) buffer: LogBuffer,
-    done: oneshot::Receiver<()>,
+    task: JoinHandle<()>,
 }
 
 impl LogPipeline {
@@ -267,30 +262,27 @@ impl LogPipeline {
         config: BatchConfig,
     ) -> Self {
         let buffer = LogBuffer::new(config.queue_capacity);
-        let (done_tx, done_rx) = oneshot::channel();
         let task = BatchLogExporter {
             buffer: buffer.clone(),
             exporter,
             resource: build_resource(service_name),
+            runner: ExportRunner::new("so log records are lost", config.export_timeout),
             config,
         };
-        tokio::spawn(async move {
-            task.run(cancel).await;
-            // The receiver is gone only when nobody waits for the drain.
-            let _receiver_gone = done_tx.send(());
-        });
         Self {
             buffer,
-            done: done_rx,
+            task: tokio::spawn(task.run(cancel)),
         }
     }
 
     /// Wait for the exporter task to finish its shutdown drain.
     #[inline]
     pub(crate) async fn wait_done(self) {
-        // An error means the task ended without signalling (it panicked or
-        // was aborted); either way it is done.
-        let _task_ended_without_signal = self.done.await;
+        wait_for_task(self.task).await;
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.task.is_finished()
     }
 }
 
@@ -302,7 +294,7 @@ mod tests {
 
     use super::*;
     use crate::transport::client::{ExportFailure, FailureReason, TransportFailure};
-    use tokio::sync::Mutex;
+    use tokio::sync::{Mutex, oneshot};
 
     use crate::convert::{any_string, build_log_record};
     use ferric_observability::{LogAttributeValue, LogEvent, LogLevel};

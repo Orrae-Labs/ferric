@@ -290,15 +290,20 @@ If the collector rejects a part of a batch, or accepts it with a warning, Ferric
 
 Logs and traces of a batch that Ferric gives up are lost. Metrics are cumulative, so the next export contains them. While exports fail, up to 2048 finished log records and 2048 finished spans wait, and Ferric drops new ones after that.
 
+When Ferric stops, it exports what is left. It waits up to 5 seconds for this, so with a collector that can't be reached a stop can take that long.
+
 ## Export error logs
 
-Each provider logs a warning when an export error occurs:
+Ferric writes the reason of a failed export to its own log, not to the `observability` backends:
 
-| Summary                     | Level | Attributes                              |
-| --------------------------- | ----- | --------------------------------------- |
-| Error with logs provider    | WARN  | `error.message` (string): error details |
-| Error with metrics provider | WARN  | `error.message` (string): error details |
-| Error with traces provider  | WARN  | `error.message` (string): error details |
+| Message                                                               | Level | Meaning                                                                       |
+| --------------------------------------------------------------------- | ----- | ----------------------------------------------------------------------------- |
+| `OTLP export failed, so log records are lost: <reason>`               | ERROR | Ferric gave up a batch of logs. For traces, the message says `spans`          |
+| `OTLP export failed, the next one has these metrics too: <reason>`    | ERROR | The collector did not get the metrics of one interval                         |
+| `OTLP log records dropped`                                            | WARN  | Too many log records wait for an export. For traces, it says `trace spans`    |
+| `OTLP cannot export <signal>, because the exporter could not be set up: <reason>` | ERROR | Nothing is exported for this signal until the `otlp` block changes |
+
+The reason has the cause, such as a refused connection, an untrusted certificate, or the status and the start of the response of the collector. Ferric logs the same failure at most once a minute.
 
 ## Best practices
 

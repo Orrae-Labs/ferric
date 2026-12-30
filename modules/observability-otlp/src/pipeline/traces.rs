@@ -17,7 +17,8 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Once};
 
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::convert::{build_resource, build_scope};
@@ -27,7 +28,7 @@ use crate::proto::opentelemetry::proto::resource::v1::Resource;
 use crate::proto::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span};
 use crate::transport::client::{ExportResult, OtlpTransport};
 
-use super::BatchConfig;
+use super::{BatchConfig, ExportRunner, wait_for_task};
 
 /// Bounded queue of finished spans.
 ///
@@ -65,6 +66,7 @@ impl TraceBuffer {
         let spans = &self.inner.spans;
         if spans.push(span).is_err() {
             self.record_dropped(1);
+            warn_full();
             return false;
         }
         self.inner.notify.notify_one();
@@ -100,18 +102,17 @@ impl TraceBuffer {
         ferric_core::admin::ADMIN_METRICS
             .observability_events_dropped
             .fetch_add(n, Ordering::Relaxed);
-        warn_once();
     }
 }
 
 static DROPPED_SPANS: Once = Once::new();
 
 #[inline]
-fn warn_once() {
+fn warn_full() {
     DROPPED_SPANS.call_once(|| {
         ferric_core::log_warn!(
-            "OTLP trace spans dropped (`otlp` observability backend). \
-        This may be caused by a full buffer or a failing OTLP receiver."
+            "OTLP trace spans dropped (`otlp` observability backend), \
+             because too many wait for an export."
         );
     });
 }
@@ -145,6 +146,7 @@ struct BatchTraceExporter {
     resource: Resource,
     scope: InstrumentationScope,
     config: BatchConfig,
+    runner: ExportRunner,
 }
 
 impl BatchTraceExporter {
@@ -152,7 +154,7 @@ impl BatchTraceExporter {
     /// empty. Used on interval ticks, on batch-size triggers, and on
     /// shutdown drain.
     #[inline]
-    async fn flush(&self) {
+    async fn flush(&mut self) {
         loop {
             let spans = self.buffer.drain_batch(self.config.batch_size);
             if spans.is_empty() {
@@ -165,7 +167,7 @@ impl BatchTraceExporter {
     /// Export one batch, dropping and counting it on persistent failure or
     /// when the export timeout elapses.
     #[inline]
-    async fn export(&self, spans: Vec<Span>) {
+    async fn export(&mut self, spans: Vec<Span>) {
         let count = u64::try_from(spans.len()).unwrap_or(u64::MAX);
         let request = ExportTraceServiceRequest {
             resource_spans: vec![ResourceSpans {
@@ -178,22 +180,15 @@ impl BatchTraceExporter {
                 ..Default::default()
             }],
         };
-        let result = tokio::time::timeout(
-            self.config.export_timeout,
-            self.exporter.export_traces(&request),
-        )
-        .await;
-        match result {
-            Ok(ExportResult::Success | ExportResult::PartialSuccess { .. }) => {}
-            Ok(ExportResult::Failure(_)) | Err(_) => {
-                self.buffer.record_dropped(count);
-            }
+        let is_accepted = self.runner.run(self.exporter.export_traces(&request)).await;
+        if !is_accepted {
+            self.buffer.record_dropped(count);
         }
     }
 
     /// Run until cancellation, then drain the buffer before returning.
     #[inline]
-    async fn run(self, cancel: CancellationToken) {
+    async fn run(mut self, cancel: CancellationToken) {
         let mut interval = tokio::time::interval(self.config.interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -212,14 +207,14 @@ impl BatchTraceExporter {
 }
 
 /// Handle to a spawned batch trace exporter: the shared buffer (for the
-/// event loop to push into) and a completion signal for shutdown draining.
+/// event loop to push into) and its task.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct TracePipeline {
     pub(crate) buffer: TraceBuffer,
-    done: oneshot::Receiver<()>,
+    task: JoinHandle<()>,
 }
 
 impl TracePipeline {
@@ -231,31 +226,28 @@ impl TracePipeline {
         config: BatchConfig,
     ) -> Self {
         let buffer = TraceBuffer::new(config.queue_capacity);
-        let (done_tx, done_rx) = oneshot::channel();
         let task = BatchTraceExporter {
             buffer: buffer.clone(),
             exporter,
             resource: build_resource(service_name),
             scope: build_scope("ferric"),
+            runner: ExportRunner::new("so spans are lost", config.export_timeout),
             config,
         };
-        tokio::spawn(async move {
-            task.run(cancel).await;
-            // The receiver is gone only when nobody waits for the drain.
-            let _receiver_gone = done_tx.send(());
-        });
         Self {
             buffer,
-            done: done_rx,
+            task: tokio::spawn(task.run(cancel)),
         }
     }
 
     /// Wait for the exporter task to finish its shutdown drain.
     #[inline]
     pub(crate) async fn wait_done(self) {
-        // An error means the task ended without signalling (it panicked or
-        // was aborted); either way it is done.
-        let _task_ended_without_signal = self.done.await;
+        wait_for_task(self.task).await;
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.task.is_finished()
     }
 }
 
@@ -267,7 +259,7 @@ mod tests {
 
     use super::*;
     use crate::transport::client::{ExportFailure, FailureReason, TransportFailure};
-    use tokio::sync::Mutex;
+    use tokio::sync::{Mutex, oneshot};
     #[inline]
     fn test_config() -> BatchConfig {
         BatchConfig {

@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fmt;
 use std::sync::Once;
 use std::time::Duration;
 
@@ -64,6 +65,14 @@ pub(crate) enum ExportFailure {
     },
 }
 
+impl ExportFailure {
+    pub(crate) const fn reason(&self) -> &FailureReason {
+        match self {
+            Self::Permanent(reason) | Self::Retryable { reason, .. } => reason,
+        }
+    }
+}
+
 /// Why an OTLP export failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -80,7 +89,7 @@ pub(crate) enum FailureReason {
     /// No response arrived, or its body could not be read.
     Transport(TransportFailure),
     /// The TLS client does not trust the certificate of the receiver.
-    CertificateRefused,
+    CertificateRefused { detail: String },
     /// The response body exceeded `MAX_RESPONSE_SIZE`.
     ResponseTooLarge,
     /// The receiver answered with an HTTP status other than 200.
@@ -92,6 +101,51 @@ pub(crate) enum FailureReason {
     ResponseDecode { detail: String },
     /// The receiver answered with a gRPC error status.
     Grpc { code: tonic::Code, message: String },
+}
+
+impl fmt::Display for FailureReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotConfigured { signal } => write!(f, "there is no endpoint for {signal}"),
+            Self::RequestTooLarge => write!(
+                f,
+                "the batch has more than {} MiB; a lower `export_batch_size` makes batches smaller",
+                MAX_REQUEST_SIZE / 1024 / 1024
+            ),
+            Self::Encode { detail } => write!(f, "the request could not be encoded: {detail}"),
+            Self::Transport(failure) => failure.fmt(f),
+            Self::CertificateRefused { detail } => {
+                write!(f, "the certificate of the receiver was refused: {detail}")
+            }
+            Self::ResponseTooLarge => write!(
+                f,
+                "the response has more than {} MiB",
+                MAX_RESPONSE_SIZE / 1024 / 1024
+            ),
+            Self::HttpStatus {
+                status,
+                body_excerpt,
+            } => {
+                write!(f, "the receiver answered with the status {status}")?;
+                if body_excerpt.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, ": {body_excerpt:?}")
+                }
+            }
+            Self::ResponseDecode { detail } => {
+                write!(f, "the response could not be decoded: {detail}")
+            }
+            Self::Grpc { code, message } => {
+                write!(f, "the call ended with the gRPC status {code:?}")?;
+                if message.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, ": {message:?}")
+                }
+            }
+        }
+    }
 }
 
 /// Why no usable response arrived.
@@ -107,6 +161,16 @@ pub(crate) enum TransportFailure {
     Request { detail: String },
     /// The response body could not be read.
     ResponseBody { detail: String },
+}
+
+impl fmt::Display for TransportFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Timeout => f.write_str("the receiver did not answer in time"),
+            Self::Request { detail } => write!(f, "the request failed: {detail}"),
+            Self::ResponseBody { detail } => write!(f, "the response could not be read: {detail}"),
+        }
+    }
 }
 
 /// Classification of a successful OTLP export response, shared by the HTTP

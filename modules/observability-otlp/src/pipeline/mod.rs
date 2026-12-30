@@ -21,7 +21,13 @@ pub(crate) mod metrics;
 )]
 pub(crate) mod traces;
 
+use std::future::Future;
 use std::time::Duration;
+
+use ferric_observability::log_output::FailureLog;
+use tokio::task::JoinHandle;
+
+use crate::transport::client::ExportResult;
 
 /// Default number of finished items that trigger an export.
 #[expect(
@@ -77,6 +83,90 @@ impl Default for BatchConfig {
             queue_capacity: DEFAULT_QUEUE_CAPACITY,
             interval: DEFAULT_FLUSH_INTERVAL,
             export_timeout: DEFAULT_EXPORT_TIMEOUT,
+        }
+    }
+}
+
+/// Runs the exports of one pipeline, and logs why one failed.
+struct ExportRunner {
+    /// What a failed export means for the data, with the name of the signal.
+    consequence: &'static str,
+    /// The upper bound on one export, including transport retries.
+    timeout: Duration,
+    failures: FailureLog,
+}
+
+impl ExportRunner {
+    fn new(consequence: &'static str, timeout: Duration) -> Self {
+        Self {
+            consequence,
+            timeout,
+            failures: FailureLog::new(),
+        }
+    }
+
+    /// Returns whether the receiver accepted the data.
+    async fn run(&mut self, export: impl Future<Output = ExportResult>) -> bool {
+        let Some(failure) = self.failure(export).await else {
+            return true;
+        };
+        self.failures.report(&failure);
+        false
+    }
+
+    async fn failure(&self, export: impl Future<Output = ExportResult>) -> Option<String> {
+        let consequence = self.consequence;
+        match tokio::time::timeout(self.timeout, export).await {
+            Ok(ExportResult::Success | ExportResult::PartialSuccess { .. }) => None,
+            Ok(ExportResult::Failure(failure)) => Some(format!(
+                "OTLP export failed, {consequence}: {}",
+                failure.reason()
+            )),
+            Err(_) => Some(format!(
+                "OTLP export failed, {consequence}: no attempt succeeded within {:?}",
+                self.timeout
+            )),
+        }
+    }
+}
+
+/// Waits until the task of a pipeline has exported what was left.
+async fn wait_for_task(task: JoinHandle<()>) {
+    if let Err(error) = task.await {
+        ferric_core::log_error!("An OTLP exporter ended early, so data is lost: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::client::{ExportFailure, FailureReason, TransportFailure};
+
+    // Requirement: the log says why an export failed and what happens to the data.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_export_has_a_reason() {
+        let runner = ExportRunner::new("so logs are lost", Duration::from_secs(30));
+        let reason = FailureReason::Transport(TransportFailure::Request {
+            detail: "connection refused".to_owned(),
+        });
+        let failed = ExportResult::Failure(ExportFailure::Retryable {
+            retry_after: None,
+            reason,
+        });
+        assert_eq!(
+            runner.failure(std::future::ready(failed)).await.as_deref(),
+            Some("OTLP export failed, so logs are lost: the request failed: connection refused")
+        );
+        assert_eq!(
+            runner.failure(std::future::pending()).await.as_deref(),
+            Some("OTLP export failed, so logs are lost: no attempt succeeded within 30s")
+        );
+        let partial = ExportResult::PartialSuccess {
+            rejected: 1,
+            message: String::new(),
+        };
+        for accepted in [ExportResult::Success, partial] {
+            assert_eq!(runner.failure(std::future::ready(accepted)).await, None);
         }
     }
 }

@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ferric_observability::log_output::with_causes;
 use prost::Message;
 use tonic::metadata::MetadataValue;
 
@@ -8,7 +9,7 @@ use super::client::{
     ExportFailure, ExportResponse, ExportResult, FailureReason, RequestCompression, RetryConfig,
     retry_with_backoff,
 };
-use super::http_client::{build_tonic_channel, is_certificate_refused};
+use super::http_client::{build_tonic_channel, refused_certificate};
 use super::signal::Signal;
 
 /// gRPC transport for one OTLP signal: the generated tonic client over a
@@ -95,12 +96,16 @@ fn failure_from_status(status: &tonic::Status) -> ExportResult {
     if is_oversized_response(status) {
         return ExportResult::Failure(ExportFailure::Permanent(FailureReason::ResponseTooLarge));
     }
-    if std::error::Error::source(status).is_some_and(is_certificate_refused) {
-        return ExportResult::Failure(ExportFailure::Permanent(FailureReason::CertificateRefused));
+    let cause = std::error::Error::source(status);
+    if let Some(detail) = cause.and_then(refused_certificate) {
+        return ExportResult::Failure(ExportFailure::Permanent(
+            FailureReason::CertificateRefused { detail },
+        ));
     }
     let reason = FailureReason::Grpc {
         code: status.code(),
-        message: status.message().to_string(),
+        // The message of a call that got no answer is only "transport error".
+        message: cause.map_or_else(|| status.message().to_string(), with_causes),
     };
     let failure = match status.code() {
         tonic::Code::Cancelled

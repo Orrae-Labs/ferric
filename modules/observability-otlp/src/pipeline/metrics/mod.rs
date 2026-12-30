@@ -32,7 +32,7 @@ mod tests;
 use std::collections::{BTreeMap, HashMap, btree_map};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use dashmap::DashMap;
@@ -42,8 +42,11 @@ use ferric_observability::baggage::{
 };
 use ferric_observability::{LevelReading, Measurement, MetricEvent, MetricValue, UnsignedOrFloat};
 
+use tokio::task::JoinHandle;
+
 use self::histogram::{ExplicitHistogram, ExpoHistogram};
 
+use super::{ExportRunner, wait_for_task};
 use crate::convert::{
     any_string, build_resource, build_scope, decode_span_id, decode_trace_id, has_key, kv,
     metric_key_values, nanos,
@@ -627,23 +630,6 @@ impl MetricStore {
     }
 }
 
-static FAILED_EXPORT_WARNED: Once = Once::new();
-
-/// Warn once that an OTLP export failed. The metric store is cumulative, so
-/// the collected points are retained and re-exported on the next read
-/// interval; the warning exists so a failing receiver is noticed without
-/// claiming the points were dropped.
-#[inline]
-fn warn_failed_export() {
-    FAILED_EXPORT_WARNED.call_once(|| {
-        ferric_core::log_warn!(
-            "OTLP metric export failed (`otlp` observability backend). \
-        The data is retained and retried on the next read interval. \
-        This may be caused by a failing OTLP receiver."
-        );
-    });
-}
-
 /// Build the attribute set for a metric event: typed event attributes plus the
 /// promoted baggage keys that do not repeat one of them.
 #[inline]
@@ -756,13 +742,13 @@ struct MetricReader {
     exporter: Arc<dyn MetricExporter>,
     resource: Resource,
     interval: Duration,
-    export_timeout: Duration,
+    runner: ExportRunner,
 }
 
 impl MetricReader {
     /// Collect and export all series. Exports nothing when no series exist.
     #[inline]
-    async fn flush(&self) {
+    async fn flush(&mut self) {
         let Some(metrics) = self.store.collect() else {
             return;
         };
@@ -777,22 +763,15 @@ impl MetricReader {
                 schema_url: String::new(),
             }],
         };
-        let result =
-            tokio::time::timeout(self.export_timeout, self.exporter.export_metrics(&request)).await;
-        match result {
-            Ok(ExportResult::Success | ExportResult::PartialSuccess { .. }) => {}
-            Ok(ExportResult::Failure(_)) | Err(_) => {
-                // The store is cumulative: the collected points are retained
-                // and re-exported on the next read interval, so nothing is
-                // dropped here.
-                warn_failed_export();
-            }
-        }
+        // The store is cumulative, so the next export has the points of a failed one.
+        self.runner
+            .run(self.exporter.export_metrics(&request))
+            .await;
     }
 
     /// Run until cancellation, then perform a final flush before returning.
     #[inline]
-    async fn run(self, cancel: tokio_util::sync::CancellationToken) {
+    async fn run(mut self, cancel: tokio_util::sync::CancellationToken) {
         let mut interval = tokio::time::interval(self.interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -806,14 +785,14 @@ impl MetricReader {
 }
 
 /// Handle to a spawned metric reader: the shared store (for the event loop
-/// to record into) and a completion signal for shutdown.
+/// to record into) and its task.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct MetricPipeline {
     pub(crate) store: MetricStore,
-    done: tokio::sync::oneshot::Receiver<()>,
+    task: JoinHandle<()>,
 }
 
 impl MetricPipeline {
@@ -826,30 +805,26 @@ impl MetricPipeline {
         export_timeout: Duration,
         store: MetricStore,
     ) -> Self {
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let reader = MetricReader {
             store: store.clone(),
             exporter,
             resource: build_resource(service_name),
             interval,
-            export_timeout,
+            runner: ExportRunner::new("the next one has these metrics too", export_timeout),
         };
-        tokio::spawn(async move {
-            reader.run(cancel).await;
-            // The receiver is gone only when nobody waits for the drain.
-            let _receiver_gone = done_tx.send(());
-        });
         Self {
             store,
-            done: done_rx,
+            task: tokio::spawn(reader.run(cancel)),
         }
     }
 
     /// Wait for the reader task to finish its final collection.
     #[inline]
     pub(crate) async fn wait_done(self) {
-        // An error means the task ended without signalling (it panicked or
-        // was aborted); either way it is done.
-        let _task_ended_without_signal = self.done.await;
+        wait_for_task(self.task).await;
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.task.is_finished()
     }
 }

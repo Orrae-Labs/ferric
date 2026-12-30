@@ -1373,12 +1373,7 @@ fn events_keep_the_metadata_of_their_own_host() {
         baggage_promotions: Vec::new(),
         authorization: None,
     };
-    let mut entries = crate::PipelineEntries::init(
-        &config,
-        tokio_util::sync::CancellationToken::new(),
-        &ferric_observability::CompositeEventSink::new(Vec::new()),
-        Box::new(Vec::new),
-    );
+    let mut entries = crate::PipelineEntries::init(&config, Box::new(Vec::new));
     for tenant in ["first", "second"] {
         let event = TraceEvent::StartSpan {
             key: Cow::Borrowed(tenant),
@@ -1442,5 +1437,101 @@ fn no_verification_takes_only_a_boolean() {
     ] {
         let error = validate(vec![value]).unwrap_err().to_string();
         assert!(error.contains("no_verification"), "{error}");
+    }
+}
+
+/// Accepts requests one after the other, and hands out their bodies.
+fn receiver() -> (std::net::SocketAddr, std::sync::mpsc::Receiver<Vec<u8>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, bodies) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = BufReader::new(stream.unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).unwrap();
+            sender.send(body).unwrap();
+            stream
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 0\r\n\r\n")
+                .unwrap();
+        }
+    });
+    (address, bodies)
+}
+
+// Requirement: a shutdown waits until the events that were reported before it are
+// exported, although the interval of the exports is longer.
+#[test]
+fn a_shutdown_exports_what_is_left() {
+    use ferric_core::Module;
+    use ferric_core::config::{
+        ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+    };
+    use ferric_core::providers::Provider;
+
+    let (address, bodies) = receiver();
+    let entry = |value: &str, children| ServerConfigurationDirectiveEntry {
+        args: vec![ServerConfigurationValue::String(value.to_owned(), None)],
+        children,
+        ..ServerConfigurationDirectiveEntry::default()
+    };
+    let block = |name: &str, entry| ServerConfigurationBlock {
+        directives: Arc::new(std::iter::once((name.to_owned(), vec![entry])).collect()),
+        ..ServerConfigurationBlock::default()
+    };
+    let protocol = block("protocol", entry("http/protobuf", None));
+    let endpoint = format!("http://{address}/v1/logs");
+    let config = Arc::new(block("logs", entry(&endpoint, Some(protocol))));
+
+    let shared = Arc::new(ferric_observability::module::SharedEventChannel::new());
+    let module = crate::OtlpObservabilityModule {
+        inner: shared.receiver(),
+        levels: shared.levels().clone(),
+        cancel_token: tokio_util::sync::CancellationToken::new(),
+        pipeline_keys: Arc::default(),
+    };
+    let key = crate::config_with_cache_key(&config).1;
+    module
+        .pipeline_keys
+        .set(Arc::new(std::iter::once(key).collect()));
+    let mut context = ferric_observability::ObservabilityContext::new(config);
+    crate::OtlpObservabilityProvider { shared }
+        .execute(&mut context)
+        .unwrap();
+    let sink = context.sink.unwrap();
+    let events: Vec<String> = (0..1000).map(|n| format!("event {n:04}")).collect();
+    for event in &events {
+        sink.emit(ferric_observability::Event::Log(LogEvent {
+            level: LogLevel::Info,
+            message: event.clone(),
+            summary: event.clone().into(),
+            target: "test",
+            attributes: Vec::new(),
+            trace_context: None,
+        }));
+    }
+
+    let settings = ferric_core::runtime::RuntimeSettings::default();
+    let mut runtime = ferric_core::runtime::Runtime::new(&settings).unwrap();
+    module.start(&mut runtime).unwrap();
+    ferric_core::shutdown::run_exit_hooks();
+    let exported = bodies.try_iter().flatten().collect::<Vec<u8>>();
+    let exported = String::from_utf8_lossy(&exported);
+    for event in &events {
+        assert!(exported.contains(event.as_str()), "{event} is missing");
     }
 }

@@ -58,14 +58,14 @@ use ferric_core::registry::{Registry, RegistryBuilder};
 use ferric_core::shutdown::PerConfiguration;
 use ferric_core::{Module, config_validator_scoped_key};
 use ferric_observability::baggage::{BaggageKeyPromotion, DistinctValueTracker};
+use ferric_observability::log_output::with_causes;
 use ferric_observability::module::{
     ConfiguredEvent, EventSender, SharedEventChannel, TargetEvent, TargetEvents, Targets,
-    provider_blocks,
+    finish_before_exit, provider_blocks,
 };
-use ferric_observability::{
-    CompositeEventSink, Event, EventSink, LevelStore, LevelStores, LogAttributeValue, LogEvent,
-    LogLevel, ObservabilityContext, build_composite_sink,
-};
+use ferric_observability::{Event, EventSink, LevelStore, LevelStores, ObservabilityContext};
+
+use tokio_util::sync::CancellationToken;
 
 use crate::config::{OtlpBackendConfig, SignalConfig};
 use crate::convert::{
@@ -136,8 +136,7 @@ impl EventSink for OtlpEventSink {
 struct OtlpObservabilityModule {
     inner: async_channel::Receiver<ConfiguredEvent>,
     levels: LevelStores,
-    cancel_token: tokio_util::sync::CancellationToken,
-    event_sink: Arc<CompositeEventSink>,
+    cancel_token: CancellationToken,
     /// The [`config_cache_key`] of every `otlp` block in a configuration.
     pipeline_keys: Arc<PerConfiguration<Targets<String>>>,
 }
@@ -153,11 +152,7 @@ struct TracePipelineEntry {
 
 impl TracePipelineEntry {
     #[inline]
-    fn init(
-        config: &OtlpBackendConfig,
-        cancel_token: tokio_util::sync::CancellationToken,
-        event_sink: &CompositeEventSink,
-    ) -> Self {
+    fn init(config: &OtlpBackendConfig, cancel_token: CancellationToken) -> Self {
         let pipeline =
             config
                 .traces
@@ -173,7 +168,7 @@ impl TracePipelineEntry {
                         ))
                     }
                     Err(err) => {
-                        report_pipeline_error(event_sink, "traces", &err);
+                        report_pipeline_error("traces", &*err);
                         None
                     }
                 });
@@ -194,11 +189,7 @@ struct LogPipelineEntry {
 
 impl LogPipelineEntry {
     #[inline]
-    fn init(
-        config: &OtlpBackendConfig,
-        cancel_token: tokio_util::sync::CancellationToken,
-        event_sink: &CompositeEventSink,
-    ) -> Self {
+    fn init(config: &OtlpBackendConfig, cancel_token: CancellationToken) -> Self {
         let pipeline =
             config
                 .logs
@@ -214,7 +205,7 @@ impl LogPipelineEntry {
                         ))
                     }
                     Err(err) => {
-                        report_pipeline_error(event_sink, "logs", &err);
+                        report_pipeline_error("logs", &*err);
                         None
                     }
                 });
@@ -237,8 +228,7 @@ impl MetricPipelineEntry {
     #[inline]
     fn init(
         config: &OtlpBackendConfig,
-        cancel_token: tokio_util::sync::CancellationToken,
-        event_sink: &CompositeEventSink,
+        cancel_token: CancellationToken,
         levels: LevelSource,
     ) -> Self {
         let pipeline = config
@@ -269,7 +259,7 @@ impl MetricPipelineEntry {
                     ))
                 }
                 Err(err) => {
-                    report_pipeline_error(event_sink, "metrics", &err);
+                    report_pipeline_error("metrics", &*err);
                     None
                 }
             });
@@ -299,55 +289,84 @@ struct PipelineEntries {
     log: LogPipelineEntry,
     metrics: MetricPipelineEntry,
     /// Makes the pipelines export what they have and end.
-    cancel_token: tokio_util::sync::CancellationToken,
+    cancel_token: CancellationToken,
 }
 
 impl PipelineEntries {
-    fn init(
-        config: &OtlpBackendConfig,
-        cancel_token: tokio_util::sync::CancellationToken,
-        event_sink: &CompositeEventSink,
-        levels: LevelSource,
-    ) -> Self {
+    fn init(config: &OtlpBackendConfig, levels: LevelSource) -> Self {
+        let cancel_token = CancellationToken::new();
         Self {
-            trace: TracePipelineEntry::init(config, cancel_token.clone(), event_sink),
-            log: LogPipelineEntry::init(config, cancel_token.clone(), event_sink),
-            metrics: MetricPipelineEntry::init(config, cancel_token.clone(), event_sink, levels),
+            trace: TracePipelineEntry::init(config, cancel_token.clone()),
+            log: LogPipelineEntry::init(config, cancel_token.clone()),
+            metrics: MetricPipelineEntry::init(config, cancel_token.clone(), levels),
             cancel_token,
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.trace
+            .pipeline
+            .as_ref()
+            .is_none_or(TracePipeline::is_done)
+            && self.log.pipeline.as_ref().is_none_or(LogPipeline::is_done)
+            && self
+                .metrics
+                .pipeline
+                .as_ref()
+                .is_none_or(MetricPipeline::is_done)
+    }
+
+    /// Waits until the pipelines have exported what they have. They need to be
+    /// cancelled.
+    async fn wait_done(self) {
+        if let Some(pipeline) = self.trace.pipeline {
+            pipeline.wait_done().await;
+        }
+        if let Some(pipeline) = self.log.pipeline {
+            pipeline.wait_done().await;
+        }
+        if let Some(pipeline) = self.metrics.pipeline {
+            pipeline.wait_done().await;
         }
     }
 }
 
-/// The running pipelines by the [`config_cache_key`] of their configuration.
-type Pipelines = HashMap<String, PipelineEntries, foldhash::fast::RandomState>;
-
-/// Ends the pipelines that the configuration in use does not have. They keep
-/// their endpoint and credentials, so they must not outlive a reload.
-fn end_unused(pipelines: &mut Pipelines, keys_in_use: &HashSet<String>) {
-    pipelines.retain(|key, entries| {
-        let is_used = keys_in_use.contains(key);
-        if !is_used {
-            entries.cancel_token.cancel();
-        }
-        is_used
-    });
+/// The running pipelines of the module.
+#[derive(Default)]
+struct Pipelines {
+    /// By the [`config_cache_key`] of their configuration.
+    in_use: HashMap<String, PipelineEntries, foldhash::fast::RandomState>,
+    /// Those that a reload ended, while they export what they have left.
+    ending: Vec<PipelineEntries>,
 }
 
-/// Report a signal pipeline that could not be set up as a warning log event.
-#[inline]
-fn report_pipeline_error(
-    event_sink: &CompositeEventSink,
-    signal: &'static str,
-    err: &dyn std::fmt::Display,
-) {
-    event_sink.emit(Event::Log(LogEvent {
-        level: LogLevel::Warn,
-        message: format!("Error with {signal} pipeline: {err}"),
-        summary: format!("Error with {signal} pipeline").into(),
-        target: "ferric-observability-otlp",
-        attributes: vec![("error.message", LogAttributeValue::String(err.to_string()))],
-        trace_context: None,
-    }));
+impl Pipelines {
+    /// Ends the pipelines that the configuration in use does not have. They keep
+    /// their endpoint and credentials, so they must not outlive a reload.
+    fn end_unused(&mut self, keys_in_use: &HashSet<String>) {
+        self.ending.retain(|entries| !entries.is_done());
+        let unused = self.in_use.extract_if(|key, _| !keys_in_use.contains(key));
+        self.ending.extend(unused.map(|(_, entries)| {
+            entries.cancel_token.cancel();
+            entries
+        }));
+    }
+
+    /// Ends all pipelines, and waits for their last exports.
+    async fn finish(mut self) {
+        self.end_unused(&HashSet::new());
+        for entries in self.ending {
+            entries.wait_done().await;
+        }
+    }
+}
+
+/// Logs that a signal pipeline could not be set up.
+fn report_pipeline_error(signal: &'static str, error: &(dyn Error + 'static)) {
+    ferric_core::log_error!(
+        "OTLP cannot export {signal}, because the exporter could not be set up: {}",
+        with_causes(error)
+    );
 }
 
 /// Hand one event to the pipeline for its signal.
@@ -416,61 +435,54 @@ impl Module for OtlpObservabilityModule {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let cancel_token = self.cancel_token.clone();
         let mut events = TargetEvents::new(self.inner.clone(), Arc::clone(&self.pipeline_keys));
-        let event_sink = Arc::clone(&self.event_sink);
+        let queue = self.inner.clone();
         let levels = self.levels.clone();
+        let unfinished = finish_before_exit("otlp", cancel_token.clone());
 
         runtime.spawn_secondary_task(async move {
-            let mut pipelines: Pipelines = HashMap::default();
+            let mut pipelines = Pipelines::default();
+            // How many of the queued events are left once the server shuts down.
+            let mut left = None;
 
             // FIXME: every event re-parses its configuration block and
             // re-formats the cache key, although both are a function of the
             // same `Arc<ServerConfigurationBlock>`. Parsing once per
             // configuration needs a per-backend payload on the
             // `ConfiguredEvent` that all observability backends share.
-            while let Some(Some(event)) = cancel_token
-                .run_until_cancelled(events.recv(config_with_cache_key))
-                .await
-            {
+            loop {
+                if cancel_token.is_cancelled() {
+                    let left = left.get_or_insert_with(|| queue.len());
+                    if *left == 0 {
+                        break;
+                    }
+                    *left -= 1;
+                }
+                let event = tokio::select! {
+                    // The queued events come before the end.
+                    biased;
+                    event = events.recv(config_with_cache_key) => event,
+                    () = cancel_token.cancelled() => None,
+                };
+                let Some(event) = event else {
+                    break;
+                };
                 let (msg, config, key) = match event {
                     TargetEvent::Event(msg, config, key) => (msg, config, key),
                     TargetEvent::Reloaded(keys) => {
-                        end_unused(&mut pipelines, &keys);
+                        pipelines.end_unused(&keys);
                         continue;
                     }
                 };
 
-                let entries = pipelines.entry(key).or_insert_with_key(|key| {
-                    let levels = level_source(levels.clone(), key.clone());
-                    PipelineEntries::init(&config, cancel_token.child_token(), &event_sink, levels)
+                let entries = pipelines.in_use.entry(key).or_insert_with_key(|key| {
+                    PipelineEntries::init(&config, level_source(levels.clone(), key.clone()))
                 });
 
                 route_event(&msg, entries);
             }
 
-            cancel_token.cancel();
-            let mut trace_pipelines: Vec<TracePipeline> = Vec::new();
-            let mut log_pipelines: Vec<LogPipeline> = Vec::new();
-            let mut metric_pipelines: Vec<MetricPipeline> = Vec::new();
-            for entries in pipelines.into_values() {
-                trace_pipelines.extend(entries.trace.pipeline);
-                log_pipelines.extend(entries.log.pipeline);
-                metric_pipelines.extend(entries.metrics.pipeline);
-            }
-
-            // Shutdown trace pipelines: flush remaining spans.
-            for pipeline in trace_pipelines {
-                pipeline.wait_done().await;
-            }
-
-            // Shutdown log pipelines: flush remaining records.
-            for pipeline in log_pipelines {
-                pipeline.wait_done().await;
-            }
-
-            // Shutdown metric pipelines: one final collection.
-            for pipeline in metric_pipelines {
-                pipeline.wait_done().await;
-            }
+            pipelines.finish().await;
+            drop(unfinished);
         });
 
         Ok(())
@@ -614,7 +626,7 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
     #[inline]
     fn register_modules(
         &mut self,
-        registry: Arc<Registry>,
+        _registry: Arc<Registry>,
         modules: &mut Vec<Arc<dyn Module>>,
         config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn Error>> {
@@ -627,13 +639,10 @@ impl ModuleLoader for OtlpObservabilityModuleLoader {
         if let Some(module) = &self.cache {
             module.pipeline_keys.set(pipeline_keys);
         } else if !pipeline_keys.is_empty() {
-            let event_sink = build_composite_sink(&registry, &config.global_config, None);
-
             let module = Arc::new(OtlpObservabilityModule {
                 inner: self.shared.receiver(),
                 levels: self.shared.levels().clone(),
-                cancel_token: tokio_util::sync::CancellationToken::new(),
-                event_sink,
+                cancel_token: CancellationToken::new(),
                 pipeline_keys: Arc::default(),
             });
             module.pipeline_keys.set(pipeline_keys);
