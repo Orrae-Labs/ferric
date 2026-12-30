@@ -1009,17 +1009,17 @@ impl Drop for RequestStream {
     /// 9114 Section 4.1) and that its field sections may go unread (RFC 9204
     /// Section 2.2.2.2).
     ///
-    /// The drop of the transport stream finishes it, so a request that is not
-    /// complete is reset before, or the server would take it for a whole one.
+    /// The drop of the transport stream finishes it, so a message that is not
+    /// complete is reset before, or the peer would take it for a whole one.
     fn drop(&mut self) {
         let mut cx = Context::from_waker(Waker::noop());
-        let unread_code = match self.role {
-            Role::Server => H3Error::NoError.code(),
-            Role::Client => H3Error::RequestCancelled.code(),
+        let (unread_code, unsent_error) = match self.role {
+            Role::Server => (H3Error::NoError.code(), H3Error::Internal),
+            Role::Client => (H3Error::RequestCancelled.code(), H3Error::RequestCancelled),
         };
-        if self.role == Role::Client && !self.send_ended {
+        if !self.send_ended {
             // Fails only on a stream that has ended already.
-            let _already_ended = self.poll_reset(&mut cx, unread_code);
+            let _already_ended = self.poll_reset(&mut cx, unsent_error.code());
         }
         if self.recv_finished {
             self.shared.decoder.lock().stream_finished(self.stream_id);

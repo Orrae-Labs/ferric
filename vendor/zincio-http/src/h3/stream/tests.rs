@@ -21,7 +21,7 @@ struct MockBidi {
     inbound: VecDeque<Option<Bytes>>,
     outbound: std::sync::Arc<parking_lot::Mutex<VecDeque<Bytes>>>,
     id: u64,
-    reset_code: Option<u64>,
+    reset_code: Arc<parking_lot::Mutex<Option<u64>>>,
     stop_code: Option<u64>,
     finished: bool,
 }
@@ -41,7 +41,7 @@ impl MockBidi {
             inbound: VecDeque::new(),
             outbound,
             id,
-            reset_code: None,
+            reset_code: Arc::default(),
             stop_code: None,
             finished: false,
         }
@@ -99,7 +99,7 @@ impl crate::h3::transport::SendStream for MockBidi {
 
     #[inline]
     fn poll_reset(&mut self, _cx: &mut Context<'_>, code: u64) -> Poll<Result<(), TransportError>> {
-        self.reset_code = Some(code);
+        *self.reset_code.lock() = Some(code);
         Poll::Ready(Ok(()))
     }
 
@@ -1290,4 +1290,26 @@ fn a_blocked_field_section_registers_its_waker() {
     assert_eq!(shared.take_waiters_for(&[0]).len(), 1, "trailers");
     // The body before them is over.
     assert_eq!(trailers.poll_recv_data(&mut cx), Poll::Ready(Ok(None)));
+}
+
+// Requirement: a response that is cut short must not look complete (RFC 9114
+// Section 4.1), whatever dropped its stream.
+#[test]
+fn a_response_without_an_end_is_reset_when_it_is_dropped() {
+    for is_finished in [false, true] {
+        let reset_code = Arc::new(parking_lot::Mutex::new(None));
+        let stream = MockBidi {
+            reset_code: reset_code.clone(),
+            ..MockBidi::new(0)
+        };
+        let mut request = RequestStream::new(Box::new(stream), shared_with_encoder(), false);
+        let head = request.poll_send_response(&mut cx(), StatusCode::OK, &HeaderMap::new());
+        std::assert_matches!(head, Poll::Ready(Ok(())));
+        if is_finished {
+            std::assert_matches!(request.poll_finish(&mut cx()), Poll::Ready(Ok(())));
+        }
+        drop(request);
+        let expected = (!is_finished).then(|| H3Error::Internal.code());
+        assert_eq!(*reset_code.lock(), expected);
+    }
 }
