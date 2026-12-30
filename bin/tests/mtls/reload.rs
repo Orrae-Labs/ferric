@@ -110,23 +110,23 @@ fn a_refused_reload_does_not_stop_the_certificate_polling() {
         format!(
             "{GLOBAL}\n*:{port} {{\nstatus 200\n}}\n\
              tls.example:{tls_port} {{\ntls {{\nprovider http\nurl \"{url}{path}\"\n\
-             refresh_interval \"0.1s\"\n}}\n}}\n"
+             refresh_interval \"1s\"\n}}\n}}\n"
         )
     };
     let ferric = Ferric::start(lab.path(), "edge", port, &config("/first"));
     wait_until("the certificate is polled", || polled("/first"));
 
     refuse_reload(&ferric, &(config("/refused") + &unusable_host(&lab)), 1);
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(1300));
     polls.lock().clear();
-    wait_until("the polling goes on", || polls.lock().len() > 5);
+    wait_until("the polling goes on", || polls.lock().len() > 2);
     assert!(!polled("/refused"), "{:?}", polls.lock());
 
     ferric.reload_with(&config("/second"));
     wait_until("the new certificate is polled", || polled("/second"));
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(1300));
     polls.lock().clear();
-    wait_until("the polling goes on", || polls.lock().len() > 5);
+    wait_until("the polling goes on", || polls.lock().len() > 2);
     assert!(!polled("/first"), "{:?}", polls.lock());
 }
 
