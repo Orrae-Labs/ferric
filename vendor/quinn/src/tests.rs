@@ -1410,3 +1410,32 @@ async fn an_ended_connection_releases_the_socket() {
     .await;
     drop((client, server));
 }
+
+// Requirement: whoever gives up the wait for the end of a stream leaves nothing behind, and takes
+// nothing away from others who wait.
+#[tokio::test]
+async fn a_canceled_wait_for_a_stop_leaves_nothing() {
+    let _guard = subscribe();
+    let endpoint = endpoint();
+    let (client, server) = soon(connect_to_itself(&endpoint)).await;
+    let mut send = client.open_uni().await.unwrap();
+    send.write_all(b"hello").await.unwrap();
+    let mut recv = soon(server.accept_uni()).await.unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    let [mut first, mut second, mut third] = [(); 3].map(|()| Box::pin(send.stopped()));
+    for waiter in [&mut first, &mut second] {
+        assert!(waiter.as_mut().poll(&mut cx).is_pending());
+    }
+    drop(first);
+    assert_eq!(send.awaited_stops(), 1);
+    drop(second);
+    assert_eq!(send.awaited_stops(), 0);
+
+    assert!(third.as_mut().poll(&mut cx).is_pending());
+    let fourth = tokio::spawn(send.stopped());
+    tokio::task::yield_now().await;
+    drop(third);
+    recv.stop(1u32.into()).unwrap();
+    assert_eq!(soon(fourth).await.unwrap(), Ok(Some(1u32.into())));
+    assert_eq!(send.awaited_stops(), 0);
+}

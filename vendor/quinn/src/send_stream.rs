@@ -1,13 +1,17 @@
 use std::{
+    collections::hash_map::Entry,
     future::{Future, poll_fn},
     io,
     pin::{Pin, pin},
+    ptr,
+    sync::{Arc, Weak},
     task::{Context, Poll},
 };
 
 use bytes::Bytes;
 use proto::{ClosedStream, ConnectionError, FinishError, StreamId, Written};
 use thiserror::Error;
+use tokio::sync::Notify;
 
 use crate::{
     VarInt,
@@ -313,25 +317,38 @@ impl SendStream {
             // The lock may only be held in a block without `await`s, otherwise the future
             // becomes `!Send`. `Notify::notified` is lifetime-bound to `Notify`, therefore
             // we need to declare `notify` outside of the block, and initialize it inside.
+            // It is dropped before `_waiter`, which counts who is left.
+            let _waiter;
             let notify;
             {
-                let mut conn = conn.state.lock();
-                if let Some(output) = send_stream_stopped(&mut conn, stream, is_0rtt) {
+                let mut state = conn.state.lock();
+                if let Some(output) = send_stream_stopped(&mut state, stream, is_0rtt) {
                     return output;
                 }
                 if is_reset {
                     return Ok(None);
                 }
 
-                notify = conn.stopped.entry(stream).or_default().clone();
+                notify = state.stopped.entry(stream).or_default().clone();
+                _waiter = StopWaiter {
+                    conn: &conn,
+                    stream,
+                    notify: Arc::downgrade(&notify),
+                };
                 let notified = notify.notified();
-                drop(conn);
+                drop(state);
                 notified
             }
             .await;
             // Only the end of the stream wakes. If it is neither stopped nor lost, it was reset.
             send_stream_stopped(&mut conn.state.lock(), stream, is_0rtt).unwrap_or(Ok(None))
         }
+    }
+
+    /// How many streams of the connection someone waits for with [`stopped()`](Self::stopped)
+    #[cfg(test)]
+    pub(crate) fn awaited_stops(&self) -> usize {
+        self.conn.state.lock().stopped.len()
     }
 
     /// Get the identity of this stream
@@ -353,6 +370,28 @@ impl SendStream {
         buf: &[u8],
     ) -> Poll<Result<usize, WriteError>> {
         pin!(self.get_mut().write(buf)).as_mut().poll(cx)
+    }
+}
+
+/// Someone who waits for the end of a stream
+///
+/// The last one takes the entry of the stream in [`State::stopped`] along when it gives up.
+struct StopWaiter<'a> {
+    conn: &'a ConnectionRef,
+    stream: StreamId,
+    notify: Weak<Notify>,
+}
+
+impl Drop for StopWaiter<'_> {
+    fn drop(&mut self) {
+        let mut state = self.conn.state.lock();
+        if let Entry::Occupied(entry) = state.stopped.entry(self.stream)
+            // After a wake-up, others can wait with a new entry.
+            && ptr::eq(Arc::as_ptr(entry.get()), self.notify.as_ptr())
+            && Arc::strong_count(entry.get()) == 1
+        {
+            entry.remove();
+        }
     }
 }
 
