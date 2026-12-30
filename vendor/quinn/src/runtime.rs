@@ -66,6 +66,9 @@ pub trait AsyncUdpSocket: Send + Sync + Debug + 'static {
     fn try_send(&self, transmit: &Transmit) -> io::Result<()>;
 
     /// Receive UDP datagrams, or register to be woken if receiving may succeed in the future
+    ///
+    /// The result can be 0 if there was something to receive but nothing for the caller, who should
+    /// then call again, after other tasks had their turn. A passing error does not end an endpoint.
     fn poll_recv(
         &self,
         cx: &mut Context,

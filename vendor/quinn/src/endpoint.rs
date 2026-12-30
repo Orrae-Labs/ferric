@@ -803,7 +803,15 @@ struct RecvState {
     connections: ConnectionSet,
     recv_buf: Box<[u8]>,
     recv_limiter: WorkLimiter,
+    /// How many calls to receive failed since one succeeded
+    recv_errors: usize,
 }
+
+/// How many calls to receive may fail, with none that succeeds, before the endpoint gives up
+///
+/// A failure can be a passing one, such as a lack of memory. An endpoint that ends takes all its
+/// connections with it.
+const MAX_RECV_ERRORS: usize = 64;
 
 impl RecvState {
     fn new(
@@ -826,6 +834,7 @@ impl RecvState {
             incoming: VecDeque::new(),
             recv_buf: recv_buf.into(),
             recv_limiter: WorkLimiter::new(RECV_TIME_BOUND),
+            recv_errors: 0,
         }
     }
 
@@ -851,15 +860,22 @@ impl RecvState {
         loop {
             match socket.poll_recv(cx, &mut iovs, &mut metas) {
                 Poll::Ready(Ok(msgs)) => {
-                    self.recv_limiter.record_work(msgs);
+                    self.recv_errors = 0;
+                    // A call that gave no datagrams, as they were for others, is work too
+                    self.recv_limiter.record_work(msgs.max(1));
                     for (meta, buf) in metas.iter().zip(iovs.iter()).take(msgs) {
                         let Some(received) = buf.get(..meta.len) else {
                             tracing::error!("the socket reported more bytes than its buffer has");
                             continue;
                         };
                         let mut data = BytesMut::from(received);
+                        let stride = if meta.stride == 0 {
+                            meta.len
+                        } else {
+                            meta.stride
+                        };
                         while !data.is_empty() {
-                            let buf = data.split_to(meta.stride.min(data.len()));
+                            let buf = data.split_to(stride.min(data.len()));
                             let mut response_buffer = Vec::new();
                             match endpoint.handle(
                                 now,
@@ -900,10 +916,15 @@ impl RecvState {
                 // Ignore ECONNRESET as it's undefined in QUIC and may be injected by an
                 // attacker
                 Poll::Ready(Err(ref e)) if e.kind() == io::ErrorKind::ConnectionReset => {
-                    continue;
+                    self.recv_limiter.record_work(1);
                 }
                 Poll::Ready(Err(e)) => {
-                    return Err(e);
+                    self.recv_errors += 1;
+                    if self.recv_errors > MAX_RECV_ERRORS {
+                        return Err(e);
+                    }
+                    tracing::debug!("failed to receive: {e}");
+                    self.recv_limiter.record_work(1);
                 }
             }
             if !self.recv_limiter.allow_work(|| runtime.now()) {

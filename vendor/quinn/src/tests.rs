@@ -1,13 +1,13 @@
 use std::{
     convert::TryInto,
     future::Future,
-    io,
+    io::{self, IoSliceMut},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
-    pin::pin,
+    pin::{Pin, pin},
     str,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
 };
@@ -27,7 +27,12 @@ use tracing::Instrument as _;
 use tracing::{error_span, info};
 use tracing_subscriber::EnvFilter;
 
-use super::{Endpoint, EndpointConfig, RecvStream, SendStream, TransportConfig, tls};
+use udp::{RecvMeta, Transmit};
+
+use super::{
+    AsyncUdpSocket, Connection, Endpoint, EndpointConfig, RecvStream, Runtime as _, SendStream,
+    TransportConfig, UdpPoller, tls,
+};
 
 #[test]
 fn handshake_timeout() {
@@ -1063,4 +1068,125 @@ impl Wake for WakeCounter {
 fn new_count_waker() -> (Waker, Arc<WakeCounter>) {
     let counter = Arc::new(WakeCounter::default());
     (Waker::from(counter.clone()), counter)
+}
+
+/// How a [`FaultySocket`] deals with its next calls
+#[derive(Debug, Default)]
+struct Faults {
+    /// Calls to receive that fail before one can succeed
+    failing_receives: AtomicUsize,
+    /// Whether each datagram is received with a stride of 0
+    without_stride: AtomicBool,
+    /// Whether each call to send fails
+    failing_sends: AtomicBool,
+}
+
+/// A socket of the Tokio runtime that fails when it is told to
+#[derive(Debug)]
+struct FaultySocket {
+    inner: Arc<dyn AsyncUdpSocket>,
+    faults: Arc<Faults>,
+}
+
+impl AsyncUdpSocket for FaultySocket {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+        self.inner.clone().create_io_poller()
+    }
+
+    fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
+        if self.faults.failing_sends.load(Ordering::SeqCst) {
+            return Err(io::Error::other("cannot send"));
+        }
+        self.inner.try_send(transmit)
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut Context,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [RecvMeta],
+    ) -> Poll<io::Result<usize>> {
+        let count = std::task::ready!(self.inner.poll_recv(cx, bufs, meta))?;
+        if self
+            .faults
+            .failing_receives
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Poll::Ready(Err(io::Error::other("cannot receive")));
+        }
+        if self.faults.without_stride.load(Ordering::SeqCst) {
+            for meta in meta.iter_mut().take(count) {
+                meta.stride = 0;
+            }
+        }
+        Poll::Ready(Ok(count))
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.inner.local_addr()
+    }
+}
+
+/// An endpoint that can connect to itself, and what decides about the faults of its socket
+fn faulty_endpoint() -> (Endpoint, Arc<Faults>) {
+    let factory = EndpointFactory::new();
+    let endpoint = factory.endpoint();
+    let faults = Arc::<Faults>::default();
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    endpoint
+        .rebind_abstract(Arc::new(FaultySocket {
+            inner: TokioRuntime.wrap_udp_socket(socket).unwrap(),
+            faults: faults.clone(),
+        }))
+        .unwrap();
+    (endpoint, faults)
+}
+
+/// Connects `endpoint` to itself, and returns the side of the client and that of the server
+async fn connect_to_itself(endpoint: &Endpoint) -> (Connection, Connection) {
+    let connecting = endpoint
+        .connect(endpoint.local_addr().unwrap(), "localhost")
+        .unwrap();
+    let (client, server) = join!(connecting, async {
+        endpoint.accept().await.unwrap().await.unwrap()
+    });
+    (client.unwrap(), server)
+}
+
+/// Waits for something that must not take long
+async fn soon<T>(future: impl Future<Output = T>) -> T {
+    timeout(Duration::from_secs(5), future)
+        .await
+        .expect("it must not wait forever")
+}
+
+// Requirement: an error of a call to receive, such as a lack of memory, costs no more than the
+// datagrams of that call. The endpoint and its connections go on.
+#[tokio::test]
+async fn an_endpoint_survives_errors_of_its_socket() {
+    let _guard = subscribe();
+    let (endpoint, faults) = faulty_endpoint();
+    let (client, server) = soon(connect_to_itself(&endpoint)).await;
+    faults.failing_receives.store(2, Ordering::SeqCst);
+    for _ in 0..3 {
+        let mut stream = client.open_uni().await.unwrap();
+        stream.write_all(b"hello").await.unwrap();
+        stream.finish().unwrap();
+        let mut stream = soon(server.accept_uni()).await.unwrap();
+        assert_eq!(soon(stream.read_to_end(5)).await.unwrap(), b"hello");
+    }
+    assert_eq!(faults.failing_receives.load(Ordering::SeqCst), 0);
+}
+
+// Requirement: metadata of a socket cannot make an endpoint loop forever. Without the size of the
+// datagrams in a buffer, there is one.
+#[tokio::test(flavor = "multi_thread")]
+async fn datagrams_without_a_stride_arrive() {
+    let _guard = subscribe();
+    let (endpoint, faults) = faulty_endpoint();
+    faults.without_stride.store(true, Ordering::SeqCst);
+    let (_client, _server) = soon(connect_to_itself(&endpoint)).await;
 }
