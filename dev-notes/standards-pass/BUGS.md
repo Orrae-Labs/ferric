@@ -16,13 +16,7 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-fmt
 
-- A string such as "3.14" is written bare and parses back as a float (FIXME in `quoting.rs`).
-- A continued line loses its indentation (FIXME in `formatter.rs`).
 - Quoting of bracketed IPv6 values is an open question.
-- The float 1.0 is printed as 1.
-- A comment on a continuation line is dropped.
-- `--sort-directives` reorders comments and blank lines.
-- `--no-normalize-quotes` behaviour, and clap conflicts among `--check`, `--in-place` and `--output`, need a decision.
 
 ### ferron-http-fcgi
 
