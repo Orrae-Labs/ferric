@@ -9,7 +9,7 @@ use crate::{Duration, Instant};
 
 /// CUBIC Constants.
 ///
-/// These are recommended value in RFC8312.
+/// These are recommended value in RFC 9438.
 const BETA_CUBIC: f64 = 0.7;
 
 const C: f64 = 0.4;
@@ -24,8 +24,20 @@ pub(super) struct State {
 
     w_max: f64,
 
+    // The window that Reno would have by now.
+    w_est: f64,
+
+    // The window before the last congestion event.
+    window_prior: f64,
+
     // Store cwnd increment during congestion avoidance.
     cwnd_inc: u64,
+
+    // Since when the application has not used the window.
+    app_limited_since: Option<Instant>,
+
+    // How long that was the case since the last congestion event, without `app_limited_since`.
+    app_limited: Duration,
 }
 
 /// CUBIC Functions.
@@ -47,18 +59,19 @@ impl State {
         C.mul_add((t.as_secs_f64() - self.k).powi(3), w_max) * to_f64(max_datagram_size)
     }
 
-    // W_est(t) = w_max * beta_cubic + 3 * (1 - beta_cubic) / (1 + beta_cubic) *
-    // (t / RTT) (Eq. 4)
-    fn w_est(&self, t: Duration, rtt: Duration, max_datagram_size: u64) -> f64 {
-        let w_max = self.w_max / to_f64(max_datagram_size);
-        w_max.mul_add(
-            BETA_CUBIC,
-            3.0 * (1.0 - BETA_CUBIC) / (1.0 + BETA_CUBIC) * t.as_secs_f64() / rtt.as_secs_f64(),
-        ) * to_f64(max_datagram_size)
+    // W_est = W_est + alpha * segments_acked / cwnd (Figure 4)
+    fn update_w_est(&mut self, bytes: u64, window: u64, max_datagram_size: u64) {
+        let alpha = if self.w_est >= self.window_prior {
+            1.0
+        } else {
+            3.0 * (1.0 - BETA_CUBIC) / (1.0 + BETA_CUBIC)
+        };
+        self.w_est =
+            (alpha * to_f64(bytes) / to_f64(window)).mul_add(to_f64(max_datagram_size), self.w_est);
     }
 }
 
-/// The RFC8312 congestion controller, as widely used for TCP
+/// The RFC 9438 congestion controller, as widely used for TCP
 #[derive(Debug, Clone)]
 pub struct Cubic {
     config: Arc<CubicConfig>,
@@ -102,10 +115,16 @@ impl Controller for Cubic {
         app_limited: bool,
         rtt: &RttEstimator,
     ) {
-        if app_limited
-            || self
-                .recovery_start_time
-                .is_some_and(|recovery_start_time| sent <= recovery_start_time)
+        if app_limited {
+            self.state.app_limited_since.get_or_insert(now);
+            return;
+        }
+        if let Some(since) = self.state.app_limited_since.take() {
+            self.state.app_limited += now.saturating_duration_since(since);
+        }
+        if self
+            .recovery_start_time
+            .is_some_and(|recovery_start_time| sent <= recovery_start_time)
         {
             return;
         }
@@ -123,17 +142,26 @@ impl Controller for Cubic {
                 self.recovery_start_time = Some(now);
 
                 self.state.w_max = to_f64(self.window);
+                self.state.w_est = self.state.w_max;
+                self.state.window_prior = self.state.w_max;
                 self.state.k = 0.0;
+                self.state.app_limited = Duration::ZERO;
                 now
             };
 
-            let t = now - ca_start_time;
+            let t = now
+                .saturating_duration_since(ca_start_time)
+                .saturating_sub(self.state.app_limited);
 
             // w_cubic(t + rtt)
-            let w_cubic = self.state.w_cubic(t + rtt.get(), self.current_mtu);
+            let w_cubic = self
+                .state
+                .w_cubic(t + rtt.get(), self.current_mtu)
+                .min(1.5 * to_f64(self.window));
 
-            // w_est(t)
-            let w_est = self.state.w_est(t, rtt.get(), self.current_mtu);
+            self.state
+                .update_w_est(bytes, self.window, self.current_mtu);
+            let w_est = self.state.w_est;
 
             let mut cubic_cwnd = self.window;
 
@@ -178,6 +206,8 @@ impl Controller for Cubic {
         }
 
         self.recovery_start_time = Some(now);
+        self.state.app_limited_since = None;
+        self.state.app_limited = Duration::ZERO;
         let window = to_f64(self.window);
 
         // Fast convergence lowers W_max first; the 0.7 loss reduction still
@@ -192,6 +222,8 @@ impl Controller for Cubic {
 
         self.ssthresh = cmp::max(from_f64(window * BETA_CUBIC), self.minimum_window());
         self.window = self.ssthresh;
+        self.state.window_prior = window;
+        self.state.w_est = to_f64(self.window);
         self.state.k = self.state.cubic_k(self.current_mtu);
 
         self.state.cwnd_inc = from_f64(to_f64(self.state.cwnd_inc) * BETA_CUBIC);
@@ -289,6 +321,41 @@ mod tests {
         assert_eq!(cubic.window, cubic.ssthresh);
     }
 
+    /// RFC 9438 section 4.2: time in which the application had nothing to send does not count.
+    #[test]
+    fn idle_time_does_not_grow_window() {
+        let start = Instant::now();
+        let rtt = RttEstimator::new(Duration::from_millis(100));
+        let later = |idle: Duration| {
+            let mut cubic = Cubic::new(Arc::new(CubicConfig::default()), start, MTU);
+            cubic.on_congestion_event(start, start, false, 0);
+            let limited = start + Duration::from_millis(100);
+            cubic.on_ack(limited, limited, BASE_DATAGRAM_SIZE, true, &rtt);
+            for number in 0..20 {
+                let now = limited + idle + number * Duration::from_millis(10);
+                cubic.on_ack(now, now, BASE_DATAGRAM_SIZE, false, &rtt);
+            }
+            cubic.window
+        };
+        assert_eq!(later(Duration::from_mins(1)), later(Duration::ZERO));
+    }
+
+    /// RFC 9438 section 4.2: the window grows by at most a half for each window acknowledged.
+    #[test]
+    fn growth_is_limited() {
+        let start = Instant::now();
+        let rtt = RttEstimator::new(Duration::from_millis(100));
+        let mut cubic = Cubic::new(Arc::new(CubicConfig::default()), start, MTU);
+        cubic.on_congestion_event(start, start, false, 0);
+        let window = cubic.window;
+        let now = start + Duration::from_mins(1);
+        for _ in 0..window / BASE_DATAGRAM_SIZE {
+            cubic.on_ack(now, now, BASE_DATAGRAM_SIZE, false, &rtt);
+        }
+        assert!(cubic.window > window);
+        assert!(cubic.window <= window * 3 / 2);
+    }
+
     #[test]
     fn congestion_avoidance_does_not_overflow_after_long_lossless_period() {
         let now = Instant::now();
@@ -304,7 +371,9 @@ mod tests {
         // After ten days without a congestion event, w_cubic exceeds u64::MAX.
         // Before this fix, computing the window increment overflowed.
         let later = now + Duration::from_hours(240);
-        cubic.on_ack(later, later, BASE_DATAGRAM_SIZE, false, &rtt);
+        for _ in 0..2 {
+            cubic.on_ack(later, later, BASE_DATAGRAM_SIZE, false, &rtt);
+        }
 
         assert_eq!(cubic.window, window + BASE_DATAGRAM_SIZE);
     }
