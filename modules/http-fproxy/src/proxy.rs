@@ -934,7 +934,9 @@ mod tests {
         // RFC 6761 section 6.4: no such name exists.
         let error = resolve(Some(runtime.handle().clone()));
         assert_matches!(&error, ForwardProxyError::DnsUnresolved { host, error: Some(_) } if host == "name.invalid");
-        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+        // Requirement: a name that does not resolve is no denied destination (RFC 9209 section
+        // 2.3.2).
+        assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
     }
 
     #[test]

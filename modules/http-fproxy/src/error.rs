@@ -214,7 +214,6 @@ impl ForwardProxyError {
             Self::ConnectDisabled
             | Self::DomainDenied { .. }
             | Self::PortDenied { .. }
-            | Self::DnsUnresolved { .. }
             | Self::DnsDeniedIp { .. } => StatusCode::FORBIDDEN,
             Self::BadConnectRequest | Self::UnsupportedScheme(_) | Self::MissingHost => {
                 StatusCode::BAD_REQUEST
@@ -239,7 +238,10 @@ impl ForwardProxyError {
             {
                 StatusCode::SERVICE_UNAVAILABLE
             }
-            Self::ConnectError { .. } | Self::ForwardError { .. } => StatusCode::BAD_GATEWAY,
+            // RFC 9209 section 2.3.2 recommends 502 for `dns_error`.
+            Self::DnsUnresolved { .. } | Self::ConnectError { .. } | Self::ForwardError { .. } => {
+                StatusCode::BAD_GATEWAY
+            }
         }
     }
 

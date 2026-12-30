@@ -464,6 +464,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Error pages for targets that fail**: if the target broke off before it answered, the client got a `502` without content. It now gets the error page, like for a target that cannot be reached.
 - **The content of `GET` and `HEAD` requests reaches the target**: if a client sent content in chunks, or over HTTP/2 without a `Content-Length`, the target got the request without it.
 - **`http_version "1.0"` no longer drops content**: a request with content and no `Content-Length`, which HTTP/1.0 cannot carry, reached the target without the content. It now gets `411 Length Required`.
+- **A name that does not resolve gives `502`**: Ferric answered `403`, as if the destination was denied. RFC 9209 recommends `502` for a failed DNS lookup. A name that resolves to a denied address still gets `403`.
 
 #### Forwarded authentication
 

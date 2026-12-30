@@ -92,7 +92,7 @@ When a client sends an HTTP CONNECT request, Ferric:
 
 The client has to name the port of the target. A `CONNECT` without a valid port, such as `CONNECT example.com`, gets `400`.
 
-If the connection fails, the client gets `502`. If the target does not answer within 10 seconds, it gets `504`. If the name of the target has several addresses, Ferric tries them one after the other within that time.
+If the connection fails or the name of the target does not resolve, the client gets `502`. If the target does not answer within 10 seconds, it gets `504`. If the name of the target has several addresses, Ferric tries them one after the other within that time.
 
 When the client or the target ends its side of the tunnel, Ferric passes that on, and the other side can still send. Ferric closes both connections once both sides have ended, or after `tunnel_timeout` without a byte in either direction. Once one side has ended, 60 seconds without a byte are enough, or `tunnel_timeout` if that is shorter. This limit also applies with `tunnel_timeout false`.
 
@@ -114,7 +114,7 @@ When a client sends an HTTP request with an absolute URI, Ferric:
 6. Forwards the request, with its content, over HTTP/1.1, or HTTP/1.0 with `http_version "1.0"`. HTTP/1.0 needs the length of the content, so a request that has content without a `Content-Length` then gets `411`.
 7. Returns the upstream response to the client, without its hop-by-hop headers, and with Ferric in `Via`. `Upgrade` stays in a `426` response. Because Ferric does not forward an `Upgrade` of the client, a target that answers `101` gives `502`.
 
-If the connection to the target fails, the client gets `503` or `502`. It gets `504` if the target does not accept the connection within 10 seconds, or does not respond within the [`timeout`](/docs/configuration/server/host) of the request.
+If the connection to the target fails, the client gets `503` or `502`, and `502` if the name of the target does not resolve. It gets `504` if the target does not accept the connection within 10 seconds, or does not respond within the [`timeout`](/docs/configuration/server/host) of the request.
 
 The forward proxy has no directive that changes the headers of requests, so `Via` can't be removed from them. For responses, set [`header -Via`](/docs/configuration/content/headers).
 
