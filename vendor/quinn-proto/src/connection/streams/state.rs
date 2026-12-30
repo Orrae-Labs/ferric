@@ -141,6 +141,8 @@ pub(in crate::connection) struct StreamsState {
 
     /// The shrink to be applied to `local_max_data` when `receive_window` is shrunk
     receive_window_shrink_debt: u64,
+    /// Whether the peer's stream limit keeps us from opening streams
+    pub(super) streams_blocked: PerDir<StreamsBlocked>,
     /// Value of `max_data` for which a `DATA_BLOCKED` frame was most recently queued
     ///
     /// A new frame is only queued once the peer has raised the limit.
@@ -192,6 +194,7 @@ impl StreamsState {
             initial_max_stream_data_bidi_local: 0u32.into(),
             initial_max_stream_data_bidi_remote: 0u32.into(),
             receive_window_shrink_debt: 0,
+            streams_blocked: PerDir::default(),
             data_blocked_limit: None,
         };
 
@@ -210,6 +213,12 @@ impl StreamsState {
         self.initial_max_stream_data_bidi_remote = params.initial_max_stream_data_bidi_remote;
         self.max[Dir::Bi] = params.initial_max_streams_bidi.into();
         self.max[Dir::Uni] = params.initial_max_streams_uni.into();
+        // A server can try to open a stream before the parameters of the client arrive
+        for dir in Dir::iter() {
+            if self.can_send_streams_blocked(dir) && self.next[dir] < self.max[dir] {
+                self.unblock_streams(dir);
+            }
+        }
         self.received_max_data(params.initial_max_data);
         for i in 0..self.max_remote[Dir::Bi] {
             let id = StreamId::new(!self.side, Dir::Bi, i);
@@ -441,6 +450,16 @@ impl StreamsState {
         self.data_blocked_limit == Some(self.max_data)
     }
 
+    /// Whether a `STREAMS_BLOCKED` frame could be sent
+    pub(crate) fn can_send_streams_blocked(&self, dir: Dir) -> bool {
+        self.streams_blocked[dir] != StreamsBlocked::No
+    }
+
+    fn unblock_streams(&mut self, dir: Dir) {
+        self.streams_blocked[dir] = StreamsBlocked::No;
+        self.events.push_back(StreamEvent::Available { dir });
+    }
+
     /// Limit to send in a `STREAM_DATA_BLOCKED` frame for stream `id`, if one could be sent
     ///
     /// `None` if the stream is no longer writable, was stopped by the peer, or the peer has raised
@@ -578,13 +597,43 @@ impl StreamsState {
     }
 
     fn write_blocked_frames(
-        &self,
+        &mut self,
         buf: &mut Vec<u8>,
         pending: &mut Retransmits,
         retransmits: &mut ThinRetransmits,
         stats: &mut FrameStats,
         max_size: usize,
     ) {
+        // STREAMS_BLOCKED
+        for dir in Dir::iter() {
+            if self.streams_blocked[dir] == StreamsBlocked::Unreported {
+                self.streams_blocked[dir] = StreamsBlocked::Reported;
+                pending.streams_blocked[dir] = true;
+            }
+            if !pending.streams_blocked[dir] || buf.len() + 9 >= max_size {
+                continue;
+            }
+            pending.streams_blocked[dir] = false;
+            // The peer may have raised the limit since the frame was queued
+            if !self.can_send_streams_blocked(dir) {
+                continue;
+            }
+            retransmits.get_or_create().streams_blocked[dir] = true;
+            let limit = self.max[dir];
+            trace!(limit, "STREAMS_BLOCKED ({:?})", dir);
+            match dir {
+                Dir::Uni => {
+                    buf.write(frame::FrameType::STREAMS_BLOCKED_UNI);
+                    stats.streams_blocked_uni += 1;
+                }
+                Dir::Bi => {
+                    buf.write(frame::FrameType::STREAMS_BLOCKED_BIDI);
+                    stats.streams_blocked_bidi += 1;
+                }
+            }
+            buf.write_var(limit);
+        }
+
         // DATA_BLOCKED
         if pending.data_blocked && buf.len() + 9 < max_size {
             pending.data_blocked = false;
@@ -798,7 +847,7 @@ impl StreamsState {
         let current = &mut self.max[dir];
         if count > *current {
             *current = count;
-            self.events.push_back(StreamEvent::Available { dir });
+            self.unblock_streams(dir);
         }
 
         Ok(())
@@ -1048,6 +1097,18 @@ pub(super) fn get_or_insert_send(
     max_data: VarInt,
 ) -> impl Fn(&mut Option<Box<Send>>) -> &mut Box<Send> {
     move |opt| opt.get_or_insert_with(|| Send::new(max_data))
+}
+
+/// Whether the peer's limit keeps us from opening streams of a direction
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StreamsBlocked {
+    /// No stream was refused since the limit rose
+    #[default]
+    No,
+    /// A stream was refused, and no `STREAMS_BLOCKED` frame is queued yet
+    Unreported,
+    /// A stream was refused, and a `STREAMS_BLOCKED` frame was queued
+    Reported,
 }
 
 #[inline]

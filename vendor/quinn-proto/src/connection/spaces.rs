@@ -300,6 +300,7 @@ pub(super) struct Retransmits {
     pub(super) max_data: bool,
     pub(super) data_blocked: bool,
     pub(super) max_stream_id: PerDir<bool>,
+    pub(super) streams_blocked: PerDir<bool>,
     pub(super) reset_stream: Vec<(StreamId, VarInt)>,
     pub(super) stop_sending: Vec<frame::StopSending>,
     pub(super) max_stream_data: FxHashSet<StreamId>,
@@ -352,6 +353,8 @@ impl Retransmits {
             && (!self.data_blocked || !streams.can_send_data_blocked())
             && !self.max_stream_id.bi
             && !self.max_stream_id.uni
+            && (!self.streams_blocked.bi || !streams.can_send_streams_blocked(Dir::Bi))
+            && (!self.streams_blocked.uni || !streams.can_send_streams_blocked(Dir::Uni))
             && self.reset_stream.is_empty()
             && self.stop_sending.is_empty()
             && self
@@ -384,6 +387,7 @@ impl ::std::ops::BitOrAssign for Retransmits {
         self.data_blocked |= rhs.data_blocked;
         for dir in Dir::iter() {
             self.max_stream_id[dir] |= rhs.max_stream_id[dir];
+            self.streams_blocked[dir] |= rhs.streams_blocked[dir];
         }
         self.reset_stream.extend_from_slice(&rhs.reset_stream);
         self.stop_sending.extend_from_slice(&rhs.stop_sending);

@@ -24,6 +24,7 @@ use send::{BytesSource, Send, SendState};
 pub use send::{FinishError, WriteError, Written};
 
 mod state;
+use state::StreamsBlocked;
 pub(super) use state::StreamsState;
 
 /// Access to streams
@@ -41,8 +42,8 @@ impl Streams<'_> {
             return None;
         }
 
-        // TODO: Queue STREAM_ID_BLOCKED if this fails
         if self.state.next[dir] >= self.state.max[dir] {
+            self.state.streams_blocked[dir] = StreamsBlocked::Unreported;
             return None;
         }
 
