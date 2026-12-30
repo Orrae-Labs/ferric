@@ -91,15 +91,10 @@ pub use token_memory_cache::TokenMemoryCache;
 pub(crate) use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The QUIC protocol version implemented.
-pub const DEFAULT_SUPPORTED_VERSIONS: &[u32] = &[
-    0x00000001,
-    0xff00_001d,
-    0xff00_001e,
-    0xff00_001f,
-    0xff00_0020,
-    0xff00_0021,
-    0xff00_0022,
-];
+pub const DEFAULT_SUPPORTED_VERSIONS: &[u32] = &[QUIC_V1];
+
+/// Version 1 of QUIC, RFC 9000
+const QUIC_V1: u32 = 1;
 
 /// Whether an endpoint was the initiator of a connection
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]

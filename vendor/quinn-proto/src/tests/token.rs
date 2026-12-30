@@ -94,9 +94,7 @@ fn oversized_retry_token() {
         let mut retry = Vec::new();
         header.encode(&mut retry);
         retry.resize(retry.len() + token_len, 0);
-        let tag = server_config()
-            .crypto
-            .retry_tag(initial.version, &initial.dst_cid, &retry);
+        let tag = server_config().crypto.retry_tag(&initial.dst_cid, &retry);
         retry.extend_from_slice(&tag);
         let Some(DatagramEvent::ConnectionEvent(_, event)) = endpoint.handle(
             now,

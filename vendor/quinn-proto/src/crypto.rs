@@ -129,17 +129,13 @@ pub trait ServerConfig: Send + Sync {
 
     /// Generate the integrity tag for a retry packet
     ///
-    /// Never called if `initial_keys` rejected `version`.
-    fn retry_tag(&self, version: u32, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; 16];
+    /// Never called if `initial_keys` rejected the version of the packet.
+    fn retry_tag(&self, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; 16];
 
     /// Start a server session with this configuration
     ///
-    /// Never called if `initial_keys` rejected `version`.
-    fn start_session(
-        self: Arc<Self>,
-        version: u32,
-        params: &TransportParameters,
-    ) -> Box<dyn Session>;
+    /// Never called if `initial_keys` rejected the version of the client.
+    fn start_session(self: Arc<Self>, params: &TransportParameters) -> Box<dyn Session>;
 }
 
 /// Keys used to protect packet payloads

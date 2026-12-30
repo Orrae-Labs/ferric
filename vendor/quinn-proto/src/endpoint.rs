@@ -646,7 +646,7 @@ impl Endpoint {
             });
         }
 
-        let tls = server_config.crypto.clone().start_session(version, &params);
+        let tls = server_config.crypto.clone().start_session(&params);
         let transport_config = server_config.transport.clone();
         let mut conn = self.add_connection(
             ch,
@@ -779,11 +779,11 @@ impl Endpoint {
 
         let encode = header.encode(buf);
         buf.put_slice(&token);
-        buf.extend_from_slice(&server_config.crypto.retry_tag(
-            incoming.packet.header.version,
-            &incoming.packet.header.dst_cid,
-            buf,
-        ));
+        buf.extend_from_slice(
+            &server_config
+                .crypto
+                .retry_tag(&incoming.packet.header.dst_cid, buf),
+        );
         encode.finish(buf, &*incoming.crypto.header.local, None);
 
         Ok(Transmit {

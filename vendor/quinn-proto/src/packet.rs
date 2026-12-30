@@ -939,13 +939,12 @@ mod tests {
         use crate::Side;
         use crate::crypto::rustls::{initial_keys, initial_suite_from_provider};
         use rustls::crypto::aws_lc_rs::default_provider;
-        use rustls::quic::Version;
 
         let dcid = ConnectionId::new(&hex!("06b858ec6f80452b"));
         let provider = default_provider();
 
         let suite = initial_suite_from_provider(&std::sync::Arc::new(provider)).unwrap();
-        let client = initial_keys(Version::V1, dcid, Side::Client, &suite);
+        let client = initial_keys(dcid, Side::Client, &suite);
         let mut buf = Vec::new();
         let header = Header::Initial(InitialHeader {
             number: PacketNumber::U8(0),
@@ -975,7 +974,7 @@ mod tests {
             )[..]
         );
 
-        let server = initial_keys(Version::V1, dcid, Side::Server, &suite);
+        let server = initial_keys(dcid, Side::Server, &suite);
         let supported_versions = crate::DEFAULT_SUPPORTED_VERSIONS.to_vec();
         let decode = PartialDecode::new(
             buf.as_slice().into(),

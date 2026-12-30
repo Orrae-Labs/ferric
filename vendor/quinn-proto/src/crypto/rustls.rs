@@ -11,7 +11,7 @@ use rustls::{
 };
 
 use crate::{
-    ConnectError, ConnectionId, Side, TransportError, TransportErrorCode,
+    ConnectError, ConnectionId, QUIC_V1, Side, TransportError, TransportErrorCode,
     crypto::{
         self, CryptoError, ExportKeyingMaterialError, HeaderKey, KeyPair, Keys, UnsupportedVersion,
     },
@@ -29,7 +29,6 @@ impl From<Side> for rustls::Side {
 
 /// A rustls TLS session
 pub struct TlsSession {
-    version: Version,
     got_handshake_data: bool,
     next_secrets: Option<Secrets>,
     inner: Connection,
@@ -47,7 +46,7 @@ impl TlsSession {
 
 impl crypto::Session for TlsSession {
     fn initial_keys(&self, dst_cid: &ConnectionId, side: Side) -> Keys {
-        initial_keys(self.version, *dst_cid, side, &self.suite)
+        initial_keys(*dst_cid, side, &self.suite)
     }
 
     fn handshake_data(&self) -> Option<Box<dyn Any>> {
@@ -176,14 +175,7 @@ impl crypto::Session for TlsSession {
         let tag_start = tag_start + pseudo_packet.len();
         pseudo_packet.extend_from_slice(payload);
 
-        let (nonce, key) = match self.version {
-            Version::V1 => (RETRY_INTEGRITY_NONCE_V1, RETRY_INTEGRITY_KEY_V1),
-            Version::V1Draft => (RETRY_INTEGRITY_NONCE_DRAFT, RETRY_INTEGRITY_KEY_DRAFT),
-            _ => unreachable!(),
-        };
-
-        let nonce = aead::Nonce::assume_unique_for_key(nonce);
-        let key = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, &key).unwrap());
+        let (nonce, key) = retry_integrity_key();
 
         let (aad, tag) = pseudo_packet.split_at_mut(tag_start);
         key.open_in_place(nonce, aead::Aad::from(aad), tag).is_ok()
@@ -202,19 +194,18 @@ impl crypto::Session for TlsSession {
     }
 }
 
-const RETRY_INTEGRITY_KEY_DRAFT: [u8; 16] = [
-    0xcc, 0xce, 0x18, 0x7e, 0xd0, 0x9a, 0x09, 0xd0, 0x57, 0x28, 0x15, 0x5a, 0x6c, 0xb9, 0x6b, 0xe1,
-];
-const RETRY_INTEGRITY_NONCE_DRAFT: [u8; 12] = [
-    0xe5, 0x49, 0x30, 0xf9, 0x7f, 0x21, 0x36, 0xf0, 0x53, 0x0a, 0x8c, 0x1c,
-];
-
 const RETRY_INTEGRITY_KEY_V1: [u8; 16] = [
     0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e,
 ];
 const RETRY_INTEGRITY_NONCE_V1: [u8; 12] = [
     0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb,
 ];
+
+fn retry_integrity_key() -> (aead::Nonce, aead::LessSafeKey) {
+    let nonce = aead::Nonce::assume_unique_for_key(RETRY_INTEGRITY_NONCE_V1);
+    let key = aead::UnboundKey::new(&aead::AES_128_GCM, &RETRY_INTEGRITY_KEY_V1).unwrap();
+    (nonce, aead::LessSafeKey::new(key))
+}
 
 impl crypto::HeaderKey for Box<dyn HeaderProtectionKey> {
     fn decrypt(&self, pn_offset: usize, packet: &mut [u8]) {
@@ -301,15 +292,14 @@ impl crypto::ClientConfig for QuicClientConfig {
         server_name: &str,
         params: &TransportParameters,
     ) -> Result<Box<dyn crypto::Session>, ConnectError> {
-        let version = interpret_version(version)?;
+        check_version(version)?;
         Ok(Box::new(TlsSession {
-            version,
             got_handshake_data: false,
             next_secrets: None,
             inner: rustls::quic::Connection::Client(
                 rustls::quic::ClientConnection::new(
                     self.inner.clone(),
-                    version,
+                    Version::V1,
                     ServerName::try_from(server_name)
                         .map_err(|_| ConnectError::InvalidServerName(server_name.into()))?
                         .to_owned(),
@@ -414,20 +404,17 @@ impl TryFrom<Arc<rustls::ServerConfig>> for QuicServerConfig {
 }
 
 impl crypto::ServerConfig for QuicServerConfig {
-    fn start_session(
-        self: Arc<Self>,
-        version: u32,
-        params: &TransportParameters,
-    ) -> Box<dyn crypto::Session> {
-        // Safe: `start_session()` is never called if `initial_keys()` rejected `version`
-        let version = interpret_version(version).unwrap();
+    fn start_session(self: Arc<Self>, params: &TransportParameters) -> Box<dyn crypto::Session> {
         Box::new(TlsSession {
-            version,
             got_handshake_data: false,
             next_secrets: None,
             inner: rustls::quic::Connection::Server(
-                rustls::quic::ServerConnection::new(self.inner.clone(), version, to_vec(params))
-                    .unwrap(),
+                rustls::quic::ServerConnection::new(
+                    self.inner.clone(),
+                    Version::V1,
+                    to_vec(params),
+                )
+                .unwrap(),
             ),
             suite: self.initial,
         })
@@ -438,27 +425,17 @@ impl crypto::ServerConfig for QuicServerConfig {
         version: u32,
         dst_cid: &ConnectionId,
     ) -> Result<Keys, UnsupportedVersion> {
-        let version = interpret_version(version)?;
-        Ok(initial_keys(version, *dst_cid, Side::Server, &self.initial))
+        check_version(version)?;
+        Ok(initial_keys(*dst_cid, Side::Server, &self.initial))
     }
 
-    fn retry_tag(&self, version: u32, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; 16] {
-        // Safe: `start_session()` is never called if `initial_keys()` rejected `version`
-        let version = interpret_version(version).unwrap();
-        let (nonce, key) = match version {
-            Version::V1 => (RETRY_INTEGRITY_NONCE_V1, RETRY_INTEGRITY_KEY_V1),
-            Version::V1Draft => (RETRY_INTEGRITY_NONCE_DRAFT, RETRY_INTEGRITY_KEY_DRAFT),
-            _ => unreachable!(),
-        };
-
+    fn retry_tag(&self, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; 16] {
         let mut pseudo_packet = Vec::with_capacity(packet.len() + orig_dst_cid.len() + 1);
         pseudo_packet.push(orig_dst_cid.len() as u8);
         pseudo_packet.extend_from_slice(orig_dst_cid);
         pseudo_packet.extend_from_slice(packet);
 
-        let nonce = aead::Nonce::assume_unique_for_key(nonce);
-        let key = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_128_GCM, &key).unwrap());
-
+        let (nonce, key) = retry_integrity_key();
         let tag = key
             .seal_in_place_separate_tag(nonce, aead::Aad::from(pseudo_packet), &mut [])
             .unwrap();
@@ -489,13 +466,8 @@ fn to_vec(params: &TransportParameters) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn initial_keys(
-    version: Version,
-    dst_cid: ConnectionId,
-    side: Side,
-    suite: &Suite,
-) -> Keys {
-    let keys = suite.keys(&dst_cid, side.into(), version);
+pub(crate) fn initial_keys(dst_cid: ConnectionId, side: Side, suite: &Suite) -> Keys {
+    let keys = suite.keys(&dst_cid, side.into(), Version::V1);
     Keys {
         header: KeyPair {
             local: Box::new(keys.local.header),
@@ -543,10 +515,10 @@ impl crypto::PacketKey for Box<dyn PacketKey> {
     }
 }
 
-fn interpret_version(version: u32) -> Result<Version, UnsupportedVersion> {
-    match version {
-        0xff00_001d..=0xff00_0020 => Ok(Version::V1Draft),
-        0x0000_0001 | 0xff00_0021..=0xff00_0022 => Ok(Version::V1),
-        _ => Err(UnsupportedVersion),
+fn check_version(version: u32) -> Result<(), UnsupportedVersion> {
+    if version == QUIC_V1 {
+        Ok(())
+    } else {
+        Err(UnsupportedVersion)
     }
 }

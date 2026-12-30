@@ -132,22 +132,16 @@ impl ServerConfig for HostSelector {
         self.without_certificate.initial_keys(version, dst_cid)
     }
 
-    fn retry_tag(&self, version: u32, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; 16] {
-        self.without_certificate
-            .retry_tag(version, orig_dst_cid, packet)
+    fn retry_tag(&self, orig_dst_cid: &ConnectionId, packet: &[u8]) -> [u8; 16] {
+        self.without_certificate.retry_tag(orig_dst_cid, packet)
     }
 
-    fn start_session(
-        self: Arc<Self>,
-        version: u32,
-        params: &TransportParameters,
-    ) -> Box<dyn Session> {
+    fn start_session(self: Arc<Self>, params: &TransportParameters) -> Box<dyn Session> {
         Box::new(HostSession {
-            tls: Arc::clone(&self.without_certificate).start_session(version, params),
+            tls: Arc::clone(&self.without_certificate).start_session(params),
             phase: Phase::ClientHello(Box::new(PendingHello {
                 received: Vec::new(),
                 selector: self,
-                version,
                 params: *params,
             })),
         })
@@ -184,7 +178,6 @@ struct PendingHello {
     /// The bytes of the CRYPTO stream so far. quinn puts them in order.
     received: Vec<u8>,
     selector: Arc<HostSelector>,
-    version: u32,
     params: TransportParameters,
 }
 
@@ -215,7 +208,7 @@ impl PendingHello {
             server_name: server_name.map(ToOwned::to_owned),
             client_auth,
         };
-        let session = Arc::clone(tls).start_session(self.version, &self.params);
+        let session = Arc::clone(tls).start_session(&self.params);
         Ok(Some(ChosenHost { session, handshake }))
     }
 }
@@ -409,7 +402,7 @@ mod tests {
             Some(ip.parse().unwrap()),
             Arc::new(tls_without_certificate().unwrap()),
         );
-        Arc::new(selector).start_session(QUIC_V1, &transport_parameters())
+        Arc::new(selector).start_session(&transport_parameters())
     }
 
     fn one_host() -> QuicHostMap {
