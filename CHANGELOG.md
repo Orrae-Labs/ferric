@@ -843,6 +843,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Repeated QUIC transport parameters are refused**: two of the parameters could be sent twice without an error (RFC 9000 section 7.4).
 - **HTTP/3 accepts every encoding of a number in the transport parameters**: a client that wrote a number with more bytes than necessary could not connect, although RFC 9000 section 16 allows it.
 - **An empty write on an HTTP/3 stream sends no packet**: it was sent as a frame without data.
+- **HTTP/3 clients learn at once that a busy connection closes**: when the server closed a connection whose congestion window was full, the message about it was never sent, and the client waited for its idle timeout.
 
 #### HTTP basic authentication
 
