@@ -195,7 +195,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 ### ferron-serve
 
-- `utils/serve/src/main.rs:207` (medium confidence): If ferron-serve is terminated by a signal that does not reach the child (for example SIGTERM to the parent only, or SIGKILL), the ferron child keeps running, keeps the port, and is left pointing at a temp config file whose cleanup never ran. Nothing ties the child's lifetime to the caller.
 
 ## Batch 2
 

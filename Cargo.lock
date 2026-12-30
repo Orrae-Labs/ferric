@@ -2071,6 +2071,7 @@ name = "ferric-serve"
 version = "3.0.0-rc.11"
 dependencies = [
  "clap",
+ "nix",
  "tempfile",
  "winresource",
 ]

@@ -939,6 +939,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`-c` works together with `--config-params`**: with `ferric run -c site.conf --config-params drift_hints=false`, Ferric ignored `site.conf` and reported a missing `file` parameter. To name the file in both is an error.
 - **Mistakes in `--config-params` are errors**: a part without `=`, an empty or repeated name, and a value of `drift_hints` other than `true`, `1`, `false` and `0` were accepted and ignored.
 - **The Windows service reports its failures**: when the server failed, for example because of an error in the configuration, the service counted as stopped without an error, so Windows did not run the recovery actions. It now ends with the service-specific error 1 and an entry in the event log, and it counts as running only once it serves clients.
+- **The server ends with `ferric-serve`**: `SIGTERM` or `SIGKILL` for `ferric-serve` left the server running, with its port in use, and its temporary configuration behind. On Unix, Ferric now replaces the `ferric-serve` process, and the file is always removed.
 
 #### Response body replacement
 

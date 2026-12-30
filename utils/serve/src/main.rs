@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
 use clap::Parser;
+#[cfg(unix)]
+use std::io;
 use std::io::Write;
-use std::process::{Command, ExitStatus};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 use tempfile::Builder;
 
 #[derive(Parser)]
@@ -181,17 +184,27 @@ fn config_string(value: &str) -> Result<String, String> {
     Ok(format!("r\"{value}\""))
 }
 
-/// Writes the generated config to a temporary file and runs `ferric` with it.
-///
-/// The temporary file lives until this function returns, so it is removed
-/// after `ferric` exits.
+/// The `ferric` next to this program, or else the one in `PATH`.
+fn ferric_program() -> Result<PathBuf, String> {
+    let mut program = std::env::current_exe()
+        .map_err(|error| format!("Failed to get current executable path: {error}"))?;
+    program.set_file_name(format!("ferric{}", std::env::consts::EXE_SUFFIX));
+    Ok(if program.exists() {
+        program
+    } else {
+        "ferric".into()
+    })
+}
+
+/// Writes the generated config to a temporary file and runs `ferric` with it. The file is
+/// removed once `ferric` has ended.
 ///
 /// # Errors
 ///
 /// Returns an error message when the temporary file cannot be created or
 /// written, when the path of the current executable cannot be read, or when
 /// `ferric` cannot be started or waited for.
-fn run(cli: &Cli) -> Result<ExitStatus, String> {
+fn run(cli: &Cli) -> Result<ExitCode, String> {
     let config = generate_config(cli)?;
 
     let mut config_file = Builder::new()
@@ -204,42 +217,85 @@ fn run(cli: &Cli) -> Result<ExitStatus, String> {
         .write_all(config.as_bytes())
         .map_err(|error| format!("Failed to write to temporary file: {error}"))?;
 
-    let mut ferric_cmd = std::env::current_exe()
-        .map_err(|error| format!("Failed to get current executable path: {error}"))?;
-    ferric_cmd.pop();
-    ferric_cmd.push("ferric");
-    #[cfg(windows)]
-    ferric_cmd.set_extension("exe");
-
-    let ferric_path = if ferric_cmd.exists() {
-        ferric_cmd
-    } else {
-        "ferric".into()
-    };
-
-    let mut child = Command::new(ferric_path)
-        .arg("run")
-        .arg("-c")
-        .arg(config_file.path())
-        .spawn()
-        .map_err(|error| format!("Failed to execute ferric: {error}"))?;
-
-    child
-        .wait()
-        .map_err(|error| format!("Failed to wait for ferric: {error}"))
+    let mut ferric = Command::new(ferric_program()?);
+    ferric.arg("run").arg("-c").arg(config_file.path());
+    serve(ferric, config_file.path())
 }
 
-fn main() {
-    let cli = Cli::parse();
-    let exit_code = match run(&cli) {
-        Ok(status) => status.code().unwrap_or(1),
-        Err(message) => {
-            eprintln!("{message}");
-            1
-        }
-    };
-    // `run` has returned, so the temporary config file is already removed.
-    std::process::exit(exit_code);
+/// Becomes `ferric`, so that it gets the signals for this process and nothing is left of it
+/// when this process is killed.
+#[cfg(unix)]
+fn serve(mut ferric: Command, config: &Path) -> Result<ExitCode, String> {
+    use std::os::unix::process::CommandExt;
+
+    let _held_until_ferric_ends = remove_after_end(config)
+        .map_err(|error| format!("Failed to start the removal of the temporary file: {error}"))?;
+    let error = ferric.exec();
+    Err(format!("Failed to execute ferric: {error}"))
+}
+
+#[cfg(not(unix))]
+fn serve(mut ferric: Command, _config: &Path) -> Result<ExitCode, String> {
+    let status = ferric
+        .status()
+        .map_err(|error| format!("Failed to execute ferric: {error}"))?;
+    let code = status.code().and_then(|code| u8::try_from(code).ok());
+    Ok(code.map_or(ExitCode::FAILURE, ExitCode::from))
+}
+
+/// The name under which the process of [`remove_after_end`] runs, which no command line gives.
+#[cfg(unix)]
+const CLEANUP_NAME: &str = "ferric-serve: cleanup";
+
+/// Starts a second process of this program that removes `file` once the returned pipe is closed.
+/// The pipe stays open in a program that replaces this one, and the system closes it however
+/// that program ends.
+#[cfg(unix)]
+fn remove_after_end(file: &Path) -> io::Result<std::process::ChildStdin> {
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    use std::os::unix::process::CommandExt;
+
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg0(CLEANUP_NAME)
+        .arg(file)
+        .stdin(std::process::Stdio::piped())
+        // Ctrl+C in a terminal goes to the whole group of `ferric`.
+        .process_group(0)
+        .spawn()?;
+    let pipe = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("the process has no pipe"))?;
+    fcntl(&pipe, FcntlArg::F_SETFD(FdFlag::empty()))?;
+    Ok(pipe)
+}
+
+/// Does the work of the process of [`remove_after_end`], or returns `None` in any other one.
+#[cfg(unix)]
+fn run_cleanup() -> Option<ExitCode> {
+    use std::io::Read;
+
+    let mut args = std::env::args_os();
+    if args.next()? != CLEANUP_NAME {
+        return None;
+    }
+    let _end_of_ferric = io::stdin().read_to_end(&mut Vec::new());
+    let is_removed = args.next().map(std::fs::remove_file);
+    Some(match is_removed {
+        Some(Ok(())) => ExitCode::SUCCESS,
+        Some(Err(_)) | None => ExitCode::FAILURE,
+    })
+}
+
+fn main() -> ExitCode {
+    #[cfg(unix)]
+    if let Some(exit_code) = run_cleanup() {
+        return exit_code;
+    }
+    run(&Cli::parse()).unwrap_or_else(|message| {
+        eprintln!("{message}");
+        ExitCode::FAILURE
+    })
 }
 
 #[cfg(test)]
