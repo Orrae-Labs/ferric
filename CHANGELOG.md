@@ -758,6 +758,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Broken uploads with `buffer_request` are not errors of the server**: when a client broke its request off while Ferric collected the body, Ferric logged an error and answered with a `500`. It now answers with a `400`, or a `408` if the body took too long, and access logs and error pages still see the request.
 - **`Incremental` with parameters is recognized**: with `buffer_request` and `buffer_response`, Ferric looked only for `Incremental: ?1`, so it buffered a message with a value such as `?1;foo`.
 - **The span of `buffer_request` has the size**: `ferric.buffer.size` was documented but never set.
+- **A listener that does not start says why**: if a thread could not use a listener, the log had only `Failed to clone listener` or `Failed to convert listener to zincio`. It now has the error of the system, and says whether the listener is a TCP or a Unix socket.
 
 #### HTTP basic authentication
 

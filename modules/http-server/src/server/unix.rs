@@ -256,13 +256,19 @@ async fn accept_loop(
     config: ConfigArcSwap,
     unix_path: PathBuf,
 ) {
-    let Ok(new_listener) = listener else {
-        log_error!("Failed to clone Unix listener");
-        return;
+    let new_listener = match listener {
+        Ok(listener) => listener,
+        Err(error) => {
+            log_error!("Failed to clone a Unix socket listener for a thread: {error}");
+            return;
+        }
     };
-    let Ok(listener) = zincio::net::UnixListener::from_std(new_listener) else {
-        log_error!("Failed to convert Unix listener to zincio");
-        return;
+    let listener = match zincio::net::UnixListener::from_std(new_listener) {
+        Ok(listener) => listener,
+        Err(error) => {
+            log_error!("Failed to register a Unix socket listener with a thread: {error}");
+            return;
+        }
     };
 
     let mut handle_exhaustion_backoff = Duration::from_millis(10);

@@ -172,23 +172,27 @@ async fn accept_loop(
     buffer_sizes: SocketBufferSizes,
     http3: Arc<Http3Port>,
 ) {
-    let Ok(new_listener) = listener else {
-        log_error!("Failed to clone listener");
-        return;
+    let new_listener = match listener {
+        Ok(listener) => listener,
+        Err(error) => {
+            log_error!("Failed to clone a TCP listener for a thread: {error}");
+            return;
+        }
     };
 
     // On Windows, `from_std` would fail with cloned sockets due to IOCP not
     // allowing multiple completion ports for the same socket, so `from_std_poll`
     // is used instead (it uses \Device\Afd, used in zincio async runtime)
     #[cfg(not(windows))]
-    let Ok(listener) = zincio::net::TcpListener::from_std(new_listener) else {
-        log_error!("Failed to convert listener to zincio");
-        return;
-    };
+    let listener = zincio::net::TcpListener::from_std(new_listener);
     #[cfg(windows)]
-    let Ok(listener) = zincio::net::TcpListener::from_std_poll(new_listener) else {
-        log_error!("Failed to convert listener to zincio");
-        return;
+    let listener = zincio::net::TcpListener::from_std_poll(new_listener);
+    let listener = match listener {
+        Ok(listener) => listener,
+        Err(error) => {
+            log_error!("Failed to register a TCP listener with a thread: {error}");
+            return;
+        }
     };
 
     #[cfg(unix)]
