@@ -2187,6 +2187,7 @@ dependencies = [
  "ferric-observability",
  "ferric-ocsp",
  "ferric-tls",
+ "parking_lot",
  "rasn",
  "rasn-pkix",
  "rcgen",

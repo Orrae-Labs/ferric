@@ -8,7 +8,7 @@ use tempfile::tempdir;
 #[test]
 fn test_local_tls_provisioning() {
     let temp_dir = tempdir().unwrap();
-    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
     let filters = localhost_filters();
 
     let certified_key = provision_local_cert(&cache, &filters).unwrap();
@@ -39,7 +39,7 @@ fn test_local_tls_provisioning() {
 #[test]
 fn test_local_tls_cache_reuse() {
     let temp_dir = tempdir().unwrap();
-    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
     let filters = localhost_filters();
 
     let first_result = provision_local_cert(&cache, &filters).unwrap();
@@ -53,20 +53,8 @@ fn test_local_tls_cache_reuse() {
 #[test]
 fn a_loaded_certificate_is_queued_for_ocsp() {
     let temp_dir = tempdir().unwrap();
-    let mut ctx = TlsContext {
-        config: ServerConfigurationBlock::default(),
-        alpn: None,
-        domain: localhost_filters(),
-        port: 443,
-        resolver: None,
-        registry: ferric_core::registry::RegistryBuilder::new().build(),
-    };
-    let mounted = std::sync::Arc::new(ferric_tls::observability::MountedCertificates::new(
-        ferric_tls::observability::CertificateProvider::Local,
-    ));
-    crate::TlsLocalProvider::new(temp_dir.path().to_path_buf(), mounted)
-        .execute(&mut ctx)
-        .unwrap();
+    let mut ctx = context(temp_dir.path());
+    provider().execute(&mut ctx).unwrap();
 
     let mut ocsp = ferric_ocsp::take_ocsp_startup_state().unwrap();
     let chain = ocsp.receiver.try_recv().unwrap();
@@ -91,7 +79,7 @@ fn cached_ca_der(dir: &std::path::Path) -> rustls_pki_types::CertificateDer<'sta
 #[test]
 fn test_local_tls_issues_ml_dsa_certificates() {
     let temp_dir = tempdir().unwrap();
-    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
 
     let certified_key = provision_local_cert(&cache, &localhost_filters()).unwrap();
 
@@ -103,7 +91,7 @@ fn test_local_tls_issues_ml_dsa_certificates() {
 #[test]
 fn test_local_tls_reuses_cached_ml_dsa_ca() {
     let temp_dir = tempdir().unwrap();
-    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
     provision_local_cert(&cache, &localhost_filters()).unwrap();
     let ca_before = cache.get_ca_cert().unwrap().unwrap();
 
@@ -123,7 +111,7 @@ fn test_local_tls_reuses_cached_ml_dsa_ca() {
 #[test]
 fn test_local_tls_replaces_cached_ecdsa_certificates() {
     let temp_dir = tempdir().unwrap();
-    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
 
     let ecdsa_ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ecdsa_ca_params = rcgen::CertificateParams::default();
@@ -166,7 +154,7 @@ fn test_local_tls_handshake_with_ml_dsa_certificate() {
     use std::sync::Arc;
 
     let temp_dir = tempdir().unwrap();
-    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
     let certified_key = provision_local_cert(&cache, &localhost_filters()).unwrap();
 
     let server_config = ferric_tls::builder::server_config_builder()
@@ -229,7 +217,7 @@ where
 #[test]
 fn test_local_tls_rejects_non_ia5_host() {
     let temp_dir = tempdir().unwrap();
-    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
     let filters = ServerConfigurationHostFilters {
         host: Some("bücher.test".to_string()),
         ip: None,
@@ -296,7 +284,7 @@ fn test_renewal_window_is_half_of_short_lifetimes() {
 fn test_unreadable_ca_is_not_replaced() {
     for name in ["ca.key", "ca.crt"] {
         let temp_dir = tempdir().unwrap();
-        let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+        let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
         cache.save_ca("certificate", "key").unwrap();
         // Not UTF-8. A permission error takes the same path, but tests may run
         // as root, which can read every file.
@@ -317,7 +305,7 @@ fn test_unreadable_ca_is_not_replaced() {
 #[test]
 fn test_failed_key_write_removes_the_certificate() {
     let temp_dir = tempdir().unwrap();
-    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
     for name in ["ca", "leaf"] {
         // A key file cannot replace a directory.
         std::fs::create_dir_all(temp_dir.path().join(format!("{name}.key/full"))).unwrap();
@@ -335,9 +323,9 @@ fn test_failed_key_write_removes_the_certificate() {
 #[test]
 fn test_mismatched_leaf_pair_is_replaced() {
     let temp_dir = tempdir().unwrap();
-    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
     let other_dir = tempdir().unwrap();
-    let other_cache = LocalTlsCache::new(other_dir.path().to_path_buf());
+    let other_cache = LocalTlsCache::new(other_dir.path().to_path_buf()).unwrap();
     let filters = localhost_filters();
     provision_local_cert(&cache, &filters).unwrap();
     provision_local_cert(&other_cache, &filters).unwrap();
@@ -362,7 +350,7 @@ fn test_saved_keys_are_private() {
     use std::os::unix::fs::PermissionsExt;
 
     let temp_dir = tempdir().unwrap();
-    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf());
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
     for name in ["ca.key", "leaf.key"] {
         let path = temp_dir.path().join(name);
         std::fs::write(&path, "old").unwrap();
@@ -379,4 +367,96 @@ fn test_saved_keys_are_private() {
         assert_eq!(mode & 0o777, 0o600, "{name}");
     }
     assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 4);
+}
+
+fn provider() -> crate::TlsLocalProvider {
+    crate::TlsLocalProvider {
+        default_cache: std::sync::Arc::default(),
+        mounted: std::sync::Arc::new(ferric_tls::observability::MountedCertificates::new(
+            ferric_tls::observability::CertificateProvider::Local,
+        )),
+    }
+}
+
+/// The TLS block of `localhost` with a `cache` directive.
+fn context(cache: &std::path::Path) -> TlsContext {
+    let entry = ferric_core::config::ServerConfigurationDirectiveEntry {
+        args: vec![ferric_core::config::ServerConfigurationValue::String(
+            cache.to_str().unwrap().to_string(),
+            None,
+        )],
+        ..Default::default()
+    };
+    TlsContext {
+        config: ServerConfigurationBlock {
+            directives: std::sync::Arc::new(
+                std::iter::once(("cache".to_string(), vec![entry])).collect(),
+            ),
+            ..Default::default()
+        },
+        alpn: None,
+        domain: localhost_filters(),
+        port: 443,
+        resolver: None,
+        registry: ferric_core::registry::RegistryBuilder::new().build(),
+    }
+}
+
+// Requirement: `cache` sets the directory, and a directory that cannot be created
+// is an error that names it.
+#[test]
+fn the_cache_directive_sets_the_directory() {
+    let temp_dir = tempdir().unwrap();
+    let path = temp_dir.path().join("new/cache");
+    provider().execute(&mut context(&path)).unwrap();
+    assert!(path.join("ca.crt").exists());
+
+    let file = temp_dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let path = file.join("cache");
+    let error = provider().execute(&mut context(&path)).unwrap_err();
+    assert!(
+        error.to_string().contains(path.to_str().unwrap()),
+        "{error}"
+    );
+}
+
+// Requirement: without a usable data directory, the CA is in a temporary
+// directory that exists for as long as the cache.
+#[test]
+fn a_temporary_cache_exists_while_it_is_used() {
+    let temp_dir = tempdir().unwrap();
+    let file = temp_dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    for path in [None, Some(file.join("cache"))] {
+        let cache = LocalTlsCache::new_or_temporary(path).unwrap();
+        provision_local_cert(&cache, &localhost_filters()).unwrap();
+        let ca_path = cache.ca_path();
+        assert!(ca_path.exists());
+        drop(cache);
+        assert!(!ca_path.exists());
+    }
+}
+
+// Requirement: a certificate names its host, so a block for all hosts gets none.
+#[test]
+fn a_block_for_all_hosts_gets_no_certificate() {
+    let temp_dir = tempdir().unwrap();
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
+    for host in [None, Some("*".to_string())] {
+        let filters = ServerConfigurationHostFilters { host, ip: None };
+        let error = provision_local_cert(&cache, &filters).unwrap_err();
+        assert!(matches!(error, crate::provision::ProvisionError::NoName));
+    }
+}
+
+// Requirement: a new release of Rust or Ferric finds the cached certificates, so
+// the file names are those of a fixed hash.
+#[test]
+fn cache_file_names_are_stable() {
+    let sans = normalize_san_set(&localhost_filters());
+    assert_eq!(
+        compute_san_hash(&sans),
+        "0a1e18fb37f676fb099ecaf2f1a629918a8574ec33d5d689a4dabba86df63e48"
+    );
 }

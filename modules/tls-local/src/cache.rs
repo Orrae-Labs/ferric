@@ -2,17 +2,54 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use tempfile::NamedTempFile;
+
 pub struct LocalTlsCache {
     path: PathBuf,
+    /// Deletes a temporary cache directory in the end.
+    _temporary: Option<tempfile::TempDir>,
 }
 
 impl LocalTlsCache {
-    #[must_use]
-    pub fn new(path: PathBuf) -> Self {
-        if !path.exists() {
-            fs::create_dir_all(&path).ok();
-        }
-        Self { path }
+    /// Uses `path`, which is created if necessary.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory cannot be created.
+    pub fn new(path: PathBuf) -> std::io::Result<Self> {
+        fs::create_dir_all(&path)?;
+        Ok(Self {
+            path,
+            _temporary: None,
+        })
+    }
+
+    /// Uses `path`, or a temporary directory if there is no `path` or it cannot
+    /// be created.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when there cannot be a temporary directory either.
+    pub fn new_or_temporary(path: Option<PathBuf>) -> std::io::Result<Self> {
+        let reason = match path {
+            Some(path) => match Self::new(path.clone()) {
+                Ok(cache) => return Ok(cache),
+                Err(error) => format!("Cannot create \"{}\" ({error})", path.display()),
+            },
+            None => "There is no data directory for this user".to_string(),
+        };
+        let temporary = tempfile::Builder::new()
+            .prefix("ferric-local-tls-")
+            .tempdir()?;
+        ferric_core::log_warn!(
+            "{reason}, so the local CA is in \"{}\" and is lost when Ferric stops. Set `cache` \
+            to keep it.",
+            temporary.path().display()
+        );
+        Ok(Self {
+            path: temporary.path().to_path_buf(),
+            _temporary: Some(temporary),
+        })
     }
 
     /// Returns `None` when the file does not exist.
@@ -59,12 +96,17 @@ impl LocalTlsCache {
 
     fn save_pair(&self, name: &str, cert: &str, key: &str) -> std::io::Result<()> {
         let cert_path = self.path.join(format!("{name}.crt"));
-        fs::write(&cert_path, cert)?;
-        write_private_key(&self.path, &format!("{name}.key"), key).inspect_err(|_| {
-            // The new certificate does not belong to a key that is still there.
-            // The key error is the one to report.
-            let _removal_error_dropped = fs::remove_file(&cert_path);
-        })
+        let new_cert = new_file(&self.path, Access::Everyone, cert)?;
+        let new_key = new_file(&self.path, Access::Owner, key)?;
+        new_cert.persist(&cert_path)?;
+        new_key
+            .persist(self.path.join(format!("{name}.key")))
+            .inspect_err(|_| {
+                // The new certificate does not belong to a key that is still there.
+                // The key error is the one to report.
+                let _removal_error_dropped = fs::remove_file(&cert_path);
+            })?;
+        Ok(())
     }
 
     #[must_use]
@@ -100,13 +142,29 @@ impl std::error::Error for CacheReadError {
     }
 }
 
-/// Writes a private key through a temporary file that only its owner can read,
-/// so a key file left with wider permissions does not pass them on, and a
-/// failed write does not damage the old key.
-fn write_private_key(directory: &Path, name: &str, key: &str) -> std::io::Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.write_all(key.as_bytes())?;
+/// Who can read a file, as far as the umask permits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Owner,
+    Everyone,
+}
+
+/// Writes a complete temporary file to replace an old one with, so a file left
+/// with wider permissions does not pass them on, and a failed write does not
+/// damage the old one.
+fn new_file(directory: &Path, access: Access, content: &str) -> std::io::Result<NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        builder.permissions(fs::Permissions::from_mode(match access {
+            Access::Owner => 0o600,
+            Access::Everyone => 0o644,
+        }));
+    }
+    let mut file = builder.tempfile_in(directory)?;
+    file.write_all(content.as_bytes())?;
     file.as_file().sync_all()?;
-    file.persist(directory.join(name))?;
-    Ok(())
+    Ok(file)
 }

@@ -17,6 +17,7 @@ rcgen = { version = "0.14.1", default-features = false, features = [
     "pem",
 ] }
 dirs = "7.0"
+parking_lot = "0.12"
 ferric-core = { path = "../../core" }
 ferric-observability = { path = "../../types/observability" }
 ferric-ocsp = { path = "../../types/ocsp" }

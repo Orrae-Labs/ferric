@@ -45,6 +45,8 @@ localhost {
 
 Ferric generates a local root CA on first use and caches the CA certificate in the data directory. The CA is valid for 10 years. You must import it into your OS or browser trust store yourself.
 
+The certificate names the host of its block, so the `local` provider needs a host block with a host name or an IP address. A block for all hosts, such as `*:443`, is a configuration error.
+
 Ferric generates a leaf certificate for each unique set of Subject Alternative Names (SANs). Leaf certificates are valid for 1 year. Ferric regenerates them when they expire, when the SANs change, or when you delete the cached files. When Ferric detects any loopback address, the certificate includes all loopback addresses (`localhost`, `127.0.0.1`, `::1`).
 
 Ferric regenerates the CA certificate when the cached files are missing, or when the cached CA key is corrupted or is not ML-DSA-87. It then logs a warning: remove the old `Ferric Local Root CA` from your trust store and import the new one. If the CA files exist but Ferric cannot read them, for example because of their permissions, it reports an error and leaves them unchanged. The certificate issuer is `Ferric Local Root CA`.
@@ -69,10 +71,10 @@ A client must support ML-DSA certificate verification to connect. Clients built 
 | Linux/macOS | `~/.local/share/ferric-local-tls/`      |
 | Windows     | `%LOCALAPPDATA%\ferric-local-tls\`      |
 
-If Ferric cannot use the cache directory, it uses a temporary fallback location. If it cannot write to the default directory, do one of these:
+If the platform has no data directory for the user, or Ferric cannot create the default directory, Ferric logs a warning and uses a temporary directory. That directory and its CA are deleted when Ferric stops, so clients have to trust a new CA after each start. To keep the CA, do one of these:
 
 - Create the directory and set permissions.
-- Set `cache` to a writable path.
+- Set `cache` to a writable path. Ferric creates the directory, and refuses the configuration if it cannot.
 - Run Ferric as a user with write access to the default location.
 
 ## Crypto options

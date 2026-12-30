@@ -12,15 +12,7 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - Batch 3: 163 found, 65 fixed.
 - Batch 4: 144 found, 5 fixed.
 
-## Pilot (ferron-fmt, ferron-tls-local, ferron-http-fcgi)
-
-### ferron-tls-local
-
-- The cache file name uses `DefaultHasher`, which is not stable across Rust releases.
-- The `create_dir_all` error is discarded.
-- A `TempDir` guard is dropped early, leaving a path that no longer exists.
-- `unwrap_or_default` on the host can produce an empty SAN set.
-- The loopback check matches substrings, and a second loopback rule duplicates it.
+## Pilot (ferron-fmt, ferron-http-fcgi)
 
 ### ferron-fmt
 

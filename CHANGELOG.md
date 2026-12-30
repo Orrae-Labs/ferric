@@ -1080,6 +1080,11 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **A local CA that cannot be read is not replaced**: if `ca.crt` or `ca.key` existed but could not be read, for example after a permission change, Ferron created a new CA over it, and every client that trusted the old CA rejected the new certificates. It now reports an error that names the file and leaves both files unchanged.
 - **Cached private keys always get `0600` permissions**: a key file that already existed with wider permissions kept them when Ferron wrote a new key into it.
+- **The `cache` directive of `provider local` works**: the documentation described it, but Ferric reported it as unused and kept the default directory. A directory that cannot be created is an error.
+- **`provider local` in a block for all hosts is a configuration error**: its certificate named no host, so every client refused it.
+- **The temporary CA directory of `provider local` exists**: without a data directory for the user, Ferric deleted the temporary directory at once and created it again with default permissions. Ferric now logs a warning about the temporary CA and deletes it when it stops.
+- **Cached local certificates survive an update of Ferric**: the names of the cache files could change with each release, and Ferric then issued new certificates.
+- **`ferric doctor` warns about `provider local` for hosts such as `localhost.example.com`**, and no longer for `app.localhost`.
 
 #### HTTP headers
 

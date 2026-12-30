@@ -3,6 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ferric_core::config::{
+    SecretError, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+};
 use ferric_core::config_validator_scoped_key;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
@@ -52,17 +55,34 @@ impl TlsResolver for TlsLocalResolver {
 }
 
 pub struct TlsLocalProvider {
-    cache: Arc<LocalTlsCache>,
+    /// The cache of blocks without a `cache` directive, opened by the first one.
+    default_cache: Arc<parking_lot::Mutex<Option<Arc<LocalTlsCache>>>>,
     mounted: Arc<MountedCertificates>,
 }
 
 impl TlsLocalProvider {
-    #[must_use]
-    pub fn new(cache_path: PathBuf, mounted: Arc<MountedCertificates>) -> Self {
-        Self {
-            mounted,
-            cache: Arc::new(LocalTlsCache::new(cache_path)),
+    fn cache(
+        &self,
+        config: &ServerConfigurationBlock,
+    ) -> Result<Arc<LocalTlsCache>, Box<dyn std::error::Error>> {
+        if let Some(path) = cache_path(config)? {
+            let cache = LocalTlsCache::new(PathBuf::from(&path)).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("Cannot create the `cache` directory \"{path}\": {error}"),
+                )
+            })?;
+            return Ok(Arc::new(cache));
         }
+        let mut default_cache = self.default_cache.lock();
+        if let Some(cache) = &*default_cache {
+            return Ok(cache.clone());
+        }
+        let path = dirs::data_local_dir().map(|path| path.join("ferric-local-tls"));
+        let cache = Arc::new(LocalTlsCache::new_or_temporary(path)?);
+        *default_cache = Some(cache.clone());
+        drop(default_cache);
+        Ok(cache)
     }
 }
 
@@ -74,7 +94,7 @@ impl Provider<TlsContext> for TlsLocalProvider {
     fn execute(&self, ctx: &mut TlsContext) -> Result<(), Box<dyn std::error::Error>> {
         let tls_config = TlsServerConfig::from_config(&ctx.config)?;
 
-        let certified_key = provision_local_cert(&self.cache, &ctx.domain)?;
+        let certified_key = provision_local_cert(&*self.cache(&ctx.config)?, &ctx.domain)?;
         let host = host_name(&ctx.domain);
         self.mounted.add(host.clone(), &certified_key.cert);
 
@@ -113,6 +133,29 @@ impl Provider<TlsContext> for TlsLocalProvider {
     }
 }
 
+/// The path of the `cache` directive.
+fn cache_path(config: &ServerConfigurationBlock) -> Result<Option<String>, InvalidCachePath> {
+    config
+        .directives
+        .get("cache")
+        .and_then(|entries| entries.last())
+        .map(ServerConfigurationDirectiveEntry::get_secret)
+        .transpose()
+        .map_err(InvalidCachePath)
+}
+
+/// The `cache` directive has no usable path.
+#[derive(Debug)]
+struct InvalidCachePath(SecretError);
+
+impl std::fmt::Display for InvalidCachePath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Invalid `cache` - {}", self.0)
+    }
+}
+
+impl std::error::Error for InvalidCachePath {}
+
 pub struct LocalTlsModuleLoader {
     mounted: Arc<MountedCertificates>,
 }
@@ -126,27 +169,30 @@ impl Default for LocalTlsModuleLoader {
 }
 
 impl ModuleLoader for LocalTlsModuleLoader {
-    fn register_providers(&mut self, mut registry: RegistryBuilder) -> RegistryBuilder {
-        let cache_path = dirs::data_local_dir()
-            .and_then(|mut p| {
-                let metadata = std::fs::metadata(&p).ok()?;
-                if !metadata.is_dir() || metadata.permissions().readonly() {
-                    return None;
-                }
-                p.push("ferric-local-tls");
-                Some(p)
-            })
-            .or_else(|| {
-                // Create a temporary directory to avoid polluting the current working directory
-                tempfile::tempdir().ok().map(|d| d.path().to_path_buf())
-            })
-            .unwrap_or_else(|| PathBuf::from(".ferric-local-tls"));
-
+    fn register_providers(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
+        let default_cache = Arc::default();
         let mounted = self.mounted.clone();
-        registry = registry.with_provider::<TlsContext, _>(move || {
-            Arc::new(TlsLocalProvider::new(cache_path.clone(), mounted.clone()))
-        });
-        registry
+        registry.with_provider::<TlsContext, _>(move || {
+            Arc::new(TlsLocalProvider {
+                default_cache: Arc::clone(&default_cache),
+                mounted: mounted.clone(),
+            })
+        })
+    }
+
+    fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
+        use ferric_core::directives::{Directive, DirectiveSubblock};
+        registry.register(
+            Directive {
+                name: "cache",
+                usage: "cache <path>",
+                description: "This directive specifies the directory for the local CA and its certificates.",
+                applicable_protocols: None,
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("tls"),
+        );
     }
 
     fn register_scoped_configuration_validators(

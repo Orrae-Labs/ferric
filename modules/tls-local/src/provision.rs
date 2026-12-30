@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::hash::{Hash, Hasher};
+use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -65,6 +65,9 @@ pub fn provision_local_cert(
     filters: &ServerConfigurationHostFilters,
 ) -> Result<Arc<CertifiedKey>, ProvisionError> {
     let san_set = normalize_san_set(filters);
+    if san_set.is_empty() {
+        return Err(ProvisionError::NoName);
+    }
     let san_hash = compute_san_hash(&san_set);
 
     if let (Some(cert_pem), Some(key_pem)) = (
@@ -142,30 +145,40 @@ fn generate_leaf_cert(
     Ok(Arc::new(certified_key))
 }
 
+/// The names and addresses for the certificate of a host block. Empty when the
+/// block is for all hosts, which no certificate can name.
 pub(crate) fn normalize_san_set(filters: &ServerConfigurationHostFilters) -> BTreeSet<String> {
-    let mut set = BTreeSet::new();
-    if let Some(ref host) = filters.host {
-        set.insert(host.clone());
+    let host = filters.host.clone().filter(|host| host != "*");
+    let ip = filters.ip.map(|ip| ip.to_canonical().to_string());
+    let mut set: BTreeSet<_> = host.into_iter().chain(ip).collect();
+    if set.iter().any(|name| is_loopback(name)) {
+        set.extend(["localhost", "127.0.0.1", "::1"].map(ToString::to_string));
     }
-    if let Some(ref ip) = filters.ip {
-        set.insert(ip.to_string());
-    }
-
-    if set.contains("localhost") || set.contains("127.0.0.1") || set.contains("::1") {
-        set.insert("localhost".to_string());
-        set.insert("127.0.0.1".to_string());
-        set.insert("::1".to_string());
-    }
-
     set
 }
 
+/// Whether a host name or IP address is one of this machine (RFC 6761 section
+/// 6.3 for names).
+pub(crate) fn is_loopback(name: &str) -> bool {
+    name.parse::<IpAddr>().map_or_else(
+        |_| name == "localhost" || name.ends_with(".localhost"),
+        |ip| ip.to_canonical().is_loopback(),
+    )
+}
+
+/// The name of the cache files for a set of names.
 pub(crate) fn compute_san_hash(set: &BTreeSet<String>) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hash = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     for san in set {
-        san.hash(&mut hasher);
+        hash.update(san.as_bytes());
+        // Not part of any name, so different sets have different inputs.
+        hash.update(b"\n");
     }
-    format!("{:x}", hasher.finish())
+    let mut name = String::new();
+    for byte in hash.finish().as_ref() {
+        let _write_to_string_never_fails = write!(name, "{byte:02x}");
+    }
+    name
 }
 
 /// Leaves take their issuer name and authority key identifier from these, so
@@ -236,9 +249,15 @@ fn parse_certified_key(cert_pem: &str, key_pem: &str) -> Result<CertifiedKey, Ce
     Ok(CertifiedKey::new(cert_chain, signing_key))
 }
 
+/// The error for a host block that a certificate cannot name.
+pub(crate) const NO_NAME: &str = "`provider local` needs a host block with a host name or an IP \
+    address, because the certificate has to name it";
+
 /// Why [`provision_local_cert`] failed.
 #[derive(Debug)]
 pub enum ProvisionError {
+    /// The host block has neither a host name nor an IP address.
+    NoName,
     CaGeneration(CaGenerationError),
     LeafGeneration(LeafGenerationError),
 }
@@ -246,6 +265,7 @@ pub enum ProvisionError {
 impl std::fmt::Display for ProvisionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NoName => f.write_str(NO_NAME),
             Self::CaGeneration(e) => write!(f, "CA certificate generation failed: {e}"),
             Self::LeafGeneration(e) => write!(f, "Leaf certificate generation failed: {e}"),
         }
@@ -257,6 +277,7 @@ impl std::fmt::Display for ProvisionError {
 impl std::error::Error for ProvisionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::NoName => None,
             Self::CaGeneration(e) => e.source(),
             Self::LeafGeneration(e) => e.source(),
         }
