@@ -698,6 +698,29 @@ fn a_disabled_circuit_breaker_ignores_an_open_circuit_and_records_nothing() {
     assert_eq!(fixture.circuits.len(), 1);
 }
 
+// Requirement (reverse-proxy.md): with the defaults, one outage and the recovery after it are no
+// flapping, however many trials fail in between. Three outages within a minute are.
+#[test]
+fn one_outage_is_no_flapping() {
+    let fixture = Fixture::new();
+    let config = config(Duration::ZERO);
+    let outage = |failed_trials| {
+        for _ in 0..=failed_trials {
+            let admission = fixture.admit(&config);
+            fixture.fail(&config, admission);
+        }
+        let trial = fixture.admit(&config);
+        let breaker = fixture.breaker(&config);
+        assert!(breaker.record_response(&fixture.upstream, trial, 200, None));
+        assert_eq!(fixture.status(), CircuitStatus::Closed);
+    };
+    outage(20);
+    outage(0);
+    assert_eq!(fixture.logs("Upstream is flapping"), 0);
+    outage(0);
+    assert_eq!(fixture.logs("Upstream is flapping"), 1);
+}
+
 // Requirement: once a backend flaps, one warning replaces the logs of its further
 // transitions. The end is logged and in the metrics with the next request,
 // without a further transition.
@@ -714,22 +737,21 @@ fn a_flapping_backend_is_logged_once_and_recovers_by_itself() {
         reading.expect("circuit").is_flapping
     };
     let transitions = || {
-        [
-            "Upstream circuit opened",
-            "Upstream circuit reopened after half-open trial failure",
-        ]
-        .map(|summary| fixture.logs(summary))
+        ["Upstream circuit opened", "Upstream circuit closed"].map(|summary| fixture.logs(summary))
     };
     for _ in 0..5 {
         let admission = fixture.admit(&config);
         fixture.fail(&config, admission);
+        let trial = fixture.admit(&config);
+        let breaker = fixture.breaker(&config);
+        assert!(breaker.record_response(&fixture.upstream, trial, 200, None));
     }
     assert_eq!(fixture.logs("Upstream is flapping"), 1);
     assert_eq!(
         fixture.logs("Upstream circuit transitioned to half-open"),
         1
     );
-    assert_eq!(transitions(), [1, 1]);
+    assert_eq!(transitions(), [2, 1]);
     assert_eq!(is_flapping(), Some(true));
     assert_eq!(fixture.logs("Upstream flapping resolved"), 0);
 

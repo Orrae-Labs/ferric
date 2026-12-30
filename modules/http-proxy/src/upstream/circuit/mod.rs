@@ -202,6 +202,7 @@ impl<'a> CircuitBreaker<'a> {
             self.flapping_state,
             config,
             upstream,
+            &transition,
             Instant::now(),
             self.event_sink,
             self.event_trace_context.clone(),

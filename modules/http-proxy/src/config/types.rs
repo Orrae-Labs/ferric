@@ -57,8 +57,9 @@ impl Default for CircuitBreakerConfig {
             consecutive_passes: 1,
             record_5xx: false,
             latency_threshold: None,
-            flapping_transitions: 3,
-            flapping_window: Duration::from_secs(10),
+            // Three outages within a minute.
+            flapping_transitions: 5,
+            flapping_window: Duration::from_secs(60),
             slow_start_duration: Duration::ZERO,
         }
     }

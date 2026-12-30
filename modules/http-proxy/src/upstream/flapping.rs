@@ -11,9 +11,18 @@ use ferric_observability::{
 };
 
 use crate::config::CircuitBreakerConfig;
-use crate::types::circuit::CircuitStatus;
+use crate::types::circuit::{CircuitStatus, CircuitTransition};
 use crate::types::flapping::{FlappingStateMap, Stability};
 use crate::types::upstream::ResolvedUpstream;
+
+/// Whether a transition is the start or the end of an outage. The failed trials during an
+/// outage don't count, so that a long outage does not look like many short ones.
+const fn is_start_or_end_of_outage(transition: &CircuitTransition) -> bool {
+    match transition {
+        CircuitTransition::Opened | CircuitTransition::Closed => true,
+        CircuitTransition::HalfOpened { .. } | CircuitTransition::Reopened => false,
+    }
+}
 
 /// Records a transition of the circuit of `upstream`.
 ///
@@ -25,6 +34,7 @@ pub(super) fn record_circuit_transition(
     flapping: Option<&FlappingStateMap>,
     circuit_breaker: &CircuitBreakerConfig,
     upstream: &Arc<ResolvedUpstream>,
+    transition: &CircuitTransition,
     now: Instant,
     event_sink: &CompositeEventSink,
     trace_context: Option<EventTraceContext>,
@@ -33,6 +43,11 @@ pub(super) fn record_circuit_transition(
     let Some(flapping) = flapping.filter(|_| threshold > 0) else {
         return false;
     };
+    if !is_start_or_end_of_outage(transition) {
+        return flapping
+            .get(upstream)
+            .is_some_and(|state| state.is_flapping(now));
+    }
     let window = circuit_breaker.flapping_window;
     let stability = flapping
         .entry(Arc::clone(upstream))
