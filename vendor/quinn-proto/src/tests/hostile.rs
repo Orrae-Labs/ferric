@@ -784,6 +784,47 @@ fn frames_in_early_data() {
     }
 }
 
+/// RFC 9002 section 7: what is in flight never exceeds the congestion window, probes for a larger
+/// MTU included.
+#[test]
+fn mtu_probe_respects_congestion_window() {
+    let _guard = subscribe();
+    let mut transport = TransportConfig::default();
+    let mut discovery = MtuDiscoveryConfig::default();
+    discovery.upper_bound(2000);
+    transport
+        .max_idle_timeout(None)
+        .mtu_discovery_config(Some(discovery));
+    let transport = Arc::new(transport);
+    let server = ServerConfig {
+        transport: transport.clone(),
+        ..server_config()
+    };
+    let mut config = client_config();
+    config.transport_config(transport);
+    let mut pair = Pair::new(Arc::default(), server);
+    let (_, server_ch) = pair.connect_with(config);
+    pair.drive();
+    // Time for another search
+    pair.time += Duration::from_secs(601);
+    let (now, client) = (pair.time, pair.client.addr);
+    let conn = pair.server_conn_mut(server_ch);
+    let probes = conn.stats().path.sent_plpmtud_probes;
+    let stream = conn.streams().open(Dir::Uni).unwrap();
+    conn.send_stream(stream).write(&vec![0; 100_000]).unwrap();
+    let window = conn.congestion_window();
+    let mut sent = 0;
+    for millisecond in 0..10 {
+        pair.server
+            .drive(now + Duration::from_millis(millisecond), client);
+        sent += bytes_to(client, &drain(&mut pair.server));
+    }
+    let conn = pair.server_conn_mut(server_ch);
+    assert!(sent > 5_000, "{sent}");
+    assert!(from_usize(sent) <= window, "{sent} {window}");
+    assert_eq!(conn.stats().path.sent_plpmtud_probes, probes);
+}
+
 /// RFC 9000 section 7.4.1: when a server refuses early data, the limits that the client remembered
 /// don't count any more.
 #[test]

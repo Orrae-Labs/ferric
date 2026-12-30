@@ -71,10 +71,17 @@ impl MtuDiscovery {
     }
 
     /// Returns the amount of bytes that should be sent as an MTU probe, if any
-    pub(crate) fn poll_transmit(&mut self, now: Instant, next_pn: u64) -> Option<u16> {
-        self.state
-            .as_mut()
-            .and_then(|state| state.poll_transmit(now, self.current_mtu, next_pn))
+    ///
+    /// A probe larger than `window` waits.
+    pub(crate) fn poll_transmit(&mut self, now: Instant, next_pn: u64, window: u64) -> Option<u16> {
+        let state = self.state.as_mut()?;
+        let mut next_state = state.clone();
+        let probe_size = next_state.poll_transmit(now, self.current_mtu, next_pn);
+        if probe_size.is_some_and(|size| u64::from(size) > window) {
+            return None;
+        }
+        *state = next_state;
+        probe_size
     }
 
     /// Notifies the [`MtuDiscovery`] that the peer's `max_udp_payload_size` transport parameter has
@@ -550,7 +557,7 @@ mod tests {
     ) -> Vec<u16> {
         let mut probed_sizes = Vec::new();
         for probe_pn in 1..100 {
-            let result = mtud.poll_transmit(now, probe_pn);
+            let result = mtud.poll_transmit(now, probe_pn, u64::MAX);
 
             if completed(mtud) {
                 break;
@@ -607,7 +614,7 @@ mod tests {
     #[test]
     fn mtu_discovery_disabled_does_nothing() {
         let mut mtud = MtuDiscovery::disabled(1_200, 1_200);
-        let probe_size = mtud.poll_transmit(Instant::now(), 0);
+        let probe_size = mtud.poll_transmit(Instant::now(), 0, u64::MAX);
         assert_eq!(probe_size, None);
     }
 
@@ -665,13 +672,13 @@ mod tests {
         drive_to_completion(&mut mtud, now, 1_500);
 
         // Polling right after completion does not cause new packets to be sent
-        assert_eq!(mtud.poll_transmit(now, 42), None);
+        assert_eq!(mtud.poll_transmit(now, 42, u64::MAX), None);
         assert!(completed(&mtud));
         assert_eq!(mtud.current_mtu, 1_471);
 
         // Polling after the interval has passed does (taking the current mtu as lower bound)
         assert_eq!(
-            mtud.poll_transmit(now + Duration::from_secs(600), 43),
+            mtud.poll_transmit(now + Duration::from_secs(600), 43, u64::MAX),
             Some(5235)
         );
 
@@ -687,7 +694,7 @@ mod tests {
         let mut mtud = default_mtud();
 
         let mut probe_sizes = (0..4).map(|i| {
-            let probe_size = mtud.poll_transmit(Instant::now(), i);
+            let probe_size = mtud.poll_transmit(Instant::now(), i, u64::MAX);
             assert!(probe_size.is_some(), "no probe returned for packet {i}");
 
             mtud.on_probe_lost();
@@ -742,7 +749,7 @@ mod tests {
     #[should_panic(expected = "Transport parameters received after MTU probing started")]
     fn mtu_discovery_with_peer_max_udp_payload_size_during_search_panics() {
         let mut mtud = default_mtud();
-        assert!(mtud.poll_transmit(Instant::now(), 0).is_some());
+        assert!(mtud.poll_transmit(Instant::now(), 0, u64::MAX).is_some());
         assert!(matches!(
             mtud.state.as_ref().unwrap().phase,
             Phase::Searching(_)
@@ -805,7 +812,7 @@ mod tests {
             let probe_pn = i * 2 - 1;
             let other_pn = i * 2;
 
-            let result = mtud.poll_transmit(Instant::now(), probe_pn);
+            let result = mtud.poll_transmit(Instant::now(), probe_pn, u64::MAX);
 
             if completed(&mtud) {
                 break;
@@ -816,7 +823,7 @@ mod tests {
             assert!(mtud.in_flight_mtu_probe().is_some());
 
             // Nothing else to send while the probe is in-flight
-            assert_matches!(mtud.poll_transmit(now, other_pn), None);
+            assert_matches!(mtud.poll_transmit(now, other_pn, u64::MAX), None);
 
             if i % 2 == 0 {
                 // ACK probe and ensure it results in an increase of current_mtu

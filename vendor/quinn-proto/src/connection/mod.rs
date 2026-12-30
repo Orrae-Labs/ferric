@@ -998,10 +998,16 @@ impl Connection {
     /// Writes an MTU probe into the empty `buf`, or returns `None` if none is due
     fn write_mtu_probe(&mut self, now: Instant, buf: &mut Vec<u8>) -> Option<()> {
         let space_id = SpaceId::Data;
-        let probe_size = self
+        let window = self
             .path
-            .mtud
-            .poll_transmit(now, self.packet_number_filter.peek(&self.spaces[space_id]))?;
+            .congestion
+            .window()
+            .saturating_sub(self.path.in_flight.bytes);
+        let probe_size = self.path.mtud.poll_transmit(
+            now,
+            self.packet_number_filter.peek(&self.spaces[space_id]),
+            window,
+        )?;
 
         let buf_capacity = probe_size as usize;
         buf.reserve(buf_capacity);
