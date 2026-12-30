@@ -261,13 +261,10 @@ echo "Hello after sleep";
 
     let response = tokio::time::timeout(Duration::from_secs(10), req_future)
         .await
-        .expect("request timeout, should have been 500")
+        .expect("request timeout, should have been 502")
         .unwrap()
-        .expect("client error, should have been 500");
-    assert_eq!(
-        response.status(),
-        reqwest::StatusCode::INTERNAL_SERVER_ERROR
-    );
+        .expect("client error, should have been 502");
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_GATEWAY);
 
     ferric.stop().await.unwrap();
 }
