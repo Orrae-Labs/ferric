@@ -1,9 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
-use ferric_core::config::ServerConfigurationBlock;
 use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, validate_scoped_block_flat,
 };
@@ -11,12 +9,13 @@ use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
 use ferric_core::registry::Registry;
 use ferric_core::{Module, config_validator_scoped_key, log_debug, log_error, log_info, log_warn};
+use ferric_observability::log_output::{FailureLog, format_access_event};
 use ferric_observability::module::{
-    ConfiguredEvent, EventSender, SharedEventChannel, config_uses_provider, format_metadata_prefix,
+    ConfiguredEvent, EventSender, SharedEventChannel, config_uses_provider, count_received,
+    finish_before_exit, format_metadata_prefix,
 };
-use ferric_observability::{
-    AccessEvent, Event, EventSink, LogFormatterContext, ObservabilityContext,
-};
+use ferric_observability::{Event, EventSink, LogLevel, ObservabilityContext};
+
 struct ConsoleEventSink {
     events: EventSender,
 }
@@ -68,73 +67,63 @@ impl Module for ConsoleObservabilityModule {
         let registry = self.registry.clone();
 
         let rx = self.inner.clone();
-        let thread_result = std::thread::Builder::new()
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let unfinished = finish_before_exit("console", cancel_token.clone());
+        std::thread::Builder::new()
             .name("Console logging".to_string())
             .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_current_thread().build() {
-                    Ok(rt) => rt,
-                    Err(error) => {
-                        log_error!("Failed to create the console logging runtime: {error}");
-                        return;
-                    }
-                };
-                rt.block_on(async move {
-                    while let Some(msg) = tokio::select! {
-                        result = rx.recv() => {
-                            result.ok()
-                        }
-                        () = cancel_token.cancelled() => {
-                            None
-                        }
-                    } {
-                        ferric_core::admin::ADMIN_METRICS
-                            .observability_event_queue_len
-                            .fetch_sub(1, Ordering::Relaxed);
-
-                        match &*msg.event {
-                            ferric_observability::Event::Access(ae) => {
-                                // Prefer event-level metadata over provider-level metadata
-                                let effective_metadata = ae
-                                    .control_plane_metadata()
-                                    .or(msg.control_plane_metadata.as_deref());
-                                let cp_prefix = format_metadata_prefix(effective_metadata);
-                                let message = format_access_event(ae, &msg.log_config, &registry);
-                                if let Some(message) = message {
-                                    log_info!("{}{}", cp_prefix, message);
-                                }
-                            }
-                            ferric_observability::Event::Log(le) => {
-                                let trace_id_part = le
-                                    .trace_context
-                                    .as_ref()
-                                    .map_or_default(|t| format!("[trace={}] ", t.trace_id));
-                                match le.level {
-                                    ferric_observability::LogLevel::Error => {
-                                        log_error!("{}{}", trace_id_part, le.message);
-                                    }
-                                    ferric_observability::LogLevel::Warn => {
-                                        log_warn!("{}{}", trace_id_part, le.message);
-                                    }
-                                    ferric_observability::LogLevel::Info => {
-                                        log_info!("{}{}", trace_id_part, le.message);
-                                    }
-                                    ferric_observability::LogLevel::Debug => {
-                                        log_debug!("{}{}", trace_id_part, le.message);
-                                    }
-                                }
-                            }
-                            // Console logging does not print metrics or traces.
-                            ferric_observability::Event::Metric(_)
-                            | ferric_observability::Event::Trace(_) => (),
-                        }
-                    }
-                });
-            });
-        if let Err(err) = thread_result {
-            log_warn!("Failed to start console logging thread: {}", err);
-        }
+                runtime.block_on(write_events(rx, cancel_token, registry));
+                drop(unfinished);
+            })?;
 
         Ok(())
+    }
+}
+
+/// Writes the events until `cancel_token` is cancelled, then those that are queued.
+async fn write_events(
+    events: async_channel::Receiver<ConfiguredEvent>,
+    cancel_token: tokio_util::sync::CancellationToken,
+    registry: Arc<Registry>,
+) {
+    let mut failures = FailureLog::new();
+    while let Some(Ok(event)) = cancel_token.run_until_cancelled(events.recv()).await {
+        write_event(&count_received(event), &registry, &mut failures);
+    }
+    for _ in 0..events.len() {
+        if let Ok(event) = events.try_recv() {
+            write_event(&count_received(event), &registry, &mut failures);
+        }
+    }
+}
+
+fn write_event(event: &ConfiguredEvent, registry: &Registry, failures: &mut FailureLog) {
+    match &*event.event {
+        Event::Access(access_event) => {
+            // Prefer event-level metadata over provider-level metadata
+            let effective_metadata = access_event
+                .control_plane_metadata()
+                .or(event.control_plane_metadata.as_deref());
+            let cp_prefix = format_metadata_prefix(effective_metadata);
+            match format_access_event(access_event, &event.log_config, registry) {
+                Ok(message) => log_info!("{}{}", cp_prefix, message),
+                Err(error) => failures.report(&error),
+            }
+        }
+        Event::Log(log_event) => {
+            let trace_id_part = log_event
+                .trace_context
+                .as_ref()
+                .map_or_default(|t| format!("[trace={}] ", t.trace_id));
+            match log_event.level {
+                LogLevel::Error => log_error!("{}{}", trace_id_part, log_event.message),
+                LogLevel::Warn => log_warn!("{}{}", trace_id_part, log_event.message),
+                LogLevel::Info => log_info!("{}{}", trace_id_part, log_event.message),
+                LogLevel::Debug => log_debug!("{}{}", trace_id_part, log_event.message),
+            }
+        }
+        // Console logging does not print metrics or traces.
+        Event::Metric(_) | Event::Trace(_) => (),
     }
 }
 
@@ -142,34 +131,6 @@ impl Drop for ConsoleObservabilityModule {
     fn drop(&mut self) {
         self.cancel_token.cancel();
     }
-}
-
-fn format_access_event(
-    access_event: &Arc<dyn AccessEvent>,
-    log_config: &Arc<ServerConfigurationBlock>,
-    registry: &Registry,
-) -> Option<String> {
-    let formatter_name = log_config
-        .get_value("format")
-        .and_then(|v| v.as_str())
-        .unwrap_or("text");
-
-    if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>()
-        && let Some(formatter) = formatter_registry.get(formatter_name)
-    {
-        let mut ctx = LogFormatterContext {
-            access_event: access_event.clone(),
-            log_config: log_config.clone(),
-            output: None,
-        };
-        if formatter.execute(&mut ctx).is_ok()
-            && let Some(output) = ctx.output
-        {
-            return Some(output);
-        }
-    }
-
-    None
 }
 
 struct ConsoleObservabilityProvider {
@@ -284,5 +245,41 @@ impl ConfigurationValidator for ConsoleObservabilityConfigValidator {
         validate_scoped_block_flat(config, validator_ctx, "format", "logformat", Some("text"))?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use ferric_observability::LogEvent;
+
+    use super::*;
+
+    // Requirement: a shutdown leaves no event in the queue, nor in the gauge of its length.
+    #[tokio::test]
+    async fn queued_events_are_written_at_the_end() {
+        let channel = SharedEventChannel::new();
+        let sender = channel.sender(&ObservabilityContext::new(Arc::default()), "console");
+        for _ in 0..100 {
+            sender.send(Arc::new(Event::Log(LogEvent {
+                level: LogLevel::Debug,
+                message: String::new(),
+                summary: "".into(),
+                target: "test",
+                attributes: Vec::new(),
+                trace_context: None,
+            })));
+        }
+        let queue_len = &ferric_core::admin::ADMIN_METRICS.observability_event_queue_len;
+        let queued = queue_len.load(Ordering::Relaxed);
+
+        let cancel_token = tokio_util::sync::CancellationToken::new();
+        cancel_token.cancel();
+        let registry = ferric_core::registry::RegistryBuilder::new().build();
+        write_events(channel.receiver(), cancel_token, registry).await;
+
+        assert!(channel.receiver().is_empty());
+        assert_eq!(queue_len.load(Ordering::Relaxed), queued - 100);
     }
 }

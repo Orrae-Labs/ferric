@@ -811,6 +811,12 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`log` and `error_log` need a path**: without one, or with `true` instead of it, Ferric accepted them and wrote no log. Both are errors now.
 - **JSON application logs have the message**: a line of `error_format json` had only the summary of an event, such as "Configuration reload error". The new field `message` has the details, as in the text format.
 - **Mistakes in `access_pattern` are errors**: `%{Referer}` without the `i` was written as `%{Referer`, and a `%{` without its `}` and a `%` before anything but a name were copied. `ferric validate` now names the wrong part.
+- **A shutdown writes the last log lines**: Ferric ended without writing the lines that it had buffered, and those of events that were still queued. It now waits up to 5 seconds for the `file` and `console` providers.
+- **Lost log lines have a reason**: if a line could not be formatted or written, for example because the disk was full, nothing told so. Ferric reports the reason in its own log now, at most once a minute for each reason.
+- **Log files grow no longer than their limit**: after a failed rotation, Ferric took the size of the file for zero, so the next try came after another `access_log_rotate_size` bytes. It now tries again after a minute.
+- **Log files are written under steady load too**: the lines reached the file only when 128 KiB had come together, because events always came before the write that is due every 100 milliseconds.
+- **Rotation settings without effect are errors**: `access_log_rotate_size 0` turned rotation off, `access_log_rotate_keep -1` kept every file, and a number of files to keep did nothing without a size. The same goes for `error_log`, and for a `file` provider with neither `access_log` nor `error_log`.
+- **Ferric does not start without its console log**: if the thread for `console_log` could not be started, Ferric only warned and queued events that nobody wrote.
 
 #### CGI, FastCGI and SCGI
 

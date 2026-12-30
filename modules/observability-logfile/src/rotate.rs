@@ -1,4 +1,3 @@
-use std::error::Error;
 use std::num::{NonZeroU64, NonZeroUsize};
 
 use ferric_core::config::ServerConfigurationBlock;
@@ -17,10 +16,7 @@ use ferric_core::config::ServerConfigurationBlock;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn rotate_log_file(
-    log_filename: &str,
-    keep: Keep,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
+pub(crate) async fn rotate_log_file(log_filename: &str, keep: Keep) -> std::io::Result<()> {
     let keep_limit = match keep {
         Keep::Delete => {
             tokio::fs::remove_file(log_filename).await?;
@@ -85,8 +81,8 @@ pub(crate) enum Keep {
 
 impl Rotation {
     /// Returns `None` unless the size directive holds a positive number: a
-    /// keep count alone does not enable rotation. A keep count that is not a
-    /// valid `usize` (a negative number) keeps every rotated file.
+    /// keep count alone does not enable rotation. The validator refuses negative
+    /// numbers.
     pub(crate) fn read_from_config(
         log_config: &ServerConfigurationBlock,
         rotate_size_directive: &str,
@@ -171,10 +167,6 @@ mod tests {
             read(&[("size", 10), ("keep", 0)]).unwrap().keep,
             Keep::Delete
         );
-        assert_eq!(
-            read(&[("size", 10), ("keep", -1)]).unwrap().keep,
-            Keep::Unlimited
-        );
     }
 
     #[tokio::test]
@@ -244,8 +236,7 @@ mod tests {
         // Requirement: rotating a log file that does not exist fails because
         // the file is not found.
         let error = rotate_log_file(&path_str, keep_last(3)).await.unwrap_err();
-        let io_error = error.downcast_ref::<std::io::Error>().unwrap();
-        assert_eq!(io_error.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[tokio::test]
@@ -267,7 +258,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        writer.flush_all().await.unwrap();
+        writer.flush_all().await;
 
         assert!(
             tokio::fs::try_exists(format!("{path_str}.1"))
@@ -303,7 +294,7 @@ mod tests {
             .write_to_file(&path_str, b"1234", rotation)
             .await
             .unwrap();
-        writer.flush_all().await.unwrap();
+        writer.flush_all().await;
 
         let handle = writer.handles.get(&path_str).unwrap();
         assert_eq!(handle.current_size, 4);
@@ -312,7 +303,7 @@ mod tests {
             .write_to_file(&path_str, b"next", rotation)
             .await
             .unwrap();
-        writer.flush_all().await.unwrap();
+        writer.flush_all().await;
 
         let handle = writer.handles.get(&path_str).unwrap();
         assert_eq!(handle.current_size, 4);
@@ -338,7 +329,7 @@ mod tests {
             .write_to_file(&path_str, b"more", rotation)
             .await
             .unwrap();
-        writer.flush_all().await.unwrap();
+        writer.flush_all().await;
 
         let handle = writer.handles.get(&path_str).unwrap();
         assert_eq!(handle.current_size, 24);
@@ -363,7 +354,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        writer.flush_all().await.unwrap();
+        writer.flush_all().await;
 
         assert!(
             !tokio::fs::try_exists(format!("{path_str}.3"))
@@ -380,6 +371,37 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    // Requirement: a file that could not be rotated keeps its lines and its size, so that it is
+    // rotated as soon as that is possible again.
+    #[tokio::test]
+    async fn a_failed_rotation_does_not_hide_the_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.log").to_string_lossy().to_string();
+        // A directory cannot be deleted like a file.
+        let obstacle = format!("{path}.1");
+        tokio::fs::create_dir(&obstacle).await.unwrap();
+        let settings = Rotation {
+            size: NonZeroU64::new(3).unwrap(),
+            keep: keep_last(1),
+        };
+        let rotation = Some(settings);
+
+        let mut writer = FileWriter::new();
+        for chunk in [b"aaa", b"bbb"] {
+            writer.write_to_file(&path, chunk, rotation).await.unwrap();
+        }
+        let handle = writer.handles.get_mut(&path).unwrap();
+        assert_eq!(handle.current_size, 6);
+        assert!(!handle.is_due(settings));
+
+        handle.next_rotation = Some(tokio::time::Instant::now());
+        tokio::fs::remove_dir(&obstacle).await.unwrap();
+        writer.write_to_file(&path, b"ccc", rotation).await.unwrap();
+        writer.flush_all().await;
+        assert_eq!(tokio::fs::read(&obstacle).await.unwrap(), b"aaabbb");
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"ccc");
     }
 
     // Requirement: many distinct paths keep a bounded number of files open,
@@ -407,7 +429,7 @@ mod tests {
         }
         assert!(writer.handles.contains_key(&path(0)));
         assert!(!writer.handles.contains_key(&path(1)));
-        writer.flush_all().await.unwrap();
+        writer.flush_all().await;
 
         for index in 1..count {
             assert_eq!(tokio::fs::read(path(index)).await.unwrap(), b"line");

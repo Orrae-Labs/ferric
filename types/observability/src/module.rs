@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::Hash;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Once};
+use std::time::Duration;
 
 use ferric_core::config::ServerConfigurationBlock;
 use ferric_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
@@ -160,6 +161,36 @@ impl EventSender {
                 );
             });
         }
+    }
+}
+
+/// How long a shutdown waits for a backend that has events left.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Held by a backend until it has no events left. See [`finish_before_exit`].
+pub struct UnfinishedBackend {
+    _finished_when_dropped: std::sync::mpsc::Sender<()>,
+}
+
+/// Makes a shutdown of the server cancel `cancel_token`, then wait until the backend drops the
+/// returned value.
+#[must_use]
+pub fn finish_before_exit(
+    backend: &'static str,
+    cancel_token: CancellationToken,
+) -> UnfinishedBackend {
+    let (sender, finished) = std::sync::mpsc::channel();
+    ferric_core::shutdown::before_exit(move || {
+        cancel_token.cancel();
+        if finished.recv_timeout(EXIT_TIMEOUT) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            ferric_core::log_warn!(
+                "The `{backend}` observability backend did not finish in time, so the last \
+                 events may be lost"
+            );
+        }
+    });
+    UnfinishedBackend {
+        _finished_when_dropped: sender,
     }
 }
 
@@ -323,7 +354,8 @@ fn in_use<T: Send + Sync>(
 }
 
 /// Counts an event that was taken from the channel of a backend.
-fn count_received(event: ConfiguredEvent) -> ConfiguredEvent {
+#[must_use]
+pub fn count_received(event: ConfiguredEvent) -> ConfiguredEvent {
     ferric_core::admin::ADMIN_METRICS
         .observability_event_queue_len
         .fetch_sub(1, Ordering::Relaxed);

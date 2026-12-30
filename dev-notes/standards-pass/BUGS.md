@@ -170,18 +170,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - `modules/metrics-process/src/linux.rs:88` (medium confidence): `std::thread::available_parallelism` replaces the `num_cpus` crate, and the rest of the workspace already uses it (core/src/runtime.rs:194, modules/http-proxy/src/connections/mod.rs:207). windows.rs:109 has the same call. This is the only use of `num_cpus` in these crates.
 
-### ferron-observability-consolelog
-
-- `modules/observability-consolelog/src/lib.rs:183` (medium confidence): Formatter errors are thrown away, and the line is dropped without any record. The same happens when no formatter is registered under the configured `format` name, or when the formatter leaves output None. The access log line disappears with nothing logged and no metric bumped, and the caller cannot tell 'formatter failed' from 'nothing to log'.
-- `modules/observability-consolelog/src/lib.rs:150` (medium confidence): If the thread spawn fails, start() only logs a warning and returns Ok, so a configured console sink keeps accepting events that nobody drains. On success the JoinHandle is dropped, which detaches the thread. On Drop only the token is cancelled and nothing waits for the queue. Because tokio::select! (lines 95-102) picks a branch at random when both are ready, events still queued at cancel time are discarded, and observability_event_queue_len is never decremented for them.
-
-### ferron-observability-logfile
-
-- `modules/observability-logfile/src/lib.rs:163` (high confidence): When rotation fails (for example a rename or remove error), the code logs the error and goes on. It reopens the same file, which still holds the old contents, with `current_size: 0` (line 179). The tracked size is then wrong, so the file keeps growing to roughly twice `rotate_size` before the next rotation attempt. The writer reports a size it never measured.
-- `modules/observability-logfile/src/rotate.rs:73` (high confidence): The validator (validator.rs:332-339) accepts any `Number` for the rotate directives. At read time a negative or zero value is turned into None without any message. `access_log_rotate_size 0` or `-5` silently disables rotation. `access_log_rotate_keep -1` silently means keep every file forever, the opposite of what the operator asked for. A malformed config value should be an error, not a quiet default.
-- `modules/observability-logfile/src/lib.rs:310` (medium confidence): When `rx.recv()` returns Err (channel closed), the loop breaks without `flush_all`. `FileWriter` then drops, and Tokio's `BufWriter` discards its buffer on drop, losing up to one flush interval of log lines (128 KiB per file). Only the cancel branch flushes. Separately, `biased;` puts `rx.recv()` first, so under a steady event stream the flush tick and the cancel branch are never polled. Lines then reach disk only when a 128 KiB buffer fills, and shutdown waits until the queue goes idle. Today the sender lives in `SharedEventChannel`'s `OnceLock`, so the closed-channel path is rare. It is still an exit that drops buffered data.
-- `modules/observability-logfile/src/lib.rs:436` (medium confidence): A formatter error, a missing formatter registry, or an unknown formatter name all collapse into None. The caller then skips the line without any report, so access log entries disappear with no trace. `format_log_event` (line 466) does the same. Write failures are also discarded (`let _write_failure_dropped = ...` at lines 273 and 302), including `write_all` errors and the unlogged `file.metadata().await?` at line 113, while open failures are logged. A disk-full condition is therefore invisible.
-
 ### ferron-passwd
 
 

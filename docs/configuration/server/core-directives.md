@@ -462,11 +462,13 @@ example.com {
 > [!note]
 > Ferric creates log files in append mode when they do not exist.
 >
-> Ferric buffers writes and flushes them every second and on shutdown.
+> Ferric buffers writes and flushes them every 100 milliseconds and on shutdown. If a line cannot be formatted or written, for example because the disk is full, Ferric reports the reason in its own log, at most once a minute for each reason.
 >
-> Without `access_log`, Ferric ignores access events. Without `error_log`, it ignores error events.
+> Without `access_log`, Ferric ignores access events. Without `error_log`, it ignores error events. A block with neither of them is an error.
 >
-> With rotation on, Ferric renames the current log file to `<filename>.1`, shifts the rotated files up, and creates a new log file.
+> With rotation on, Ferric renames the current log file to `<filename>.1`, shifts the rotated files up, and creates a new log file. If a file cannot be rotated, Ferric reports it, writes on to the same file and tries again a minute later.
+>
+> The rotation size must be at least 1. A rotation size without its log, and a number of files to keep without a rotation size, are errors.
 >
 > With `access_log_rotate_keep` or `error_log_rotate_keep` set to `0`, Ferric deletes the log file on rotation instead of renaming it.
 

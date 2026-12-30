@@ -29,6 +29,9 @@ pub mod control_plane;
 mod event;
 mod hex_id;
 mod level;
+/// Log lines and the failures to write them.
+#[cfg(feature = "module")]
+pub mod log_output;
 #[cfg(feature = "module")]
 pub mod module;
 mod provider;

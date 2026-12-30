@@ -1,28 +1,27 @@
 #![forbid(unsafe_code)]
 
-use ferric_core::config_validator_scoped_key;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncWriteExt, BufWriter};
-use tokio::time::{Duration, MissedTickBehavior, interval};
+use tokio::time::{Duration, Instant, MissedTickBehavior, interval};
 
-use ferric_core::config::ServerConfigurationBlock;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::providers::Provider;
 use ferric_core::registry::Registry;
-use ferric_core::{Module, log_error};
+use ferric_core::{Module, config_validator_scoped_key};
+use ferric_observability::log_output::{FailureLog, format_access_event, format_log_event};
 use ferric_observability::module::{
-    ConfiguredEvent, EventSender, SharedEventChannel, config_uses_provider, format_metadata_prefix,
+    ConfiguredEvent, EventSender, SharedEventChannel, config_uses_provider, count_received,
+    finish_before_exit, format_metadata_prefix,
 };
 use ferric_observability::{
-    AccessEvent, AccessVisitor, ApplicationLogFormatterContext, Event, EventSink,
-    LogAttributeValue, LogEvent, LogFormatterContext, ObservabilityContext,
+    AccessEvent, AccessVisitor, Event, EventSink, LogAttributeValue, LogEvent, ObservabilityContext,
 };
 
 use crate::path::PathVariables;
-use crate::rotate::{Rotation, rotate_log_file};
+use crate::rotate::{Keep, Rotation, rotate_log_file};
 
 mod path;
 mod rotate;
@@ -66,26 +65,83 @@ const fn is_file_loggable(event: &Event) -> bool {
     }
 }
 
+/// How long a file that could not be rotated grows on before the next try.
+const ROTATION_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// A failed step on the way of a line to its file.
+#[derive(Debug)]
+struct FileError {
+    action: &'static str,
+    path: String,
+    source: std::io::Error,
+}
+
+impl FileError {
+    fn new(action: &'static str, path: &str) -> impl FnOnce(std::io::Error) -> Self {
+        move |source| Self {
+            action,
+            path: path.to_owned(),
+            source,
+        }
+    }
+}
+
+impl std::fmt::Display for FileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            action,
+            path,
+            source,
+        } = self;
+        write!(f, "Failed to {action} log file {path}: {source}")
+    }
+}
+
+impl std::error::Error for FileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 struct FileHandle {
     writer: BufWriter<tokio::fs::File>,
     current_size: u64,
     /// [`FileWriter::writes`] at the last write.
     last_used: u64,
+    /// Set after a failed rotation.
+    next_rotation: Option<Instant>,
 }
 
 struct FileWriter {
     handles: HashMap<String, FileHandle>,
     /// Number of writes so far, which orders the handles by last use.
     writes: u64,
+    failures: FailureLog,
 }
 
 impl FileHandle {
-    fn new(file: tokio::fs::File, current_size: u64) -> Self {
-        Self {
+    async fn open(path: &str) -> Result<Self, FileError> {
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .await
+            .map_err(FileError::new("open", path))?;
+        let metadata = file.metadata().await;
+        let current_size = metadata
+            .map_err(FileError::new("read the size of", path))?
+            .len();
+        Ok(Self {
             writer: BufWriter::with_capacity(WRITE_BUFFER_CAPACITY, file),
             current_size,
             last_used: 0,
-        }
+            next_rotation: None,
+        })
+    }
+
+    fn is_due(&self, rotation: Rotation) -> bool {
+        self.current_size >= rotation.size.get()
+            && self.next_rotation.is_none_or(|next| next <= Instant::now())
     }
 }
 
@@ -94,6 +150,7 @@ impl FileWriter {
         Self {
             handles: HashMap::new(),
             writes: 0,
+            failures: FailureLog::new(),
         }
     }
 
@@ -108,44 +165,51 @@ impl FileWriter {
             else {
                 return;
             };
-            if let Some(mut handle) = self.handles.remove(&path)
-                && let Err(e) = handle.writer.flush().await
-            {
-                log_error!("Failed to flush log file {path} before closing it: {e}");
+            if let Some(mut handle) = self.handles.remove(&path) {
+                self.flush(&path, &mut handle).await;
             }
         }
     }
 
-    async fn ensure_handle(&mut self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-        if !self.handles.contains_key(path) {
-            self.make_room().await;
-            let path_buf: std::path::PathBuf = path.into();
-
-            if let Some(parent) = path_buf.parent() {
-                // If this fails, opening the file below fails and reports why.
-                let _open_reports_the_error = tokio::fs::create_dir_all(&parent).await;
-            }
-
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path_buf)
-                .await;
-
-            match file {
-                Ok(file) => {
-                    let current_size = file.metadata().await?.len();
-                    self.handles
-                        .insert(path.to_string(), FileHandle::new(file, current_size));
-                }
-                Err(e) => {
-                    log_error!("Failed to open log file {}: {}", path, e);
-                    return Err(Box::new(e));
-                }
-            }
+    async fn flush(&mut self, path: &str, handle: &mut FileHandle) {
+        let flushed = handle.writer.flush().await;
+        if let Err(error) = flushed.map_err(FileError::new("write to", path)) {
+            self.failures.report(&error);
         }
+    }
 
-        Ok(())
+    /// Takes the open file at `path`, or opens it.
+    async fn take_handle(&mut self, path: &str) -> Result<FileHandle, FileError> {
+        if let Some(handle) = self.handles.remove(path) {
+            return Ok(handle);
+        }
+        self.make_room().await;
+        if let Some(parent) = Path::new(path).parent() {
+            // If this fails, opening the file below fails and reports why.
+            let _open_reports_the_error = tokio::fs::create_dir_all(parent).await;
+        }
+        FileHandle::open(path).await
+    }
+
+    /// Rotates the file. If that fails, the lines still go to it.
+    async fn rotate(
+        &mut self,
+        path: &str,
+        mut handle: FileHandle,
+        keep: Keep,
+    ) -> Result<FileHandle, FileError> {
+        self.flush(path, &mut handle).await;
+        drop(handle);
+
+        let rotated = rotate_log_file(path, keep).await;
+        let next_rotation = rotated.map_err(FileError::new("rotate", path)).err();
+        let next_rotation = next_rotation.map(|error| {
+            self.failures.report(&error);
+            Instant::now() + ROTATION_RETRY_INTERVAL
+        });
+        let mut handle = FileHandle::open(path).await?;
+        handle.next_rotation = next_rotation;
+        Ok(handle)
     }
 
     async fn write_to_file(
@@ -153,58 +217,120 @@ impl FileWriter {
         path: &str,
         content: &[u8],
         rotation: Option<Rotation>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.ensure_handle(path).await?;
-
-        if let Some(rotation) = rotation
-            && self
-                .handles
-                .get(path)
-                .is_some_and(|h| h.current_size >= rotation.size.get())
-        {
-            if let Some(mut handle) = self.handles.remove(path)
-                && let Err(e) = handle.writer.flush().await
-            {
-                log_error!("Failed to flush log file before rotation {}: {}", path, e);
-            }
-
-            if let Err(e) = rotate_log_file(path, rotation.keep).await {
-                log_error!("Failed to rotate log file {}: {}", path, e);
-            }
-
-            match OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .await
-            {
-                Ok(file) => {
-                    self.handles
-                        .insert(path.to_string(), FileHandle::new(file, 0));
-                }
-                Err(e) => {
-                    log_error!("Failed to re-open log file after rotation {}: {}", path, e);
-                    return Err(Box::new(e));
-                }
-            }
+    ) -> Result<(), FileError> {
+        let mut handle = self.take_handle(path).await?;
+        if let Some(rotation) = rotation.filter(|rotation| handle.is_due(*rotation)) {
+            handle = self.rotate(path, handle, rotation.keep).await?;
         }
 
         self.writes += 1;
-        if let Some(handle) = self.handles.get_mut(path) {
-            handle.last_used = self.writes;
-            handle.writer.write_all(content).await?;
+        handle.last_used = self.writes;
+        let written = handle.writer.write_all(content).await;
+        if written.is_ok() {
             handle.current_size += content.len() as u64;
         }
-
-        Ok(())
+        self.handles.insert(path.to_owned(), handle);
+        written.map_err(FileError::new("write to", path))
     }
 
-    async fn flush_all(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        for handle in self.handles.values_mut() {
-            handle.writer.flush().await?;
+    async fn flush_all(&mut self) {
+        for (path, mut handle) in std::mem::take(&mut self.handles) {
+            self.flush(&path, &mut handle).await;
+            self.handles.insert(path, handle);
         }
-        Ok(())
     }
+
+    /// Writes the line of an event to the file that its block names, if it names one.
+    async fn write_event(&mut self, event: &ConfiguredEvent, registry: &Registry) {
+        let config = &event.log_config;
+        let (path, line, rotation) = match &*event.event {
+            Event::Access(access_event) => {
+                let variables = PathVariables(access_event_variables(access_event));
+                let Some(path) = config
+                    .get_value("access_log")
+                    .and_then(|path| variables.resolve_path(path))
+                else {
+                    return;
+                };
+                let line = format_access_event(access_event, config, registry).map(|message| {
+                    // Prefer event-level metadata over provider-level metadata
+                    let metadata = access_event
+                        .control_plane_metadata()
+                        .or(event.control_plane_metadata.as_deref());
+                    format!("{}{message}\n", format_metadata_prefix(metadata))
+                });
+                let rotation = Rotation::read_from_config(
+                    config,
+                    "access_log_rotate_size",
+                    "access_log_rotate_keep",
+                );
+                (path, line, rotation)
+            }
+            Event::Log(log_event) => {
+                let variables = PathVariables(log_event_variables(log_event));
+                let Some(path) = config
+                    .get_value("error_log")
+                    .and_then(|path| variables.resolve_path(path))
+                else {
+                    return;
+                };
+                let line = format_log_event(log_event, config, registry)
+                    .map(|message| format!("{}\n", message.replace('\n', "\n  ")));
+                let rotation = Rotation::read_from_config(
+                    config,
+                    "error_log_rotate_size",
+                    "error_log_rotate_keep",
+                );
+                (path, line, rotation)
+            }
+            // Log files hold access and application logs only.
+            Event::Metric(_) | Event::Trace(_) => return,
+        };
+        match line {
+            Ok(line) => {
+                let written = self.write_to_file(&path, line.as_bytes(), rotation).await;
+                if let Err(error) = written {
+                    self.failures.report(&error);
+                }
+            }
+            Err(error) => self.failures.report(&error),
+        }
+    }
+}
+
+/// Writes the events until `cancel_token` is cancelled, then those that are queued.
+async fn write_events(
+    events: async_channel::Receiver<ConfiguredEvent>,
+    cancel_token: tokio_util::sync::CancellationToken,
+    registry: Arc<Registry>,
+) {
+    let mut file_writer = FileWriter::new();
+    let mut flush_timer = interval(FLUSH_INTERVAL);
+    flush_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            // Under a steady load, there is always another event.
+            biased;
+
+            () = cancel_token.cancelled() => break,
+            _ = flush_timer.tick() => file_writer.flush_all().await,
+            event = events.recv() => {
+                let Ok(event) = event else {
+                    break;
+                };
+                file_writer.write_event(&count_received(event), &registry).await;
+            }
+        }
+    }
+
+    for _ in 0..events.len() {
+        if let Ok(event) = events.try_recv() {
+            let event = count_received(event);
+            file_writer.write_event(&event, &registry).await;
+        }
+    }
+    file_writer.flush_all().await;
 }
 
 struct LogFileObservabilityModule {
@@ -226,97 +352,10 @@ impl Module for LogFileObservabilityModule {
         let registry = self.registry.clone();
 
         let rx = self.inner.clone();
+        let unfinished = finish_before_exit("file", cancel_token.clone());
         runtime.spawn_secondary_task(async move {
-            let mut file_writer = FileWriter::new();
-            let mut flush_timer = interval(FLUSH_INTERVAL);
-            flush_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-
-            loop {
-                tokio::select! {
-                    biased;
-
-                    result = rx.recv() => {
-                        if let Ok(msg) = result {
-                            ferric_core::admin::ADMIN_METRICS
-                                .observability_event_queue_len
-                                .fetch_sub(1, Ordering::Relaxed);
-
-                            match &*msg.event {
-                                Event::Access(ae) => {
-                                    let access_variables = PathVariables(access_event_variables(ae));
-                                    if let Some(access_log_path) =
-                                      msg.log_config.get_value("access_log")
-                                          .and_then(|v| access_variables.resolve_path(v))
-                                        && let Some(message) =
-                                          format_access_event(ae, &msg.log_config, &registry) {
-                                            // Prefer event-level metadata over provider-level metadata
-                                            let effective_metadata = ae.control_plane_metadata()
-                                                .or(msg.control_plane_metadata.as_deref());
-                                            let cp_prefix =
-                                                format_metadata_prefix(effective_metadata);
-                                            let mut line = format!("{cp_prefix}{message}");
-                                            line.push('\n');
-
-                                            let rotation = Rotation::read_from_config(
-                                                &msg.log_config,
-                                                "access_log_rotate_size",
-                                                "access_log_rotate_keep",
-                                            );
-
-                                            // A failed write has nowhere better to be logged
-                                            // than the log it failed to reach.
-                                            let _write_failure_dropped = file_writer
-                                            .write_to_file(&access_log_path,
-                                                line.as_bytes(),
-                                                rotation)
-                                            .await;
-                                        }
-                                }
-                                Event::Log(le) => {
-                                    let log_variables = PathVariables(log_event_variables(le));
-                                    let log_path = msg.log_config
-                                        .get_value("error_log")
-                                        .and_then(|v| log_variables.resolve_path(v));
-
-                                    if let Some(log_path) = log_path
-                                        && let Some(message) =
-                                          format_log_event(le, &msg.log_config, &registry) {
-                                        let mut message = message.replace('\n', "\n  ");
-                                        message.push('\n');
-
-                                        let rotation = Rotation::read_from_config(
-                                            &msg.log_config,
-                                            "error_log_rotate_size",
-                                            "error_log_rotate_keep",
-                                        );
-
-                                        // A failed write has nowhere better to be logged
-                                        // than the log it failed to reach.
-                                        let _write_failure_dropped = file_writer
-                                            .write_to_file(&log_path, message.as_bytes(), rotation)
-                                            .await;
-                                        }
-                                }
-                                // Log files hold access and application logs only.
-                                Event::Metric(_) | Event::Trace(_) => {}
-                            }
-                        } else {
-                            break;
-                        }
-                    }
-                    _ = flush_timer.tick() => {
-                        if let Err(e) = file_writer.flush_all().await {
-                            log_error!("Failed to flush log files: {}", e);
-                        }
-                    }
-                    () = cancel_token.cancelled() => {
-                        if let Err(e) = file_writer.flush_all().await {
-                            log_error!("Failed to flush log files: {}", e);
-                        }
-                        break;
-                    }
-                }
-            }
+            write_events(rx, cancel_token, registry).await;
+            drop(unfinished);
         });
 
         Ok(())
@@ -404,63 +443,6 @@ fn log_event_variables(log_event: &LogEvent) -> HashMap<String, String> {
     }
 
     fields
-}
-
-fn format_access_event(
-    access_event: &Arc<dyn AccessEvent>,
-    log_config: &Arc<ServerConfigurationBlock>,
-    registry: &Registry,
-) -> Option<String> {
-    let formatter_name = log_config
-        .get_value("format")
-        .and_then(|v| v.as_str())
-        .unwrap_or("text");
-
-    if let Some(formatter_registry) = registry.get_provider_registry::<LogFormatterContext>()
-        && let Some(formatter) = formatter_registry.get(formatter_name)
-    {
-        let mut ctx = LogFormatterContext {
-            access_event: access_event.clone(),
-            log_config: log_config.clone(),
-            output: None,
-        };
-        if formatter.execute(&mut ctx).is_ok()
-            && let Some(output) = ctx.output
-        {
-            return Some(output);
-        }
-    }
-
-    None
-}
-
-fn format_log_event(
-    log_event: &LogEvent,
-    log_config: &Arc<ServerConfigurationBlock>,
-    registry: &Registry,
-) -> Option<String> {
-    let formatter_name = log_config
-        .get_value("error_format")
-        .and_then(|v| v.as_str())
-        .unwrap_or("text");
-
-    if let Some(formatter_registry) =
-        registry.get_provider_registry::<ApplicationLogFormatterContext>()
-        && let Some(formatter) = formatter_registry.get(formatter_name)
-    {
-        let mut ctx = ApplicationLogFormatterContext {
-            log_event: log_event.clone(),
-            log_config: log_config.clone(),
-            output: None,
-        };
-        if formatter.execute(&mut ctx).is_ok()
-            && let Some(output) = ctx.output
-        {
-            return Some(output);
-        }
-    }
-
-    None
 }
 
 struct LogFileObservabilityProvider {
@@ -637,5 +619,86 @@ impl ModuleLoader for LogFileObservabilityModuleLoader {
             config_validator_scoped_key!("observability", "file"),
             Box::new(validator::LogFileObservabilityConfigurationValidator),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ferric_core::config::{ServerConfigurationDirectiveEntry, ServerConfigurationValue};
+    use ferric_core::registry::RegistryBuilder;
+    use ferric_observability::{ApplicationLogFormatterContext, LogLevel};
+
+    use super::*;
+
+    struct MessageFormatter;
+
+    impl Provider<ApplicationLogFormatterContext> for MessageFormatter {
+        fn name(&self) -> &'static str {
+            "text"
+        }
+
+        fn execute(
+            &self,
+            context: &mut ApplicationLogFormatterContext,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            context.output = Some(context.log_event.message.clone());
+            Ok(())
+        }
+    }
+
+    // Requirement: a shutdown loses no event that was reported before it.
+    #[tokio::test]
+    async fn queued_events_are_written_at_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("error.log");
+        let entry = ServerConfigurationDirectiveEntry {
+            args: vec![ServerConfigurationValue::String(
+                path.to_string_lossy().to_string(),
+                None,
+            )],
+            ..Default::default()
+        };
+        let mut context = ObservabilityContext::new(Arc::default());
+        context.log_config = Arc::new(ferric_core::config::ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once(("error_log".to_owned(), vec![entry])).collect()),
+            ..Default::default()
+        });
+        let channel = SharedEventChannel::new();
+        let sender = channel.sender(&context, "file");
+        for number in 0..1000 {
+            sender.send(Arc::new(Event::Log(LogEvent {
+                level: LogLevel::Info,
+                message: number.to_string(),
+                summary: "".into(),
+                target: "test",
+                attributes: Vec::new(),
+                trace_context: None,
+            })));
+        }
+
+        let cancel_token = tokio_util::sync::CancellationToken::new();
+        cancel_token.cancel();
+        let registry = RegistryBuilder::new()
+            .with_provider::<ApplicationLogFormatterContext, _>(|| Arc::new(MessageFormatter))
+            .build();
+        write_events(channel.receiver(), cancel_token, registry).await;
+
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written.lines().count(), 1000);
+        assert_eq!(written.lines().last(), Some("999"));
+    }
+
+    // Requirement: a full disk is an error that the log of Ferric shows.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_failed_write_is_an_error() {
+        let mut writer = FileWriter::new();
+        let content = vec![b'a'; WRITE_BUFFER_CAPACITY + 1];
+        // The file reports the error of a write with the next one.
+        let first = writer.write_to_file("/dev/full", &content, None).await;
+        let second = writer.write_to_file("/dev/full", &content, None).await;
+        let error = first.and(second).unwrap_err().to_string();
+        assert!(error.contains("/dev/full"), "{error}");
+        assert!(error.contains("No space left"), "{error}");
     }
 }
