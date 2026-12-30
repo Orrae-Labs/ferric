@@ -144,7 +144,6 @@ pub(super) async fn check_certificate_validity_or_install_cached(
     let loaded = config
         .certified_key_lock
         .read()
-        .await
         .as_deref()
         .and_then(|certified_key| certified_key.cert.first().cloned());
     if let Some(certificate) = &loaded

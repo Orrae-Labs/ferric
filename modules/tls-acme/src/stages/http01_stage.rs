@@ -54,13 +54,13 @@ impl Stage<HttpContext> for AcmeHttp01ChallengeStage {
         // Look up the key authorization from the shared ACME state:
         // first in-memory locks, then challenge files published by peers.
         let in_memory = {
-            let resolvers = self.task_state.http_01_resolvers.read().await;
+            let resolvers = self.task_state.http_01_resolvers.read();
             find_key_authorization(token, &resolvers)
         };
         let key_authorization = if in_memory.is_some() {
             in_memory
         } else {
-            let dirs = self.task_state.active_challenge_cache_dirs().await;
+            let dirs = self.task_state.active_challenge_cache_dirs();
             load_published_key_authorization(&dirs, token).await
         };
 

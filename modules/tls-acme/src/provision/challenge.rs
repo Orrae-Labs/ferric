@@ -108,7 +108,6 @@ pub(super) async fn cleanup_challenge_data(
             let server_name = config
                 .tls_alpn_01_data_lock
                 .write()
-                .await
                 .take()
                 .map(|challenge| challenge.server_name);
             if let (Some(dir), Some(server_name)) =
@@ -121,7 +120,6 @@ pub(super) async fn cleanup_challenge_data(
             let token = config
                 .http_01_data_lock
                 .write()
-                .await
                 .take()
                 .map(|challenge| challenge.token);
             if let (Some(dir), Some(token)) =

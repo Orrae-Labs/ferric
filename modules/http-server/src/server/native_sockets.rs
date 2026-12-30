@@ -190,8 +190,8 @@ pub(super) struct HandshakeFailure<'a> {
     pub(super) transport: Transport,
     pub(super) message: String,
     pub(super) attrs: Vec<(&'static str, LogAttributeValue)>,
-    /// The SNI hostname, or `_global`.
-    pub(super) host: &'a str,
+    /// The SNI hostname.
+    pub(super) server_name: Option<&'a str>,
     pub(super) duration: std::time::Duration,
 }
 
@@ -215,7 +215,7 @@ pub(super) fn report_handshake_failure(
     resolver: &dyn ferric_tls::TlsResolver,
 ) {
     if is_server_fault(error)
-        && let Some(possible_cause) = resolver.get_tls_background_error()
+        && let Some(possible_cause) = resolver.get_tls_background_error(failure.server_name)
     {
         failure.message.push_str("\nPossible cause: ");
         failure.message.push_str(&possible_cause);
@@ -225,21 +225,18 @@ pub(super) fn report_handshake_failure(
         ));
     }
     let observability = failure.observability;
+    let host = failure.server_name.unwrap_or("_global");
     emit_error(observability, failure.message, failure.attrs);
     emit_connection_error_metric(observability, failure.transport, "tls_handshake");
     ferric_tls::observability::emit_handshake_duration(
         observability,
-        failure.host,
+        host,
         failure.duration,
         "unknown",
         "unknown",
         HandshakeResult::Error,
     );
-    ferric_tls::observability::emit_handshake_total(
-        observability,
-        failure.host,
-        HandshakeResult::Error,
-    );
+    ferric_tls::observability::emit_handshake_total(observability, host, HandshakeResult::Error);
 }
 
 /// Counts a TLS connection as active until it is dropped.

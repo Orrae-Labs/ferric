@@ -14,11 +14,11 @@ use ferric_tls::endpoint::AskEndpoint;
 use tokio::sync::RwLock;
 
 use crate::cache::{AcmeCache, get_hostname_cache_key};
-use crate::challenge::ConfiguredChallenge;
+use crate::challenge::{ConfiguredChallenge, Http01DataLock, TlsAlpn01DataLock};
 use crate::config::{
-    AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles, build_rustls_client_config,
+    AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles, ServedCertificate,
+    build_rustls_client_config,
 };
-use crate::resolver::AcmeResolver;
 
 /// Reads cached domains for an on-demand config.
 ///
@@ -126,7 +126,8 @@ fn per_host_certificate_cache_dir(base: &Path, port: u16, sni_hostname: &str) ->
 }
 
 /// Converts an `AcmeOnDemandConfigData` into an `AcmeConfig` for a specific hostname.
-pub async fn convert_on_demand_config(
+#[must_use]
+pub fn convert_on_demand_config(
     data: &AcmeOnDemandConfigData,
     sni_hostname: String,
     shared: &AcmeSharedHandles,
@@ -155,31 +156,25 @@ pub async fn convert_on_demand_config(
         },
     );
 
-    let certified_key_lock = Arc::new(RwLock::new(None));
-    let tls_alpn_01_data_lock = Arc::new(RwLock::new(None));
-    let http_01_data_lock = Arc::new(RwLock::new(None));
+    let certificate = ServedCertificate::default();
+    let tls_alpn_01_data_lock = TlsAlpn01DataLock::default();
+    let http_01_data_lock = Http01DataLock::default();
 
     // Register the resolver
-    data.sni_resolver_lock.write().await.insert(
-        sni_hostname.clone(),
-        Arc::new(AcmeResolver::new(
-            crate::resolver::AcmeResolverInner::Eager(certified_key_lock.clone()),
-            None,
-        )),
-    );
+    data.sni_resolver_lock
+        .write()
+        .insert(sni_hostname.clone(), certificate.clone());
 
     // Add challenge data locks to shared resolver lists
     match data.challenge_type {
         ConfiguredChallenge::TlsAlpn01 => {
             tls_alpn_01_resolver_lock
                 .write()
-                .await
                 .push(tls_alpn_01_data_lock.clone());
         }
         ConfiguredChallenge::Http01 => {
             http_01_resolver_lock
                 .write()
-                .await
                 .push(http_01_data_lock.clone());
         }
         ConfiguredChallenge::Dns01 => {}
@@ -197,14 +192,14 @@ pub async fn convert_on_demand_config(
         provider_list: data.provider_list.clone(),
         account_cache,
         certificate_cache,
-        certified_key_lock,
+        certified_key_lock: certificate.key,
         tls_alpn_01_data_lock,
         http_01_data_lock,
         dns_client: data.dns_client.clone(),
         account: None,
         save_paths: None,
         post_obtain_command: None,
-        error_message: data.error_message.clone(),
+        error_message: certificate.error_message,
         cert_key: data.cert_key,
         ocsp_handle: data.ocsp_handle.clone(),
         renewal: crate::provision::renewal::RenewalState::default(),

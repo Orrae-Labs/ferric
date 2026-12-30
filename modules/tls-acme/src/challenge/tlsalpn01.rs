@@ -90,15 +90,12 @@ pub fn validation_server_name(identifier: &str) -> String {
 }
 
 /// Returns the challenge certificate published for `server_name`, if any.
-///
-/// Data locks that are being written are skipped.
 pub(crate) fn find_challenge_key(
     data_locks: &[TlsAlpn01DataLock],
     server_name: &str,
 ) -> Option<Arc<CertifiedKey>> {
     data_locks.iter().find_map(|lock| {
-        lock.try_read()
-            .ok()?
+        lock.read()
             .as_ref()
             .filter(|challenge| challenge.server_name.eq_ignore_ascii_case(server_name))
             .map(|challenge| Arc::clone(&challenge.certified_key))

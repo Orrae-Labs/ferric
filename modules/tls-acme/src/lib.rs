@@ -52,7 +52,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::challenge::ConfiguredChallenge;
-use crate::config::{AcmeConfigOrOnDemand, parse_acme_config};
+use crate::config::{AcmeConfigOrOnDemand, ServedCertificate, parse_acme_config};
 use crate::on_demand::{OnDemandRequest, get_cached_domains};
 use crate::provision::ProvisionOutcome;
 use crate::resolver::{AcmeResolverInner, TlsAcmeResolver, TlsServingOptions};
@@ -75,9 +75,9 @@ pub struct AcmeTaskState {
     /// Channel receiver for on-demand certificate requests.
     pub on_demand_rx: async_channel::Receiver<OnDemandRequest>,
     /// Shared TLS-ALPN-01 resolver locks.
-    pub tls_alpn_01_resolvers: Arc<RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>,
+    pub tls_alpn_01_resolvers: Arc<parking_lot::RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>,
     /// Shared HTTP-01 resolver locks.
-    pub http_01_resolvers: Arc<RwLock<Vec<crate::challenge::Http01DataLock>>>,
+    pub http_01_resolvers: Arc<parking_lot::RwLock<Vec<crate::challenge::Http01DataLock>>>,
     /// Shared memory account cache.
     pub memory_account_cache: Arc<RwLock<HashMap<String, Vec<u8>>>>,
     /// Event sink for observability.
@@ -101,7 +101,7 @@ struct AcmeGeneration {
     /// behind a load balancer can answer CA validation. Populated from each
     /// config's file `cache` path (deduplicated). Empty when only in-memory
     /// caching is used.
-    challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
+    challenge_cache_dirs: Arc<parking_lot::RwLock<Vec<std::path::PathBuf>>>,
 }
 
 impl AcmeGeneration {
@@ -110,13 +110,13 @@ impl AcmeGeneration {
             configuration_token,
             configs: Arc::new(RwLock::new(Vec::new())),
             on_demand_configs: Arc::new(RwLock::new(Vec::new())),
-            challenge_cache_dirs: Arc::new(RwLock::new(Vec::new())),
+            challenge_cache_dirs: Arc::default(),
         }
     }
 
     /// Registers a file cache directory for distributed challenge fallback (deduplicated).
     fn register_challenge_cache_dir(&self, dir: std::path::PathBuf) {
-        let mut dirs = self.challenge_cache_dirs.blocking_write();
+        let mut dirs = self.challenge_cache_dirs.write();
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
@@ -150,8 +150,8 @@ impl AcmeTaskState {
             active_task: parking_lot::Mutex::new(None),
             on_demand_tx: tx,
             on_demand_rx: rx,
-            tls_alpn_01_resolvers: Arc::new(RwLock::new(Vec::new())),
-            http_01_resolvers: Arc::new(RwLock::new(Vec::new())),
+            tls_alpn_01_resolvers: Arc::default(),
+            http_01_resolvers: Arc::default(),
             memory_account_cache: Arc::new(RwLock::new(HashMap::new())),
             event_sink: Arc::new(parking_lot::RwLock::new(None)),
         }
@@ -220,22 +220,19 @@ impl AcmeTaskState {
     }
 
     /// Challenge cache directories of the active generation.
-    async fn active_challenge_cache_dirs(&self) -> Vec<std::path::PathBuf> {
-        match self.active.load_full() {
-            Some(generation) => generation.challenge_cache_dirs.read().await.clone(),
-            None => Vec::new(),
-        }
+    fn active_challenge_cache_dirs(&self) -> Vec<std::path::PathBuf> {
+        self.active.load_full().map_or_else(Vec::new, |generation| {
+            generation.challenge_cache_dirs.read().clone()
+        })
     }
 
     /// Drops challenge data locks that no live config refers to any more.
-    async fn prune_challenge_locks(&self) {
+    fn prune_challenge_locks(&self) {
         self.tls_alpn_01_resolvers
             .write()
-            .await
             .retain(|lock| Arc::strong_count(lock) > 1);
         self.http_01_resolvers
             .write()
-            .await
             .retain(|lock| Arc::strong_count(lock) > 1);
     }
 }
@@ -257,7 +254,7 @@ fn spawn_retirement(runtime: &Runtime, state: Arc<AcmeTaskState>, previous: Acti
         // Drop the generation before pruning so only challenge data still
         // referenced by live configs survives.
         drop(previous.generation);
-        state.prune_challenge_locks().await;
+        state.prune_challenge_locks();
     });
 }
 
@@ -318,9 +315,11 @@ impl Provider<TlsContext> for TlsAcmeProvider {
 
         match acme_result {
             AcmeConfigOrOnDemand::Eager(acme_config) => {
-                let certified_key_lock = acme_config.certified_key_lock.clone();
+                let certificate = ServedCertificate {
+                    key: acme_config.certified_key_lock.clone(),
+                    error_message: acme_config.error_message.clone(),
+                };
                 let challenge_type = acme_config.challenge_type;
-                let error_message = acme_config.error_message.clone();
                 // Register the file cache dir so peers' challenge files are visible.
                 if let Some(dir) = crate::challenge_sync::shared_cache_dir(&acme_config) {
                     generation.register_challenge_cache_dir(dir);
@@ -338,11 +337,10 @@ impl Provider<TlsContext> for TlsAcmeProvider {
 
                 let acme_resolver = TlsAcmeResolver::new(
                     tls_config_builder,
-                    AcmeResolverInner::Eager(certified_key_lock),
+                    AcmeResolverInner::Eager(certificate),
                     tls_alpn_resolvers,
                     serving_options,
                     None,
-                    error_message,
                     generation.challenge_cache_dirs.clone(),
                 );
 
@@ -351,7 +349,6 @@ impl Provider<TlsContext> for TlsAcmeProvider {
             AcmeConfigOrOnDemand::OnDemand(on_demand_config) => {
                 let sni_resolver_lock = on_demand_config.sni_resolver_lock.clone();
                 let challenge_type = on_demand_config.challenge_type;
-                let error_message = on_demand_config.error_message.clone();
                 if let Some(ref dir) = on_demand_config.cache_path {
                     generation.register_challenge_cache_dir(dir.clone());
                 }
@@ -375,7 +372,6 @@ impl Provider<TlsContext> for TlsAcmeProvider {
                     tls_alpn_resolvers,
                     serving_options,
                     Some((task_state.on_demand_tx.clone(), on_demand_config.block)),
-                    error_message,
                     generation.challenge_cache_dirs.clone(),
                 );
                 ctx.resolver = Some(Arc::new(acme_resolver));
@@ -536,7 +532,7 @@ async fn run_acme_background_task(
     on_demand_rx: async_channel::Receiver<OnDemandRequest>,
     on_demand_configs: Vec<crate::config::AcmeOnDemandConfigData>,
     shared: crate::config::AcmeSharedHandles,
-    challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
+    challenge_cache_dirs: Arc<parking_lot::RwLock<Vec<std::path::PathBuf>>>,
     drain: CancellationToken,
     event_sink: Arc<ferric_observability::CompositeEventSink>,
 ) {
@@ -636,7 +632,7 @@ async fn run_acme_background_task(
 
         // Drop expired peer challenge files so the shared dir doesn't grow
         // unboundedly when a node crashes mid-order (TTL is the backstop).
-        let dirs = challenge_cache_dirs.read().await.clone();
+        let dirs = challenge_cache_dirs.read().clone();
         for dir in dirs {
             crate::challenge_sync::prune_expired_challenges(&dir).await;
         }
@@ -714,8 +710,7 @@ async fn preload_cached_on_demand_domains(
                 sni_hostname: domain.clone(),
                 block: config.block.clone(),
             });
-            let acme_config =
-                crate::on_demand::convert_on_demand_config(config, domain, shared).await;
+            let acme_config = crate::on_demand::convert_on_demand_config(config, domain, shared);
 
             configs.write().await.push(acme_config);
         }
@@ -907,8 +902,7 @@ async fn handle_on_demand_request(
     }
 
     let acme_config =
-        crate::on_demand::convert_on_demand_config(on_demand_data, sni_hostname.clone(), shared)
-            .await;
+        crate::on_demand::convert_on_demand_config(on_demand_data, sni_hostname.clone(), shared);
 
     accepted.lock().push(acme_config);
     claim.accept();
@@ -1003,11 +997,8 @@ async fn provision_and_report(
                 ],
             );
         }
-        Ok(
-            ProvisionOutcome::AlreadyValid
-            | ProvisionOutcome::LeftToPeer
-            | ProvisionOutcome::Delayed,
-        ) => {}
+        Ok(ProvisionOutcome::AlreadyValid) => *config.error_message.write() = None,
+        Ok(ProvisionOutcome::LeftToPeer | ProvisionOutcome::Delayed) => {}
         Err(e) => {
             let next_order = config
                 .renewal
@@ -1376,7 +1367,7 @@ mod tests {
         // generation whose background task is still running.
         let failed = state.staging_generation_for(token());
         failed.register_challenge_cache_dir(std::path::PathBuf::from("/tmp/failed"));
-        assert!(active.challenge_cache_dirs.blocking_read().is_empty());
+        assert!(active.challenge_cache_dirs.read().is_empty());
 
         let current = state.active.load_full().expect("active generation");
         assert!(Arc::ptr_eq(&current, &active));
@@ -1397,7 +1388,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&leftover, &promoted));
         assert!(promoted.configs.blocking_read().is_empty());
         assert!(promoted.on_demand_configs.blocking_read().is_empty());
-        assert!(promoted.challenge_cache_dirs.blocking_read().is_empty());
+        assert!(promoted.challenge_cache_dirs.read().is_empty());
     }
 
     #[test]
@@ -1415,27 +1406,23 @@ mod tests {
         assert!(state.install_active(task(token())).is_some());
     }
 
-    #[tokio::test]
-    async fn prune_challenge_locks_keeps_data_referenced_by_live_configs() {
+    #[test]
+    fn prune_challenge_locks_keeps_data_referenced_by_live_configs() {
         let state = AcmeTaskState::new();
-        let live: crate::challenge::Http01DataLock = Arc::new(RwLock::new(None));
-        state.http_01_resolvers.write().await.push(live.clone());
-        state
-            .http_01_resolvers
-            .write()
-            .await
-            .push(Arc::new(RwLock::new(None)));
+        let live: crate::challenge::Http01DataLock = Arc::default();
+        state.http_01_resolvers.write().push(live.clone());
+        state.http_01_resolvers.write().push(Arc::default());
 
-        state.prune_challenge_locks().await;
+        state.prune_challenge_locks();
 
-        let resolvers = state.http_01_resolvers.read().await;
+        let resolvers = state.http_01_resolvers.read();
         assert_eq!(resolvers.len(), 1);
         assert!(Arc::ptr_eq(&resolvers[0], &live));
         drop(resolvers);
 
         drop(live);
-        state.prune_challenge_locks().await;
-        assert!(state.http_01_resolvers.read().await.is_empty());
+        state.prune_challenge_locks();
+        assert!(state.http_01_resolvers.read().is_empty());
     }
 
     /// Reads one HTTP request. Requests for `slow.example.com` get no answer,
@@ -1498,7 +1485,6 @@ mod tests {
             directory: template.directory,
             eab_key: None,
             on_demand_ask: Some(Arc::new(crate::on_demand::tests::ask_client(ask_url))),
-            error_message: template.error_message,
             cert_key: template.cert_key,
             ocsp_handle: None,
         }
@@ -1511,8 +1497,8 @@ mod tests {
             on_demand_configs,
             shared: crate::config::AcmeSharedHandles {
                 memory_account_cache: Arc::new(RwLock::new(HashMap::new())),
-                tls_alpn_01_resolvers: Arc::new(RwLock::new(Vec::new())),
-                http_01_resolvers: Arc::new(RwLock::new(Vec::new())),
+                tls_alpn_01_resolvers: Arc::default(),
+                http_01_resolvers: Arc::default(),
             },
             accepted: AcceptedConfigs::default(),
             cache_writes: tokio::sync::Mutex::new(()),
@@ -1560,7 +1546,7 @@ mod tests {
 
         let mut names_per_block = Vec::new();
         for config in &context.on_demand_configs {
-            names_per_block.push(config.sni_resolver_lock.read().await.len());
+            names_per_block.push(config.sni_resolver_lock.read().len());
         }
         assert_eq!(names_per_block, [1, 0, 0, 0]);
     }
@@ -1589,7 +1575,7 @@ mod tests {
 
         let mut names_per_config = Vec::new();
         for config in &context.on_demand_configs {
-            names_per_config.push(config.sni_resolver_lock.read().await.len());
+            names_per_config.push(config.sni_resolver_lock.read().len());
         }
         assert_eq!(names_per_config, [0, 1]);
     }
@@ -1669,7 +1655,7 @@ mod tests {
             Arc::new(CompositeEventSink::new(vec![])),
         ));
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while resolvers.read().await.len() < hostnames {
+            while resolvers.read().len() < hostnames {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })

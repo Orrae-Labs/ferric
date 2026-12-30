@@ -11,21 +11,28 @@ use ferric_tls::TlsResolver;
 use ferric_tls::builder::SessionResumption;
 use rustls::server::{ResolvesServerCert, ServerConfig};
 use rustls::sign::CertifiedKey;
-use tokio::sync::RwLock;
 use tokio_rustls::StartHandshake;
 use tokio_rustls::server::TlsStream;
 
 use crate::challenge::ACME_TLS_ALPN_NAME;
-use crate::config::SniResolverLock;
+use crate::config::{ServedCertificate, SniResolverLock};
 use crate::on_demand::{OnDemandBlock, OnDemandRequest};
 
-/// The inner resolver for `AcmeResolver`.
-///
-/// Used to store either an eager-loaded certified key or an on-demand resolver.
+/// Where an `AcmeResolver` finds the certificate for a handshake.
 #[derive(Debug)]
 pub enum AcmeResolverInner {
-    Eager(Arc<RwLock<Option<Arc<CertifiedKey>>>>),
+    Eager(ServedCertificate),
     OnDemand(SniResolverLock),
+}
+
+impl AcmeResolverInner {
+    /// The certificate of the host that a client names in the handshake.
+    fn certificate(&self, server_name: Option<&str>) -> Option<ServedCertificate> {
+        match self {
+            Self::Eager(certificate) => Some(certificate.clone()),
+            Self::OnDemand(certificates) => certificates.read().get(server_name?).cloned(),
+        }
+    }
 }
 
 /// Resolves the ACME-obtained certificate for a handshake from its
@@ -54,29 +61,25 @@ impl AcmeResolver {
 
 impl ResolvesServerCert for AcmeResolver {
     fn resolve(&self, client_hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let server_name_string = client_hello.server_name().map(String::from);
-        let certified_key_option = match &self.source {
-            AcmeResolverInner::Eager(i) => i.try_read().ok().and_then(|g| g.clone()),
-            AcmeResolverInner::OnDemand(i) => i
-                .try_read()
-                .ok()
-                .and_then(|g| g.get(client_hello.server_name().unwrap_or("")).cloned())
-                .and_then(move |r| r.resolve(client_hello)),
-        };
+        let server_name = client_hello.server_name();
+        let certified_key = self
+            .source
+            .certificate(server_name)
+            .and_then(|certificate| certificate.key.read().clone());
 
-        if certified_key_option.is_none()
+        if certified_key.is_none()
             && let Some((tx, block)) = &self.on_demand_tx
-            && let Some(server_name) = server_name_string
+            && let Some(server_name) = server_name
         {
             // The send fails when too many requests wait, and the next
             // handshake asks again.
             let _request_not_queued = tx.try_send(OnDemandRequest {
-                sni_hostname: server_name,
+                sni_hostname: server_name.to_string(),
                 block: block.clone(),
             });
         }
 
-        certified_key_option
+        certified_key
     }
 }
 
@@ -91,14 +94,14 @@ pub struct TlsAcmeResolver {
     tls_config_builder:
         rustls::ConfigBuilder<rustls::ServerConfig, rustls::server::WantsServerCert>,
     acme_resolver: Arc<AcmeResolver>,
-    tls_alpn_01_resolvers: Option<Arc<RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>>,
+    tls_alpn_01_resolvers:
+        Option<Arc<parking_lot::RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>>,
     alpn_protocols: Vec<Vec<u8>>,
     /// Set when OCSP stapling is enabled.
     ocsp_handle: OcspHandle,
     resumption: SessionResumption,
-    error_message: Arc<parking_lot::RwLock<Option<String>>>,
     /// Shared file cache dirs for distributed TLS-ALPN-01 fallback.
-    challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
+    challenge_cache_dirs: Arc<parking_lot::RwLock<Vec<std::path::PathBuf>>>,
 }
 
 pub type OcspHandle = Option<ferric_ocsp::OcspServiceHandle>;
@@ -120,11 +123,12 @@ impl TlsAcmeResolver {
             rustls::server::WantsServerCert,
         >,
         source: AcmeResolverInner,
-        tls_alpn_01_resolvers: Option<Arc<RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>>,
+        tls_alpn_01_resolvers: Option<
+            Arc<parking_lot::RwLock<Vec<crate::challenge::TlsAlpn01DataLock>>>,
+        >,
         serving: TlsServingOptions,
         on_demand_tx: Option<(async_channel::Sender<OnDemandRequest>, OnDemandBlock)>,
-        error_message: Arc<parking_lot::RwLock<Option<String>>>,
-        challenge_cache_dirs: Arc<RwLock<Vec<std::path::PathBuf>>>,
+        challenge_cache_dirs: Arc<parking_lot::RwLock<Vec<std::path::PathBuf>>>,
     ) -> Self {
         let acme_resolver = Arc::new(AcmeResolver::new(source, on_demand_tx));
         let TlsServingOptions {
@@ -140,7 +144,6 @@ impl TlsAcmeResolver {
             alpn_protocols,
             ocsp_handle,
             resumption,
-            error_message,
             challenge_cache_dirs,
         }
     }
@@ -148,21 +151,21 @@ impl TlsAcmeResolver {
     /// Looks up a challenge certificate for TLS-ALPN-01 from the shared locks.
     fn find_challenge_cert(&self, server_name: &str) -> Option<Arc<CertifiedKey>> {
         crate::challenge::tlsalpn01::find_challenge_key(
-            &self.tls_alpn_01_resolvers.as_ref()?.try_read().ok()?,
+            &self.tls_alpn_01_resolvers.as_ref()?.read(),
             server_name,
         )
     }
 
     /// Falls back to challenge files published by peers on the shared cache.
     ///
-    /// Uses `try_read` and `zincio::fs` because the handshake runs on the
+    /// Uses `zincio::fs` because the handshake runs on the
     /// primary runtime without a Tokio reactor, where `tokio::fs` would panic.
     #[expect(
         clippy::future_not_send,
         reason = "TLS handshakes run on the thread-per-core runtime with zincio filesystem calls, so the future never moves between threads"
     )]
     async fn find_challenge_cert_shared(&self, server_name: &str) -> Option<Arc<CertifiedKey>> {
-        let dirs = self.challenge_cache_dirs.try_read().ok()?.clone();
+        let dirs = self.challenge_cache_dirs.read().clone();
         for dir in &dirs {
             if let Some(cert) =
                 crate::challenge_sync::load_tlsalpn01_challenge_cert(dir, server_name).await
@@ -248,8 +251,9 @@ impl TlsResolver for TlsAcmeResolver {
     }
 
     #[inline]
-    fn get_tls_background_error(&self) -> Option<String> {
-        self.error_message.read().clone()
+    fn get_tls_background_error(&self, server_name: Option<&str>) -> Option<String> {
+        let certificate = self.acme_resolver.source.certificate(server_name)?;
+        certificate.error_message.read().clone()
     }
 }
 
@@ -281,5 +285,46 @@ struct SingleCertResolver(Arc<CertifiedKey>);
 impl ResolvesServerCert for SingleCertResolver {
     fn resolve(&self, _client_hello: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         Some(self.0.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: the background error of a hostname is its own, and not that of
+    // another one that the same host block serves.
+    #[test]
+    fn on_demand_hosts_have_their_own_errors() {
+        let failed = ServedCertificate::default();
+        *failed.error_message.write() = Some("order failed".to_string());
+        let certificates = [
+            ("failed.test".to_string(), failed),
+            ("other.test".to_string(), ServedCertificate::default()),
+        ];
+        let tls = ferric_tls::builder::server_config_builder()
+            .unwrap()
+            .with_no_client_auth();
+        let resolver = TlsAcmeResolver::new(
+            tls,
+            AcmeResolverInner::OnDemand(Arc::new(parking_lot::RwLock::new(
+                certificates.into_iter().collect(),
+            ))),
+            None,
+            TlsServingOptions {
+                alpn_protocols: Vec::new(),
+                ocsp_handle: None,
+                resumption: SessionResumption::Disabled,
+            },
+            None,
+            Arc::default(),
+        );
+        assert_eq!(
+            resolver.get_tls_background_error(Some("failed.test")),
+            Some("order failed".to_string())
+        );
+        for name in [Some("other.test"), Some("unknown.test"), None] {
+            assert_eq!(resolver.get_tls_background_error(name), None);
+        }
     }
 }

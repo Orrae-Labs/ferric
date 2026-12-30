@@ -33,18 +33,13 @@ pub(crate) async fn install_certified_key(
         &certs,
     );
 
-    *config.certified_key_lock.write().await =
-        Some(Arc::new(CertifiedKey::new(certs, signing_key)));
+    let certified_key = Arc::new(CertifiedKey::new(certs, signing_key));
+    *config.certified_key_lock.write() = Some(Arc::clone(&certified_key));
+    *config.error_message.write() = None;
 
     // Emit the unified `ferric.tls.certificate_not_after` gauge for the leaf
     // of the just-mounted chain.
-    if let Some(leaf) = config
-        .certified_key_lock
-        .read()
-        .await
-        .as_deref()
-        .and_then(|ck| ck.cert.first())
-    {
+    if let Some(leaf) = certified_key.cert.first() {
         ferric_tls::observability::emit_certificate_not_after(
             event_sink,
             ferric_tls::observability::CertificateProvider::Acme,
@@ -254,6 +249,7 @@ mod tests {
 
     // Requirement: the OCSP response of an installed certificate is fetched at
     // once, not after the next handshake.
+    // An error of an earlier order no longer applies.
     #[tokio::test]
     async fn an_installed_certificate_is_queued_for_ocsp() {
         let key = rcgen::KeyPair::generate().unwrap();
@@ -265,6 +261,7 @@ mod tests {
             crate::config::CertKeySpec::Default,
         );
         config.ocsp_handle = Some(ferric_ocsp::get_service_handle());
+        *config.error_message.write() = Some("order failed".to_string());
 
         install_certified_key(
             &config,
@@ -279,6 +276,8 @@ mod tests {
         .await
         .unwrap();
 
+        assert!(config.certified_key_lock.read().is_some());
+        assert_eq!(*config.error_message.read(), None);
         let ocsp = ferric_ocsp::take_ocsp_startup_state().unwrap();
         assert_eq!(
             ocsp.host_map.read().get(certificate.der().as_ref()),

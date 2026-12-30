@@ -101,12 +101,11 @@ pub trait TlsResolver: Send + Sync {
     /// Get the `rustls::ServerConfig` for this connection.
     fn get_tls_config(&self) -> Arc<ServerConfig>;
 
-    /// Get a background error message, if any.
-    ///
-    /// Returns a diagnostic message when the resolver encounters a
-    /// non-fatal error (e.g. certificate reload failure).
+    /// Why the resolver has no usable certificate for `server_name`, the SNI
+    /// hostname of a handshake, if the background task of the provider failed to
+    /// get one.
     #[inline]
-    fn get_tls_background_error(&self) -> Option<String> {
+    fn get_tls_background_error(&self, _server_name: Option<&str>) -> Option<String> {
         None
     }
 }

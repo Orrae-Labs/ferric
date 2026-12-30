@@ -30,9 +30,22 @@ use crate::resolver::{OcspHandle, get_ocsp_handle_if_enabled};
 
 const LETS_ENCRYPT_PRODUCTION: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
-/// Shared type for SNI resolver locks used in on-demand mode.
+/// The certificate of a host, once it is issued.
+pub type CertifiedKeyLock = Arc<parking_lot::RwLock<Option<Arc<rustls::sign::CertifiedKey>>>>;
+
+/// Why the last order for a host failed. `None` after a successful one.
+pub type ErrorMessageLock = Arc<parking_lot::RwLock<Option<String>>>;
+
+/// What a TLS handshake for a host uses. The provisioning updates both locks.
+#[derive(Clone, Debug, Default)]
+pub struct ServedCertificate {
+    pub key: CertifiedKeyLock,
+    pub error_message: ErrorMessageLock,
+}
+
+/// The certificates issued on demand for a host block, by hostname.
 pub type SniResolverLock =
-    Arc<RwLock<std::collections::HashMap<String, Arc<dyn rustls::server::ResolvesServerCert>>>>;
+    Arc<parking_lot::RwLock<std::collections::HashMap<String, ServedCertificate>>>;
 
 /// Shared state that parsed ACME configurations register their resolvers and
 /// challenge data into.
@@ -41,9 +54,9 @@ pub struct AcmeSharedHandles {
     /// In-memory ACME account cache, used when no file cache is configured.
     pub memory_account_cache: MemoryCache,
     /// Shared TLS-ALPN-01 challenge data locks.
-    pub tls_alpn_01_resolvers: Arc<RwLock<Vec<TlsAlpn01DataLock>>>,
+    pub tls_alpn_01_resolvers: Arc<parking_lot::RwLock<Vec<TlsAlpn01DataLock>>>,
     /// Shared HTTP-01 challenge data locks.
-    pub http_01_resolvers: Arc<RwLock<Vec<Http01DataLock>>>,
+    pub http_01_resolvers: Arc<parking_lot::RwLock<Vec<Http01DataLock>>>,
 }
 
 /// A single ACME provider configuration (directory + optional parameters).
@@ -220,7 +233,7 @@ pub struct AcmeConfig {
     /// Cache for ACME certificate data.
     pub certificate_cache: AcmeCache,
     /// Lock for the certified key (updated after certificate issuance).
-    pub certified_key_lock: Arc<RwLock<Option<Arc<rustls::sign::CertifiedKey>>>>,
+    pub certified_key_lock: CertifiedKeyLock,
     /// Lock for TLS-ALPN-01 challenge data.
     pub tls_alpn_01_data_lock: TlsAlpn01DataLock,
     /// Lock for HTTP-01 challenge data.
@@ -233,7 +246,7 @@ pub struct AcmeConfig {
     pub save_paths: Option<(PathBuf, PathBuf)>,
     /// Command to run after certificate issuance.
     pub post_obtain_command: Option<String>,
-    pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
+    pub error_message: ErrorMessageLock,
     pub cert_key: CertKeySpec,
     /// Set when OCSP stapling is enabled.
     pub ocsp_handle: OcspHandle,
@@ -254,16 +267,15 @@ pub struct AcmeOnDemandConfig {
     /// SNI resolvers of this block, populated by on-demand issuance.
     pub sni_resolver_lock: SniResolverLock,
     /// Lock for TLS-ALPN-01 resolvers (shared).
-    pub tls_alpn_01_resolver_lock: Arc<RwLock<Vec<TlsAlpn01DataLock>>>,
+    pub tls_alpn_01_resolver_lock: Arc<parking_lot::RwLock<Vec<TlsAlpn01DataLock>>>,
     /// Lock for HTTP-01 resolvers (shared).
-    pub http_01_resolver_lock: Arc<RwLock<Vec<Http01DataLock>>>,
+    pub http_01_resolver_lock: Arc<parking_lot::RwLock<Vec<Http01DataLock>>>,
     /// DNS provider for DNS-01 challenges.
     pub dns_client: Option<Arc<dyn DnsClient>>,
     /// The host block this config belongs to.
     pub block: OnDemandBlock,
     /// Optional endpoint to ask before issuing a certificate.
     pub on_demand_ask: Option<Arc<AskClient>>,
-    pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
     /// The profile for this provider.
     pub profile: Option<String>,
     pub cert_key: CertKeySpec,
@@ -300,7 +312,6 @@ pub struct AcmeOnDemandConfigData {
     pub eab_key: Option<Arc<ExternalAccountKey>>,
     /// Optional endpoint to ask before issuing a certificate.
     pub on_demand_ask: Option<Arc<AskClient>>,
-    pub error_message: Arc<parking_lot::RwLock<Option<String>>>,
     pub cert_key: CertKeySpec,
     /// Set when OCSP stapling is enabled.
     pub ocsp_handle: OcspHandle,
@@ -452,7 +463,6 @@ impl AcmeOnDemandConfig {
             block: self.block.clone(),
             sni_resolver_lock: self.sni_resolver_lock.clone(),
             on_demand_ask: self.on_demand_ask.clone(),
-            error_message: self.error_message.clone(),
             profile,
             directory,
             eab_key,
@@ -464,8 +474,8 @@ impl AcmeOnDemandConfig {
     /// Converts from a portable data config back to a full config with shared state.
     pub fn from_data_with_state(
         data: AcmeOnDemandConfigData,
-        tls_alpn_01_resolver_lock: Arc<RwLock<Vec<TlsAlpn01DataLock>>>,
-        http_01_resolver_lock: Arc<RwLock<Vec<Http01DataLock>>>,
+        tls_alpn_01_resolver_lock: Arc<parking_lot::RwLock<Vec<TlsAlpn01DataLock>>>,
+        http_01_resolver_lock: Arc<parking_lot::RwLock<Vec<Http01DataLock>>>,
     ) -> Self {
         Self {
             rustls_client_config: data.rustls_client_config,
@@ -479,7 +489,6 @@ impl AcmeOnDemandConfig {
             dns_client: data.dns_client,
             block: data.block,
             on_demand_ask: data.on_demand_ask,
-            error_message: data.error_message,
             profile: data.profile,
             cert_key: data.cert_key,
             ocsp_handle: data.ocsp_handle,
@@ -813,27 +822,23 @@ pub fn parse_acme_config(
             dns_client,
             block: OnDemandBlock::new(domain.to_string(), ip, port),
             on_demand_ask,
-            error_message: Arc::new(parking_lot::RwLock::new(None)),
             profile: None,
             cert_key,
             ocsp_handle,
         }))
     } else {
-        let certified_key_lock = Arc::new(RwLock::new(None));
-        let tls_alpn_01_data_lock = Arc::new(RwLock::new(None));
-        let http_01_data_lock = Arc::new(RwLock::new(None));
+        let tls_alpn_01_data_lock = TlsAlpn01DataLock::default();
+        let http_01_data_lock = Http01DataLock::default();
 
         // Add challenge data locks to shared resolver lists
         match challenge_type {
             ConfiguredChallenge::TlsAlpn01 => {
                 tls_alpn_01_resolvers
-                    .blocking_write()
+                    .write()
                     .push(tls_alpn_01_data_lock.clone());
             }
             ConfiguredChallenge::Http01 => {
-                http_01_resolvers
-                    .blocking_write()
-                    .push(http_01_data_lock.clone());
+                http_01_resolvers.write().push(http_01_data_lock.clone());
             }
             ConfiguredChallenge::Dns01 => {}
         }
@@ -863,14 +868,14 @@ pub fn parse_acme_config(
             provider_list: Arc::new(RwLock::new(provider_list)),
             account_cache,
             certificate_cache,
-            certified_key_lock,
+            certified_key_lock: Arc::default(),
             tls_alpn_01_data_lock,
             http_01_data_lock,
             dns_client,
             account: None,
             save_paths,
             post_obtain_command,
-            error_message: Arc::new(parking_lot::RwLock::new(None)),
+            error_message: Arc::default(),
             cert_key,
             ocsp_handle,
             renewal: RenewalState::default(),

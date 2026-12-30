@@ -891,6 +891,9 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **A `fallback` ACME provider inherits `contact`**: the documentation said that a `fallback` block without a `contact` uses that of the primary provider, but Ferric registered the account without one.
 - **`ferric doctor` warns about ACME hosts that are not public**: the warning only worked for names in `domains`, not for the name of the host block.
 - **Faster approval of on-demand certificates**: Ferric read the trusted certificates of the system and opened a new connection for every request to `on_demand_ask`. It now does so once per configuration.
+- **The cause of a failed ACME order is that of the CA's error type**: Ferric guessed it from words in the error text, so a rate limit for `tls.example.com` was a "TLS handshake failed". The cause now comes from the error type of RFC 8555.
+- **A handshake error names the ACME error of its own hostname**: all hostnames of an on-demand host block shared one error, and it stayed after a later order succeeded. The "Possible cause" of a failed TLS handshake is now that of the requested hostname, until it has a certificate.
+- **No failed handshakes while Ferric installs an ACME certificate**: a TLS handshake that arrived at the moment when Ferric replaced a certificate, or added a hostname or a challenge, got no certificate.
 
 #### Configuration formatter
 

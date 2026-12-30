@@ -8,12 +8,10 @@ use super::Http01DataLock;
 /// The well-known ACME HTTP-01 challenge path prefix.
 pub const ACME_CHALLENGE_PATH_PREFIX: &str = "/.well-known/acme-challenge/";
 
-/// Looks up `token` in the shared resolver locks. Locks that are being written
-/// are skipped.
+/// Looks up `token` in the shared resolver locks.
 pub fn find_key_authorization(token: &str, resolvers: &[Http01DataLock]) -> Option<String> {
     resolvers.iter().find_map(|lock| {
-        lock.try_read()
-            .ok()?
+        lock.read()
             .as_ref()
             .filter(|challenge| challenge.token == token)
             .map(|challenge| challenge.key_authorization.clone())
@@ -24,7 +22,7 @@ pub fn find_key_authorization(token: &str, resolvers: &[Http01DataLock]) -> Opti
 mod tests {
     use std::sync::Arc;
 
-    use tokio::sync::RwLock;
+    use parking_lot::RwLock;
 
     use super::*;
     use crate::challenge::Http01Challenge;

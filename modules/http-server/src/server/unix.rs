@@ -512,9 +512,6 @@ async fn serve_tls(
         .run(host_tls.resolver.handshake(start_handshake))
         .await;
     let handshake_duration = handshake_start.elapsed();
-    let host = hinted_hostname
-        .clone()
-        .unwrap_or_else(|| "_global".to_string());
     let tls_stream = match handshake_result {
         Ok(Some(tls_stream)) => tls_stream,
         Ok(None) => return,
@@ -531,7 +528,7 @@ async fn serve_tls(
                     ("error.message", LogAttributeValue::String(e.to_string())),
                     accepted.server_address_attr(),
                 ],
-                host: &host,
+                server_name: hinted_hostname.as_deref(),
                 duration: handshake_duration,
             };
             report_handshake_failure(failure, &e, host_tls.resolver.as_ref());
@@ -540,6 +537,9 @@ async fn serve_tls(
     };
 
     let negotiated = NegotiatedTls::from_connection(tls_stream.get_ref().1, &host_tls.client_auth);
+    let host = hinted_hostname
+        .clone()
+        .unwrap_or_else(|| "_global".to_string());
     let _active =
         record_handshake_success(&tls_observability, &host, handshake_duration, &negotiated);
     serve_tls_stream(

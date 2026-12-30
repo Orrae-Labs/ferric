@@ -7,8 +7,8 @@ pub mod tlsalpn01;
 
 use std::sync::Arc;
 
+use parking_lot::RwLock;
 use rustls::sign::CertifiedKey;
-use tokio::sync::RwLock;
 
 /// A pending TLS-ALPN-01 challenge: the self-signed ACME certificate served
 /// to handshakes whose SNI is `server_name`.

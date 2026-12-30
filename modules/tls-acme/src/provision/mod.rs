@@ -556,7 +556,6 @@ async fn provision_certificate_inner(
     let predecessor = config
         .certified_key_lock
         .read()
-        .await
         .as_deref()
         .and_then(|certified_key| cert_id_from_cert(certified_key.cert.first()?).ok())
         .map(CertificateIdentifier::into_owned);
@@ -1028,7 +1027,7 @@ async fn publish_challenge(
                 private_key_pem,
             } = generate_challenge_cert(identifier, key_authorization)?;
             let server_name = validation_server_name(identifier);
-            *config.tls_alpn_01_data_lock.write().await = Some(TlsAlpn01Challenge {
+            *config.tls_alpn_01_data_lock.write() = Some(TlsAlpn01Challenge {
                 certified_key,
                 server_name: server_name.clone(),
             });
@@ -1047,7 +1046,7 @@ async fn publish_challenge(
             }
         }
         ConfiguredChallenge::Http01 => {
-            *config.http_01_data_lock.write().await = Some(Http01Challenge {
+            *config.http_01_data_lock.write() = Some(Http01Challenge {
                 token: challenge.token.clone(),
                 key_authorization: key_authorization.as_str().to_string(),
             });

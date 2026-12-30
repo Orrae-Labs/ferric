@@ -94,7 +94,7 @@ impl TlsResolver for TlsHttpResolver {
     }
 
     #[inline]
-    fn get_tls_background_error(&self) -> Option<String> {
+    fn get_tls_background_error(&self, _server_name: Option<&str>) -> Option<String> {
         self.error_message.read().clone()
     }
 }
