@@ -68,6 +68,10 @@ pub enum ParseErrorKind {
     EmptyVariablePart {
         name: String,
     },
+    /// The part before the first dot is not an identifier.
+    InvalidVariableName {
+        name: String,
+    },
     InvalidNumber,
     InvalidHost,
     /// Two dots in a row.
@@ -103,6 +107,13 @@ impl fmt::Display for ParseError {
             self.span.line, self.span.column, self.kind
         )
     }
+}
+
+fn write_invalid_variable_name(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
+    write!(
+        f,
+        "{name:?} is not the name of a variable. It must start with a letter, and have only letters, digits, '_' and '-' before the first dot. For braces as text, write \"\\{{{{\" in quotes"
+    )
 }
 
 impl fmt::Display for ParseErrorKind {
@@ -177,6 +188,7 @@ impl fmt::Display for ParseErrorKind {
                 f,
                 "Expected '}}}}' after {text:?}. For braces as text, write \"\\{{{{\" in quotes"
             ),
+            Self::InvalidVariableName { name } => write_invalid_variable_name(f, name),
             Self::EmptyVariablePart { name } => write!(
                 f,
                 "The name of the variable `{name}` has an empty part. Write one dot between two parts, and none at the start or the end"

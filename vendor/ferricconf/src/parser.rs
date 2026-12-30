@@ -9,7 +9,7 @@ use crate::ast::{
 };
 use crate::error::{ParseError, ParseErrorKind};
 use crate::lexer::{Gap, Lexer, Span, Token, TokenKind};
-use crate::{is_include_name, placeholder_name};
+use crate::{is_identifier, is_include_name, placeholder_name};
 
 /// How deep blocks can be nested.
 ///
@@ -861,6 +861,10 @@ fn variable_path(name: &str, span: Span) -> Result<Vec<String>, ParseError> {
     if name.split('.').any(str::is_empty) {
         let name = name.to_string();
         return Err(ParseErrorKind::EmptyVariablePart { name }.at(span));
+    }
+    if !name.split('.').next().is_some_and(is_identifier) {
+        let name = name.to_string();
+        return Err(ParseErrorKind::InvalidVariableName { name }.at(span));
     }
     Ok(name.split('.').map(ToString::to_string).collect())
 }

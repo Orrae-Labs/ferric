@@ -131,7 +131,7 @@ example.com {
 
 `"{{}}"` and a `{{` without `}}` cause a parse error. A single brace needs no backslash.
 
-The parts of the name of a variable are separated by one dot, so `request..host` and `request.` cause a parse error.
+The parts of the name of a variable are separated by one dot, so `request..host` and `request.` cause a parse error. The first part starts with a letter and has only letters, digits, `_` and `-`, so `{{*}}` and `{{1}}` are errors too.
 
 The name of a directive starts with a letter and has only letters, digits, `_` and `-`. A name such as `_admin` or `john.doe`, and a string without a closing quote, cause a parse error.
 

@@ -2604,6 +2604,30 @@ fn two_dots_in_a_row_are_refused() {
     }
 }
 
+// Requirement: the name of a variable starts with an identifier, and the other parts have any
+// characters of text (section 6).
+#[test]
+fn a_variable_name_starts_with_an_identifier() {
+    for name in ["*", "*.a", "9a.b", "_a", "$a", "a*", "a/b.c", "1", "b c"] {
+        Config::from_str(&format!("a {{{{{name}}}}}")).unwrap_err();
+        let text = format!("a \"b {{{{ {name} }}}} c\"");
+        let name = name.to_string();
+        let kind = ParseErrorKind::InvalidVariableName { name };
+        assert_eq!(error_kind(&text), kind, "{text}");
+    }
+    for name in ["a", "a-b_1", "env.*", "request.header.x/y", "größe"] {
+        for text in [format!("a {{{{{name}}}}}"), format!("a \"{{{{{name}}}}}\"")] {
+            Config::from_str(&text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        }
+    }
+    // In a condition, other text in braces is text.
+    let config = Config::from_str("match a { b.c == \"{{1.5}}\" }").unwrap();
+    std::assert_matches!(
+        &config.find_match_blocks()[0].expr[0].right,
+        Operand::String(text, _) if text == "{{1.5}}"
+    );
+}
+
 // Requirement: a label of a host has only ASCII characters (section 4.2), as clients send other
 // names in their `xn--` form. Other names can have any letters (section 2.1).
 #[test]
@@ -2933,8 +2957,8 @@ fn the_name_of_a_variable_has_no_whitespace() {
     for (text, name) in [
         ("a {{ env.HOME }}", "env.HOME"),
         ("a {{env.x/y.z}}", "env.x/y.z"),
-        (r#"a "{{x\"y}}""#, "x\"y"),
-        (r#"a "{{x} }}""#, "x}"),
+        (r#"a "{{x.\"y}}""#, "x.\"y"),
+        (r#"a "{{x.y} }}""#, "x.y}"),
     ] {
         let config = Config::from_str(text).unwrap();
         let value = &config.find_directives("a")[0].args[0];

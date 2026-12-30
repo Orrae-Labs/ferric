@@ -290,7 +290,7 @@ Common interpolation variables:
 
 Unresolved variables are left as `{{name}}` in the output.
 
-The rules for names are the same with and without quotes: `{{}}` and an empty segment, as in `"{{env..NAME}}"`, are errors. In a quoted string, a name can also have characters that end text without quotes, such as `}` or whitespace. Whitespace around the name doesn't count.
+The rules for names are the same with and without quotes: `{{}}`, an empty segment, as in `"{{env..NAME}}"`, and a first segment that is not an identifier, as in `{{*}}` or `{{1}}`, are errors. In a quoted string, the segments after the first one can also have characters that end text without quotes, such as `}` or whitespace. Whitespace around the name doesn't count.
 
 ## 7. Syntax examples
 

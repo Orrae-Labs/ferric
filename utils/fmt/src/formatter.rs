@@ -540,8 +540,8 @@ mod tests {
     #[test]
     fn names_of_variables_are_kept() {
         for (input, expected) in [
-            ("a \"{{\nb{\n} }}c\"", "a \"{{b{\\n} }}c\"\n"),
-            ("a \"x\\\"{{b\\\"}}\\n\"", "a \"x\\\"{{b\\\"}}\\n\"\n"),
+            ("a \"{{\nb.b{\n} }}c\"", "a \"{{b.b{\\n} }}c\"\n"),
+            ("a \"x\\\"{{b.\\\"}}\\n\"", "a \"x\\\"{{b.\\\"}}\\n\"\n"),
         ] {
             let config = Config::from_str(input).unwrap();
             let output = format_config(&config, &default_config());

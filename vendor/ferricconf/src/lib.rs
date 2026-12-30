@@ -41,11 +41,20 @@ fn is_include_name(name: &str) -> bool {
     matches!(name, "include" | "use")
 }
 
+/// Whether the text is a letter followed by letters, digits, `_` and `-`.
+fn is_identifier(text: &str) -> bool {
+    text.starts_with(char::is_alphabetic)
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+}
+
 /// The name of the variable if the whole text of an operand is one, as in `{{request.host}}`.
 /// Other text with braces, such as the pattern `^a{{2}}`, has no variable.
 fn placeholder_name(text: &str) -> Option<&str> {
     let name = text.strip_prefix("{{")?.strip_suffix("}}")?.trim();
-    let is_name = name.contains('.')
+    let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '.')
+        && name.contains('.')
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
