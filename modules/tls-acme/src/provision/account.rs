@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use hyper::Request;
+use hyper::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
@@ -157,6 +158,54 @@ impl HttpClient for HttpsClientForAcme {
         &self,
         req: Request<BodyWrapper<Bytes>>,
     ) -> Pin<Box<dyn Future<Output = Result<BytesResponse, instant_acme::Error>> + Send>> {
-        HttpClient::request(&self.0, req)
+        let response = HttpClient::request(&self.0, req);
+        Box::pin(async move {
+            let mut response = response.await?;
+            limit_retry_after(&mut response.parts.headers);
+            Ok(response)
+        })
+    }
+}
+
+/// Longest delay of a `Retry-After` header that instant-acme gets. An order ends
+/// long before it, and the renewal information is fetched once a day at least.
+const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
+
+/// Limits the seconds in `Retry-After`. instant-acme 0.8 adds them to the current
+/// time and panics when the sum is out of range.
+fn limit_retry_after(headers: &mut HeaderMap) {
+    let is_too_long = headers
+        .get(RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .is_some_and(|seconds| seconds > MAX_RETRY_AFTER_SECS);
+    if is_too_long {
+        headers.insert(RETRY_AFTER, HeaderValue::from(MAX_RETRY_AFTER_SECS));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement (RFC 9110 section 10.2.3): Retry-After is a date or any number
+    // of seconds. A number that no clock can hold is a long delay.
+    #[test]
+    fn a_huge_retry_after_is_limited() {
+        for (value, expected) in [
+            ("18446744073709551615", "86400"),
+            (" 86401 ", "86400"),
+            ("86400", "86400"),
+            ("0", "0"),
+            (
+                "Fri, 31 Dec 9999 23:59:59 GMT",
+                "Fri, 31 Dec 9999 23:59:59 GMT",
+            ),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(RETRY_AFTER, HeaderValue::from_static(value));
+            limit_retry_after(&mut headers);
+            assert_eq!(headers[RETRY_AFTER], expected);
+        }
     }
 }

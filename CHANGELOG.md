@@ -894,6 +894,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **The cause of a failed ACME order is that of the CA's error type**: Ferric guessed it from words in the error text, so a rate limit for `tls.example.com` was a "TLS handshake failed". The cause now comes from the error type of RFC 8555.
 - **A handshake error names the ACME error of its own hostname**: all hostnames of an on-demand host block shared one error, and it stayed after a later order succeeded. The "Possible cause" of a failed TLS handshake is now that of the requested hostname, until it has a certificate.
 - **No failed handshakes while Ferric installs an ACME certificate**: a TLS handshake that arrived at the moment when Ferric replaced a certificate, or added a hostname or a challenge, got no certificate.
+- **A huge `Retry-After` from a CA does not stop ACME**: a number of seconds that the clock cannot hold ended the background task, and Ferric issued and renewed no certificates until the next reload.
 
 #### Configuration formatter
 
