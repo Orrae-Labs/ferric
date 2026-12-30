@@ -35,13 +35,13 @@ You can define several `rate_limit` blocks to apply several rules at once, for e
 | `burst`          | `<int>`    | Extra tokens above `rate`. Capacity is `rate + burst`.            | `0`              |
 | `key`            | `<string>` | Bucket key. See key types below.                                  | `remote_address` |
 | `deny_status`    | `<int>`    | Status code when the limit is exceeded.                           | `429`            |
-| `bucket_ttl`     | `<int>`    | Seconds before Ferric removes an unused bucket.                   | `600`            |
+| `bucket_ttl`     | `<duration>` | Time before Ferric removes an unused bucket, at least 1 second. A number is in seconds. | `600`            |
 | `max_buckets`    | `<int>`    | Maximum buckets per rule. Prevents memory exhaustion.             | `100000`         |
 | `zone`           | `<string>` | Named zone shared across hosts.                                   | none             |
 | `throttle`       | `<bool>`   | Delay requests instead of rejecting them when the bucket is empty. | `false`          |
 | `log_rejections` | `[bool]`   | Per-request rejection debug logs.                                 | `false`          |
 
-A `rate_limit` without a block is a configuration error.
+A `rate_limit` without a block, or with an argument, is a configuration error. So is a block without `rate`, except a global one that only names a `zone`.
 
 Without `log_rejections`, Ferric logs only the first rejection for a key, then at most one per minute. Ferric tracks up to 10,000 keys for this. While that many keys were logged within the last minute, rejections of further keys are not logged, but the metrics still count them.
 
@@ -85,13 +85,13 @@ Each key gets its own bucket:
 
 - Capacity is `rate + burst` tokens, and the bucket starts full.
 - Ferric refills `rate` tokens per second, lazily on each request.
-- Each request consumes one token. If a `handle_error` block handles it again, a limit that already checked the request gives the same answer and takes no other token. A limit that only this block has still applies.
+- Each request consumes one token. If a `handle_error` block handles it again, a limit that already checked the request gives the same answer and takes no other token. Two equal rules in the same zone, such as a global rule and one of the host, also take only one. A limit that only this block has still applies.
 
 When the bucket is empty, Ferric rejects the request with `deny_status`. The response carries `Retry-After` with the number of seconds to wait.
 
 ### Bucket eviction
 
-A bucket without activity for more than `bucket_ttl` seconds is stale. Ferric removes stale buckets when a rule has reached `max_buckets` and a new key needs a place, usually a few of them for each such request. If many buckets that seemed old were used again in the meantime, one request looks at up to 10,000 of them, and the next one goes on from there.
+A bucket without activity for longer than `bucket_ttl` is stale. Ferric removes stale buckets when a rule has reached `max_buckets` and a new key needs a place, usually a few of them for each such request. If many buckets that seemed old were used again in the meantime, one request looks at up to 10,000 of them, and the next one goes on from there.
 
 `max_buckets` is a hard upper limit per rule. At the limit, Ferric rejects requests with a new key until a bucket is stale. Requests whose key has a bucket are not affected. `max_buckets` applies only to the in-memory backend. Redis keys expire through `bucket_ttl`.
 
@@ -126,7 +126,7 @@ example.com {
 | `type`           | `<string>`   | `memory` or `redis`. `valkey` is an alias for `redis`.                      | `memory`     |
 | `url`            | `<string>`   | Redis or Valkey URL. Required for `type redis`.                             | none         |
 | `key_prefix`     | `<string>`   | Prefix for every Redis key. Zone, rule fingerprint, and user key are appended. | `ferric:rl:` |
-| `timeout`        | `<duration>` | Redis timeout for each check in milliseconds, or a duration string such as `"2s"`. | `200`        |
+| `timeout`        | `<duration>` | Redis timeout for each check in milliseconds, or a duration string such as `"2s"`. Must be above zero. | `200`        |
 | `fail_open`      | `<bool>`     | Allow (`true`) or deny (`false`) requests on Redis errors.                  | `true`       |
 
 `url` must start with `redis://` or `valkey://`. TLS connections (`rediss://`) are not supported and are a configuration error. Keep the traffic on a trusted network, or send it through a TLS tunnel such as `stunnel` or a VPN.
@@ -278,7 +278,7 @@ internal.example.com {
 
 ### Configuration reload
 
-In-memory buckets do not survive a configuration reload. A reload starts with fresh buckets and the new configuration. Redis-backed buckets survive reloads because they live in Redis and expire through `bucket_ttl`.
+In-memory buckets survive a configuration reload if their rule still exists, with the same `rate`, `burst`, `key`, `bucket_ttl` and `max_buckets`. Ferric drops the buckets of other rules, and closes connections to Redis that the new configuration does not use. Redis-backed buckets survive reloads because they live in Redis and expire through `bucket_ttl`.
 
 ## Examples
 

@@ -4,7 +4,7 @@
 //! If any rule's bucket is exhausted, the request is rejected with a 429
 //! (or configured) status code and a `Retry-After` header.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,8 +27,8 @@ use typemap_rev::TypeMapKey;
 use crate::backends::runtime::sleep_for_throttle;
 use crate::backends::{MemoryBackend, RateLimitDecision, RedisBackend, RedisBackendError};
 use crate::config::{
-    BackendConfig, RateLimitConfig, RateLimitZoneId, RedisConfig, parse_backend_config,
-    parse_rate_limit_config, resolve_zone_id,
+    BackendConfig, ConfiguredLimits, RateLimitConfig, RateLimitZoneId, RedisConfig,
+    parse_backend_config, parse_rate_limit_config, resolve_zone_id,
 };
 use crate::key_extractor::KeyExtractor;
 use dashmap::DashMap;
@@ -80,6 +80,20 @@ impl RateLimitEngine {
             rejection_logs: DashMap::with_hasher(FxBuildHasher),
             last_rejection_log_sweep: Mutex::new(None),
         }
+    }
+
+    /// Drops the buckets and the Redis connections that `limits`, those of a new configuration,
+    /// don't use. A request that began before that can still bring one back, until the next load.
+    pub(crate) fn retain(&self, limits: &ConfiguredLimits) {
+        let rules: HashSet<String> = limits.rules.iter().map(Self::rule_fingerprint).collect();
+        let servers: HashSet<String> = limits.redis.iter().map(RedisConfig::fingerprint).collect();
+        self.memory_backends.lock().retain(|_, backends| {
+            backends.retain(|fingerprint, _| rules.contains(fingerprint));
+            !backends.is_empty()
+        });
+        self.redis_backends
+            .lock()
+            .retain(|fingerprint, _| servers.contains(fingerprint));
     }
 
     /// Fingerprint identifying a rule's bucket parameters.
@@ -296,7 +310,10 @@ impl RateLimitEngine {
         let fingerprint = Self::rule_fingerprint(scope.config);
         let deny_status = scope.config.deny_status;
         let is_same = |rule: &&CheckedRule| rule.fingerprint == fingerprint && rule.keys == keys;
-        if let Some(earlier) = progress.earlier.iter().find(is_same) {
+        // A host outside of the global zone gets the global rules too, in its own zone, so that
+        // two equal rules can have one bucket.
+        let mut done = progress.earlier.iter().chain(&progress.checked);
+        if let Some(earlier) = done.find(is_same) {
             return match earlier.outcome {
                 RuleOutcome::Passed { .. } => None,
                 RuleOutcome::Denied { retry_after_secs } => {
@@ -355,18 +372,13 @@ impl RateLimitEngine {
         let backend = self.memory_backend(config, scope.zone_id, fingerprint);
 
         let Ok(decision) = backend.try_consume(keys) else {
-            Self::emit_at_capacity(ctx, scope);
-            return RuleOutcome::Denied {
-                retry_after_secs: 1.0,
-            };
+            return Self::deny_at_capacity(ctx, scope);
         };
         let outcome = match decision {
             RateLimitDecision::Allowed => TokenOutcome::Taken { throttled: false },
             RateLimitDecision::Denied { .. } if config.throttle => {
                 let Ok(throttled) = backend.consume_throttled(keys).await else {
-                    return RuleOutcome::Denied {
-                        retry_after_secs: 1.0,
-                    };
+                    return Self::deny_at_capacity(ctx, scope);
                 };
                 TokenOutcome::Taken { throttled }
             }
@@ -425,15 +437,7 @@ impl RateLimitEngine {
             Ok(decision) => decision,
             Err(error) => {
                 *has_redis_timed_out = error.is_timeout();
-                Self::emit_backend_error(ctx, scope, &error.to_string());
-                if fail_open {
-                    return RuleOutcome::Passed { throttled: false };
-                }
-                // Fail-closed: deny. Documented for high-security endpoints.
-                Self::emit_rejected_for_backend_error(ctx, scope);
-                return RuleOutcome::Denied {
-                    retry_after_secs: 1.0,
-                };
+                return Self::backend_failure(ctx, scope, fail_open, &error, false);
             }
         };
         let outcome = match decision {
@@ -489,8 +493,9 @@ impl RateLimitEngine {
             } => {
                 let key = keys.get(key_index).map_or("", String::as_str);
                 let lookup_key = lookup_keys.get(key_index).map_or("", String::as_str);
-                self.emit_rejection(ctx, scope, key, fingerprint, lookup_key, retry_after_secs);
-                RuleOutcome::Denied { retry_after_secs }
+                self.log_rejection(ctx, scope, key, fingerprint, lookup_key);
+                Self::report_abuse(ctx, scope.config);
+                Self::deny(ctx, scope, retry_after_secs)
             }
         }
     }
@@ -507,13 +512,11 @@ impl RateLimitEngine {
         if fail_open {
             return RuleOutcome::Passed { throttled };
         }
-        RuleOutcome::Denied {
-            retry_after_secs: 1.0,
-        }
+        Self::deny(ctx, scope, RETRY_AFTER_FAILURE_SECS)
     }
 
-    /// Records a rejection because the bucket registry is at capacity.
-    fn emit_at_capacity(ctx: &mut HttpContext, scope: &RuleScope<'_>) {
+    /// Denies the request because the bucket registry is at capacity.
+    fn deny_at_capacity(ctx: &mut HttpContext, scope: &RuleScope<'_>) -> RuleOutcome {
         ctx.events.emit(Event::Log(LogEvent {
             level: LogLevel::Warn,
             target: "ferric-http-ratelimit",
@@ -522,15 +525,25 @@ impl RateLimitEngine {
             attributes: vec![],
             trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
         }));
+        Self::deny(ctx, scope, RETRY_AFTER_FAILURE_SECS)
+    }
+
+    /// Denies the request. Every denial goes through here, so that metrics, traces and access
+    /// logs have all of them.
+    fn deny(ctx: &mut HttpContext, scope: &RuleScope<'_>, retry_after_secs: f64) -> RuleOutcome {
         ctx.events.emit(Event::Metric(MetricEvent {
             name: "ferric.ratelimit.rejected",
             attributes: scope.metric_attributes(),
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some("{request}"),
-            description: Some("Requests rejected due to rate limit registry at capacity."),
+            description: Some("Requests rejected by rate limiting."),
             trace_context: current_event_trace_context(ctx),
         }));
         scope.insert_span_attributes(ctx, "rejected");
+        ctx.get_span_attributes().insert(
+            "ferric.ratelimit.retry_after_secs",
+            TraceAttributeValue::I64(f64_to_i64_saturating(retry_after_secs.ceil())),
+        );
         let log_fields = custom_access_log_fields(ctx);
         log_fields.insert(
             "ferric.ratelimit.result".into(),
@@ -540,17 +553,21 @@ impl RateLimitEngine {
             "ferric.ratelimit.zone".into(),
             CustomAccessLogField::String(scope.zone_id.label().to_string()),
         );
+        log_fields.insert(
+            "ferric.ratelimit.retry_after_secs".into(),
+            CustomAccessLogField::U64(f64_to_u64_saturating(retry_after_secs.ceil())),
+        );
+        RuleOutcome::Denied { retry_after_secs }
     }
 
-    /// Records a rejection because the bucket is exhausted, and reports it to abuse protection.
-    fn emit_rejection(
+    /// Logs a rejection because the bucket is exhausted.
+    fn log_rejection(
         &self,
-        ctx: &mut HttpContext,
+        ctx: &HttpContext,
         scope: &RuleScope<'_>,
         key: &str,
         fingerprint: &str,
         lookup_key: &str,
-        retry_after: f64,
     ) {
         let config = scope.config;
         let zone_id = scope.zone_id;
@@ -617,35 +634,6 @@ impl RateLimitEngine {
                 trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
             }));
         }
-        ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferric.ratelimit.rejected",
-            attributes: scope.metric_attributes(),
-            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
-            unit: Some("{request}"),
-            description: Some("Requests rejected due to exhausted rate limit buckets."),
-            trace_context: current_event_trace_context(ctx),
-        }));
-
-        Self::report_abuse(ctx, config);
-
-        scope.insert_span_attributes(ctx, "rejected");
-        ctx.get_span_attributes().insert(
-            "ferric.ratelimit.retry_after_secs",
-            TraceAttributeValue::I64(f64_to_i64_saturating(retry_after.ceil())),
-        );
-        let log_fields = custom_access_log_fields(ctx);
-        log_fields.insert(
-            "ferric.ratelimit.result".into(),
-            CustomAccessLogField::String("rejected".into()),
-        );
-        log_fields.insert(
-            "ferric.ratelimit.zone".into(),
-            CustomAccessLogField::String(zone_id.label().to_string()),
-        );
-        log_fields.insert(
-            "ferric.ratelimit.retry_after_secs".into(),
-            CustomAccessLogField::U64(f64_to_u64_saturating(retry_after.ceil())),
-        );
     }
 
     /// Emits an abuse event so that the abuse protection module can track repeated rate limit
@@ -741,33 +729,6 @@ impl RateLimitEngine {
         );
     }
 
-    /// Emit a `rejected` span/metrics for fail-closed backend errors.
-    fn emit_rejected_for_backend_error(ctx: &mut HttpContext, scope: &RuleScope<'_>) {
-        let zone_id = scope.zone_id;
-        let backend_label = scope.backend_label;
-        ctx.events.emit(Event::Metric(MetricEvent {
-            name: "ferric.ratelimit.rejected",
-            attributes: scope.metric_attributes(),
-            measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
-            unit: Some("{request}"),
-            description: Some("Requests rejected due to rate limit backend errors."),
-            trace_context: current_event_trace_context(ctx),
-        }));
-        let sa = ctx.get_span_attributes();
-        sa.insert(
-            "ferric.ratelimit.result",
-            TraceAttributeValue::String("rejected".to_string()),
-        );
-        sa.insert(
-            "ferric.ratelimit.zone",
-            TraceAttributeValue::String(zone_id.label().to_string()),
-        );
-        sa.insert(
-            "ferric.ratelimit.backend",
-            TraceAttributeValue::String(backend_label.to_string()),
-        );
-    }
-
     fn make_response(status: u16, retry_after_secs: f64) -> HttpResponse {
         let retry_after_value = f64_to_u64_saturating(retry_after_secs.ceil().max(1.0));
 
@@ -790,6 +751,9 @@ fn find_rule_backend<'a, V>(
 ) -> Option<&'a V> {
     backends.get(zone_id)?.get(fingerprint)
 }
+
+/// When a client can try again after a denial for a reason other than an empty bucket.
+const RETRY_AFTER_FAILURE_SECS: f64 = 1.0;
 
 /// Unit of the backend error counter, kept out of `emit_backend_error` because a literal
 /// `{error}` next to an `error` binding looks like a missed format argument.

@@ -1160,6 +1160,11 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Rate limits work again soon after a Redis failover**: when the Redis server or a firewall in between went away without closing the connection, Ferron kept waiting on the old connection for up to about 15 minutes, and with `fail_open`, which is the default, all requests passed without a limit. If a check times out and the server then gives no answer for 3 seconds, Ferron now opens a new connection. A Redis that is only slow keeps its connection. All rules on one Redis server now share a connection; before, each rule had its own.
 - **`handle_error` does not use a second token**: a request that a `handle_error` block handled again took two tokens from the bucket of the same `rate_limit`, so clients that ran into errors got a `429` after about half of the allowed requests. It now takes one. A limit that is only in the `handle_error` block still applies.
 - **A second zone in a block is reported**: all `rate_limit` rules of a host use the first `zone` of the block. `ferron doctor` now warns when a rule names another one, which has no effect.
+- **Durations in `bucket_ttl`**: values such as `"10m"` were refused, although the documentation of the directive allows them.
+- **Rate limit settings without effect are errors**: these are arguments of `rate_limit` itself, more than one value for a directive, `key` and `deny_status` without a value, and `timeout 0`, with which every check in Redis failed. A global `rate_limit` with a `zone` is now checked completely.
+- **Every rejected request is recorded**: requests that were refused because of an error of Redis or because all buckets were in use could be missing from `ferric.ratelimit.rejected`, the trace and the access log.
+- **A reload closes unused connections to Redis**: after a change of `rate_limit_backend`, Ferric kept the connection to the old server until a restart. It also drops the buckets of rules that no longer exist.
+- **Equal rules take one token**: a host with the same rule as the global `rate_limit` got only half of its limit, because each request took two tokens from one bucket.
 
 #### Local TLS
 

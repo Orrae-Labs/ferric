@@ -898,3 +898,133 @@ fn every_zone_has_its_own_redis_keys() {
         .collect();
     assert_eq!(keys.len(), buckets.len(), "{keys:?}");
 }
+
+/// The value of a counter, and the result in the span and the access log.
+fn recorded(ctx: &mut HttpContext, recorder: &RecordingSink, counter: &str) -> (usize, String) {
+    let count = recorder
+        .events
+        .lock()
+        .iter()
+        .filter(|event| matches!(event, Event::Metric(metric) if metric.name == counter))
+        .count();
+    let in_span = match ctx.get_span_attributes().get("ferric.ratelimit.result") {
+        Some(TraceAttributeValue::String(result)) => result.clone(),
+        _ => String::new(),
+    };
+    let in_log = match custom_access_log_fields(ctx).get("ferric.ratelimit.result") {
+        Some(CustomAccessLogField::String(result)) => result.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(in_span, in_log);
+    (count, in_span)
+}
+
+// Requirement: metrics, traces and the access log have every denied request, whatever the reason.
+#[tokio::test]
+async fn every_denial_is_recorded() {
+    // The bucket is empty.
+    let limited = make_rate_limit_config(1, 0);
+    // The server is not there, also after a wait for a token.
+    let url = closed_port_url();
+    let unreachable = |throttle| {
+        let backend = make_backend_block("redis", Some(&url), Some(false), None);
+        make_config_with_backend(1, 0, throttle, Some(backend))
+    };
+    for config in [limited, unreachable(false), unreachable(true)] {
+        let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
+        let mut denied = 0;
+        for _ in 0..2 {
+            let recorder = Arc::new(RecordingSink::default());
+            let mut ctx = make_test_context("192.0.2.80:12345", Some(config.clone()));
+            ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
+            if stage.run(&mut ctx).await.unwrap() == StageOutcome::Stop {
+                denied += 1;
+                assert_eq!(
+                    recorded(&mut ctx, &recorder, "ferric.ratelimit.rejected"),
+                    (1, "rejected".to_string())
+                );
+            }
+        }
+        assert!(denied > 0);
+    }
+}
+
+// Requirement: a request that has to wait is recorded as well when the buckets are full.
+#[tokio::test]
+async fn a_denial_at_capacity_is_recorded() {
+    let recorder = Arc::new(RecordingSink::default());
+    let mut ctx = make_test_context("192.0.2.81:12345", None);
+    ctx.events = CompositeEventSink::new(vec![recorder.clone()]);
+    let config = parse_rate_limit_config(&make_rate_limit_config(1, 0)).remove(0);
+    let scope = RuleScope {
+        zone_id: &RateLimitZoneId::Global,
+        config: &config,
+        backend_label: "memory",
+    };
+    RateLimitEngine::deny_at_capacity(&mut ctx, &scope);
+    assert_eq!(
+        recorded(&mut ctx, &recorder, "ferric.ratelimit.rejected"),
+        (1, "rejected".to_string())
+    );
+    assert_eq!(
+        log_summaries(&recorder),
+        ["Rate limit registry at capacity"]
+    );
+}
+
+// Requirement: a request takes one token of a bucket, also when a host outside of the global
+// zone has the same rule as the global configuration.
+#[tokio::test]
+async fn an_equal_global_rule_takes_no_second_token() {
+    let rule = make_rate_limit_config(2, 0).layers[0].clone();
+    let mut config = LayeredConfiguration::new();
+    config.add_layer(Arc::clone(&rule));
+    config.mark_end_of_global_layers();
+    config.add_layer(rule);
+    let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
+    for expected in [
+        StageOutcome::Continue,
+        StageOutcome::Continue,
+        StageOutcome::Stop,
+    ] {
+        let mut ctx = make_test_context("192.0.2.82:12345", Some(config.clone()));
+        assert_eq!(stage.run(&mut ctx).await.unwrap(), expected);
+    }
+}
+
+// Requirement: a new configuration closes the Redis connections and drops the buckets that it
+// does not use, and keeps the others.
+#[test]
+fn a_new_configuration_drops_what_it_does_not_use() {
+    let engine = RateLimitEngine::new();
+    let redis = |url: &str| RedisConfig {
+        url: url.to_string(),
+        key_prefix: String::new(),
+        timeout: Duration::from_millis(200),
+        fail_open: true,
+    };
+    let rule = |rate| parse_rate_limit_config(&make_rate_limit_config(rate, 0)).remove(0);
+    let limits = |rate, url| ConfiguredLimits {
+        rules: vec![rule(rate)],
+        redis: vec![redis(url)],
+    };
+    let use_rule = |rate| {
+        let rule = rule(rate);
+        let fingerprint = RateLimitEngine::rule_fingerprint(&rule);
+        let backend = engine.memory_backend(&rule, &RateLimitZoneId::Global, &fingerprint);
+        backend.try_consume(&["key".to_string()]).unwrap() == RateLimitDecision::Allowed
+    };
+
+    let server = engine.redis_backend(&redis("redis://a")).unwrap();
+    assert!(use_rule(1));
+    engine.retain(&limits(1, "redis://a"));
+    assert!(Arc::ptr_eq(
+        &server,
+        &engine.redis_backend(&redis("redis://a")).unwrap()
+    ));
+    assert!(!use_rule(1), "the bucket is still empty");
+
+    engine.retain(&limits(2, "redis://b"));
+    assert_eq!(Arc::strong_count(&server), 1);
+    assert!(engine.memory_backends.lock().is_empty());
+}

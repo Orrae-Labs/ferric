@@ -89,7 +89,7 @@ pub fn default_profile() -> Vec<Box<dyn ModuleLoader>> {
     vec![
         Box::new(ferric_core::builtin::BuiltinModuleLoader),
         Box::new(ferric_http_server::BasicHttpModuleLoader::default()),
-        Box::new(ferric_http_ratelimit::HttpRateLimitModuleLoader),
+        Box::new(ferric_http_ratelimit::HttpRateLimitModuleLoader::default()),
         Box::new(ferric_http_abuseban::HttpAbuseProtectionModuleLoader),
         Box::new(ferric_http_response::HttpResponseModuleLoader),
         Box::new(ferric_http_rewrite::HttpRewriteModuleLoader),

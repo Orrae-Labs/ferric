@@ -138,35 +138,48 @@ pub(crate) fn parse_backend_config(
     parse_backend_block(children)
 }
 
-/// The Redis servers of a configuration, each once. Empty if there is no rule.
+/// What the rules of a configuration use.
+#[derive(Debug, Default)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) fn redis_configs(config: &ServerConfiguration) -> Vec<RedisConfig> {
+pub(crate) struct ConfiguredLimits {
+    pub rules: Vec<RateLimitConfig>,
+    /// The Redis servers, each once. Empty if there is no rule.
+    pub redis: Vec<RedisConfig>,
+}
+
+/// All rules and Redis servers of a configuration, those of nested blocks too.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn configured_limits(config: &ServerConfiguration) -> ConfiguredLimits {
     let hosts = config.ports.values().flatten().flat_map(|port| &port.hosts);
     let mut blocks: Vec<_> = hosts.map(|(_, block)| block).collect();
     blocks.push(&config.global_config);
 
-    let mut has_rule = false;
-    let mut configs: Vec<RedisConfig> = Vec::new();
+    let mut limits = ConfiguredLimits::default();
     while let Some(block) = blocks.pop() {
         for (name, entries) in block.directives.iter() {
-            has_rule |= name == "rate_limit";
             for children in entries.iter().filter_map(|entry| entry.children.as_ref()) {
-                if name != "rate_limit_backend" {
+                if name == "rate_limit" {
+                    limits.rules.extend(parse_rate_limit_block(children));
+                } else if name != "rate_limit_backend" {
                     blocks.push(children);
                 } else if let BackendConfig::Redis(redis) = parse_backend_block(children)
-                    && !configs
-                        .iter()
-                        .any(|known| known.fingerprint() == redis.fingerprint())
+                    && !limits.redis.contains(&redis)
                 {
-                    configs.push(redis);
+                    limits.redis.push(redis);
                 }
             }
         }
     }
-    if has_rule { configs } else { Vec::new() }
+    if limits.rules.is_empty() {
+        limits.redis.clear();
+    }
+    limits
 }
 
 fn parse_backend_block(block: &ServerConfigurationBlock) -> BackendConfig {
@@ -319,9 +332,6 @@ pub(crate) fn parse_rate_limit_config(
     // rate_limit can appear as:
     // 1. A block: `rate_limit { rate 100; burst 50 }`
     // 2. Multiple blocks (repeatable, like `upstream`)
-    // FIXME: a host that opts out of the global zone still gets the global rules
-    // here, in its own zone. A global rule equal to the host's rule then shares
-    // its bucket, so each request takes two tokens.
     let entries = config.get_entries("rate_limit", true);
 
     for entry in entries {
@@ -515,7 +525,13 @@ mod tests {
     // Requirement: every Redis server that a rule can use is checked once at startup.
     #[test]
     fn all_redis_servers_are_found_once() {
-        let rule = || Some(block(vec![("rate", None, None)]));
+        let rule = || {
+            let mut rule = block(vec![("rate", None, None)]);
+            for entry in Arc::make_mut(&mut rule.directives).values_mut().flatten() {
+                entry.args = vec![ServerConfigurationValue::Number(7, None)];
+            }
+            Some(rule)
+        };
         let location = |name| Some(block(vec![("rate_limit_backend", None, Some(redis(name)))]));
         let host = |rule| {
             let host = block(vec![
@@ -536,12 +552,14 @@ mod tests {
             )])),
             ports: std::iter::once(("http".to_string(), vec![host(rule())])).collect(),
         };
-        let mut urls: Vec<_> = redis_configs(&config).into_iter().map(|c| c.url).collect();
+        let limits = configured_limits(&config);
+        assert_eq!(limits.rules.len(), 1);
+        let mut urls: Vec<_> = limits.redis.into_iter().map(|c| c.url).collect();
         urls.sort_unstable();
         assert_eq!(urls, ["redis://a", "redis://b"]);
 
         // Without a rule, no request needs the server.
         config.ports.clear();
-        assert_eq!(redis_configs(&config), []);
+        assert_eq!(configured_limits(&config).redis, []);
     }
 }

@@ -2,7 +2,9 @@ use ferric_core::config::validator::{
     ConfigurationValidationError, ConfigurationValidator, ConfigurationValidatorContext,
     ConfigurationValidatorDiagnosticKind, entry_span, first_entry_span,
 };
-use ferric_core::config::{ServerConfigurationBlock, ServerConfigurationDirectiveEntry};
+use ferric_core::config::{
+    ServerConfigurationBlock, ServerConfigurationDirectiveEntry, ServerConfigurationValue,
+};
 
 use crate::config::BackendType;
 use crate::key_extractor::KeyExtractor;
@@ -10,20 +12,8 @@ use crate::key_extractor::KeyExtractor;
 /// Directives allowed inside a `rate_limit_backend { ... }` block.
 const BACKEND_DIRECTIVES: &[&str] = &["type", "url", "key_prefix", "timeout", "fail_open"];
 
-/// Directives allowed inside a global `rate_limit { ... }` block (no zone definitions).
-const GLOBAL_RATE_LIMIT_DIRECTIVES: &[&str] = &[
-    "rate",
-    "burst",
-    "key",
-    "deny_status",
-    "bucket_ttl",
-    "max_buckets",
-    "throttle",
-    "log_rejections",
-];
-
-/// Directives allowed inside a host-level `rate_limit { ... }` block.
-const HOST_RATE_LIMIT_DIRECTIVES: &[&str] = &[
+/// Directives allowed inside a `rate_limit { ... }` block.
+const RATE_LIMIT_DIRECTIVES: &[&str] = &[
     "rate",
     "burst",
     "key",
@@ -60,10 +50,20 @@ impl ConfigurationValidator for RateLimitValidator {
                     )
                     .with_span(entry_span(entry)));
                 };
-                if is_global {
-                    Self::validate_global_rate_limit_block(children, ctx)?;
+                if !entry.args.is_empty() {
+                    return Err(ConfigurationValidationError::from(
+                        "Invalid `rate_limit` - expected no arguments, only a block",
+                    )
+                    .with_span(entry_span(entry)));
+                }
+                // A global block with nothing but a zone only names it for the hosts.
+                let is_zone_name = is_global
+                    && children.directives.contains_key("zone")
+                    && children.directives.len() == 1;
+                if is_zone_name {
+                    Self::validate_zone_reference(children, &mut SeenDirectives::new())?;
                 } else {
-                    Self::validate_host_rate_limit_block(children, ctx)?;
+                    Self::validate_rate_limit_block(children, ctx)?;
                 }
             }
             if !is_global {
@@ -116,6 +116,24 @@ fn warn_about_unused_zone(
             entry_span(entry),
         );
     }
+}
+
+/// The only argument of `entry`.
+///
+/// # Errors
+///
+/// Returns an error for no argument and for several.
+fn single_argument<'entry>(
+    entry: &'entry ServerConfigurationDirectiveEntry,
+    name: &str,
+) -> Result<&'entry ServerConfigurationValue, ConfigurationValidationError> {
+    let [value] = entry.args.as_slice() else {
+        return Err(ConfigurationValidationError::from(format!(
+            "Invalid `{name}` - expected exactly one value"
+        ))
+        .with_span(entry_span(entry)));
+    };
+    Ok(value)
 }
 
 /// Directive names seen in a block, for the unused-subdirective check.
@@ -186,12 +204,7 @@ impl RateLimitValidator {
         if let Some(entries) = block.directives.get("type") {
             sub.insert("type".to_string());
             for entry in entries {
-                let value = entry.args.first().ok_or_else(|| {
-                    ConfigurationValidationError::from(
-                        "Invalid `type` — must be one of: memory, redis",
-                    )
-                    .with_span(entry_span(entry))
-                })?;
+                let value = single_argument(entry, "type")?;
                 let type_name = value.as_str().ok_or_else(|| {
                     ConfigurationValidationError::from("Invalid `type` — must be a string value")
                         .with_span(entry_span(entry))
@@ -271,8 +284,8 @@ impl RateLimitValidator {
     ///
     /// # Errors
     ///
-    /// Returns an error if a `timeout` entry is neither a non-negative number of
-    /// milliseconds nor a duration.
+    /// Returns an error if a `timeout` entry is neither a positive number of
+    /// milliseconds nor a duration above zero.
     fn validate_backend_timeout(
         block: &ServerConfigurationBlock,
         sub: &mut SeenDirectives,
@@ -282,19 +295,19 @@ impl RateLimitValidator {
         };
         sub.insert("timeout".to_string());
         for entry in entries {
-            let value = entry.args.first().ok_or_else(|| {
-                ConfigurationValidationError::from(
-                    "Invalid `timeout` — must be milliseconds (like 200) or a duration (like \"2s\")",
-                )
-                .with_span(entry_span(entry))
-            })?;
+            let value = single_argument(entry, "timeout")?;
             // Plain numbers are milliseconds; otherwise use shared duration parser.
-            let valid = value
-                .as_number()
-                .map_or_else(|| value.as_duration().is_some(), |n| n >= 0);
+            let valid = value.as_number().map_or_else(
+                || {
+                    value
+                        .as_duration()
+                        .is_some_and(|timeout| !timeout.is_zero())
+                },
+                |millis| millis > 0,
+            );
             if !valid {
                 return Err(ConfigurationValidationError::from(
-                    "Invalid `timeout` — must be milliseconds (like 200) or a duration (like \"2s\")",
+                    "Invalid `timeout` — must be positive: milliseconds (like 200) or a duration (like \"2s\")",
                 )
                 .with_span(entry_span(entry)));
             }
@@ -306,7 +319,7 @@ impl RateLimitValidator {
     ///
     /// # Errors
     ///
-    /// Returns an error if an entry has a first argument that is not a boolean.
+    /// Returns an error if an entry has another argument or several.
     fn validate_optional_boolean(
         block: &ServerConfigurationBlock,
         sub: &mut SeenDirectives,
@@ -317,13 +330,10 @@ impl RateLimitValidator {
         };
         sub.insert(name.to_string());
         for entry in entries {
-            if !entry.args.is_empty()
-                && entry
-                    .args
-                    .first()
-                    .and_then(ferric_core::config::ServerConfigurationValue::as_boolean)
-                    .is_none()
-            {
+            if !matches!(
+                entry.args.as_slice(),
+                [] | [ServerConfigurationValue::Boolean(..)]
+            ) {
                 return Err(ConfigurationValidationError::from(format!(
                     "Invalid `{name}` — expected a boolean value"
                 ))
@@ -335,60 +345,14 @@ impl RateLimitValidator {
 }
 
 impl RateLimitValidator {
-    /// Validate a global `rate_limit` block.
-    ///
-    /// Global blocks can either:
-    /// 1. Define rate limit rules (all hosts share a global zone)
-    /// 2. Define named zones (hosts reference them with `zone "name"`)
-    fn validate_global_rate_limit_block(
-        block: &ServerConfigurationBlock,
-        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ConfigurationValidationError> {
-        if let Some(entries) = block.directives.get("zone") {
-            for entry in entries {
-                if entry.args.len() != 1 {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid `zone` — expected exactly one string argument (the zone name)",
-                    )
-                    .with_span(entry_span(entry)));
-                }
-                if entry.args.first().and_then(|v| v.as_str()).is_none() {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid `zone` — expected a string value",
-                    )
-                    .with_span(entry_span(entry)));
-                }
-                if entry.children.is_some() {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid `zone` — zone definition should not have a nested block",
-                    )
-                    .with_span(entry_span(entry)));
-                }
-            }
-        } else {
-            // Global rate limit rules: validate like a host block
-            Self::validate_rate_limit_block(block, ctx, GLOBAL_RATE_LIMIT_DIRECTIVES)?;
-        }
-
-        Ok(())
-    }
-
-    fn validate_host_rate_limit_block(
-        block: &ServerConfigurationBlock,
-        ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
-    ) -> Result<(), ConfigurationValidationError> {
-        Self::validate_rate_limit_block(block, ctx, HOST_RATE_LIMIT_DIRECTIVES)
-    }
-
     fn validate_rate_limit_block(
         block: &ServerConfigurationBlock,
         ctx: &mut ferric_core::config::validator::ConfigurationValidatorContext,
-        allowed_directives: &[&str],
     ) -> Result<(), ConfigurationValidationError> {
         let mut sub = SeenDirectives::new();
 
         for directive_name in block.directives.keys() {
-            if !allowed_directives.contains(&directive_name.as_str()) {
+            if !RATE_LIMIT_DIRECTIVES.contains(&directive_name.as_str()) {
                 return Err(ConfigurationValidationError::from(format!(
                     "Invalid `{directive_name}` — unknown directive in rate_limit block"
                 ))
@@ -410,7 +374,7 @@ impl RateLimitValidator {
         Self::validate_number_directive(block, &mut sub, "burst", 0)?;
         Self::validate_key(block, ctx, &mut sub)?;
         Self::validate_deny_status(block, &mut sub)?;
-        Self::validate_number_directive(block, &mut sub, "bucket_ttl", 1)?;
+        Self::validate_bucket_ttl(block, &mut sub)?;
         Self::validate_number_directive(block, &mut sub, "max_buckets", 1)?;
         Self::validate_optional_boolean(block, &mut sub, "throttle")?;
         Self::validate_optional_boolean(block, &mut sub, "log_rejections")?;
@@ -440,29 +404,26 @@ impl RateLimitValidator {
         };
         sub.insert("key".to_string());
         for entry in entries {
-            if let Some(value) = entry.args.first() {
-                let key_str = value.as_str().ok_or_else(|| {
-                    ConfigurationValidationError::from("Invalid `key` — must be a string value")
-                        .with_span(entry_span(entry))
-                })?;
-                let Some(key) = KeyExtractor::parse(key_str) else {
-                    return Err(ConfigurationValidationError::from(format!(
-                        "Invalid `key` — must be one of: remote_address, uri, request.header.<name> (got '{key_str}')"
-                    ))
-                    .with_span(entry_span(entry)));
-                };
-                if let KeyExtractor::Header(name) = key
-                    && [http::header::FORWARDED.as_str(), "x-forwarded-for"]
-                        .contains(&name.as_str())
-                {
-                    ctx.diagnostics.push(ctx.create_diagnostic(
-                        ConfigurationValidatorDiagnosticKind::SecurityWarning,
-                        format!(
-                            "`key {key_str}` limits by the text of the header, which clients can choose and in which a proxy can add the same line for all of them; use `client_ip_from_header` and `key remote_address` instead"
-                        ),
-                        entry_span(entry),
-                    ));
-                }
+            let key_str = single_argument(entry, "key")?.as_str().ok_or_else(|| {
+                ConfigurationValidationError::from("Invalid `key` — must be a string value")
+                    .with_span(entry_span(entry))
+            })?;
+            let Some(key) = KeyExtractor::parse(key_str) else {
+                return Err(ConfigurationValidationError::from(format!(
+                    "Invalid `key` — must be one of: remote_address, uri, request.header.<name> (got '{key_str}')"
+                ))
+                .with_span(entry_span(entry)));
+            };
+            if let KeyExtractor::Header(name) = key
+                && [http::header::FORWARDED.as_str(), "x-forwarded-for"].contains(&name.as_str())
+            {
+                ctx.diagnostics.push(ctx.create_diagnostic(
+                    ConfigurationValidatorDiagnosticKind::SecurityWarning,
+                    format!(
+                        "`key {key_str}` limits by the text of the header, which clients can choose and in which a proxy can add the same line for all of them; use `client_ip_from_header` and `key remote_address` instead"
+                    ),
+                    entry_span(entry),
+                ));
             }
         }
         Ok(())
@@ -482,25 +443,43 @@ impl RateLimitValidator {
         };
         sub.insert("deny_status".to_string());
         for entry in entries {
-            if let Some(value) = entry.args.first() {
-                let n = value.as_number().ok_or_else(|| {
-                    ConfigurationValidationError::from(
-                        "Invalid `deny_status` — must be an integer value",
-                    )
-                    .with_span(entry_span(entry))
-                })?;
-                if !(100..=599).contains(&n) {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid `deny_status` — must be a valid HTTP status code (100-599)",
-                    )
-                    .with_span(entry_span(entry)));
-                }
+            let status = single_argument(entry, "deny_status")?.as_number();
+            if !status.is_some_and(|status| (100..=599).contains(&status)) {
+                return Err(ConfigurationValidationError::from(
+                    "Invalid `deny_status` — must be a valid HTTP status code (100-599)",
+                )
+                .with_span(entry_span(entry)));
             }
         }
         Ok(())
     }
 
-    /// Validate a host-level `zone` reference.
+    /// Validate the `bucket_ttl` directive of a `rate_limit` block.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an entry is not one duration of at least a second.
+    fn validate_bucket_ttl(
+        block: &ServerConfigurationBlock,
+        sub: &mut SeenDirectives,
+    ) -> Result<(), ConfigurationValidationError> {
+        let Some(entries) = block.directives.get("bucket_ttl") else {
+            return Ok(());
+        };
+        sub.insert("bucket_ttl".to_string());
+        for entry in entries {
+            let ttl = single_argument(entry, "bucket_ttl")?.as_duration();
+            if ttl.is_none_or(|ttl| ttl.as_secs() == 0) {
+                return Err(ConfigurationValidationError::from(
+                    "Invalid `bucket_ttl` - must be at least 1 second (like 600 or \"10m\")",
+                )
+                .with_span(entry_span(entry)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate the `zone` directive of a `rate_limit` block.
     ///
     /// # Errors
     ///
@@ -557,19 +536,13 @@ impl RateLimitValidator {
         Ok(())
     }
 
-    /// Validate that an entry has exactly one number argument >= `min_value`.
+    /// Validate that an entry has exactly one number argument >= `min`.
     fn validate_number_entry(
         entry: &ServerConfigurationDirectiveEntry,
         name: &str,
         min: i64,
     ) -> Result<(), ConfigurationValidationError> {
-        let value = entry.args.first().ok_or_else(|| {
-            ConfigurationValidationError::from(format!(
-                "Invalid `{name}` — must be an integer value"
-            ))
-            .with_span(entry_span(entry))
-        })?;
-        let n = value.as_number().ok_or_else(|| {
+        let n = single_argument(entry, name)?.as_number().ok_or_else(|| {
             ConfigurationValidationError::from(format!(
                 "Invalid `{name}` — must be an integer value"
             ))
@@ -588,7 +561,6 @@ impl RateLimitValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferric_core::config::ServerConfigurationValue;
     use rustc_hash::FxHashMap;
 
     fn block(
@@ -707,6 +679,83 @@ mod tests {
         }
     }
 
+    /// A `rate_limit` block with these directives.
+    fn rule(directives: &[(&str, &[ServerConfigurationValue])]) -> ServerConfigurationBlock {
+        let directives = directives.iter().map(|(name, args)| {
+            let entry = ServerConfigurationDirectiveEntry {
+                args: args.to_vec(),
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            ((*name).to_string(), vec![entry])
+        });
+        let children = ServerConfigurationBlock {
+            directives: std::sync::Arc::new(directives.collect()),
+            ..ServerConfigurationBlock::default()
+        };
+        block("rate_limit", vec![], Some(children))
+    }
+
+    // Requirement: a value that Ferric would ignore or replace is an error, in a global block
+    // with a zone as well.
+    #[test]
+    fn every_directive_takes_one_usable_value() {
+        let number = |number| ServerConfigurationValue::Number(number, None);
+        let string = |text: &str| ServerConfigurationValue::String(text.to_string(), None);
+        let is_on = || ServerConfigurationValue::Boolean(true, None);
+        for (name, args, is_valid) in [
+            ("burst", vec![number(5)], true),
+            ("burst", vec![number(5), number(6)], false),
+            ("bucket_ttl", vec![number(600)], true),
+            ("bucket_ttl", vec![string("10m")], true),
+            ("bucket_ttl", vec![string("soon")], false),
+            ("bucket_ttl", vec![number(0)], false),
+            ("key", vec![], false),
+            ("key", vec![string("uri"), string("uri")], false),
+            ("deny_status", vec![], false),
+            ("deny_status", vec![number(9999)], false),
+            ("deny_status", vec![number(503)], true),
+            ("throttle", vec![], true),
+            ("throttle", vec![is_on(), is_on()], false),
+            ("unknown", vec![], false),
+        ] {
+            let rate = [number(1)];
+            let zone = [string("a")];
+            let without_zone = rule(&[("rate", &rate), (name, &args)]);
+            let with_zone = rule(&[("rate", &rate), ("zone", &zone), (name, &args)]);
+            for config in [without_zone, with_zone] {
+                for is_global in [false, true] {
+                    let result = validate(&config, is_global);
+                    assert_eq!(result.is_ok(), is_valid, "{name} {args:?} {result:?}");
+                }
+            }
+        }
+        // Only a global block can name a zone without a rule.
+        let zone = rule(&[("zone", &[string("a")])]);
+        assert!(validate(&zone, true).is_ok());
+        assert!(validate(&zone, false).is_err());
+        let zone_without_rate = rule(&[("zone", &[string("a")]), ("burst", &[number(5)])]);
+        assert!(validate(&zone_without_rate, true).is_err());
+    }
+
+    // Requirement: a timeout of zero would make every check fail.
+    #[test]
+    fn a_backend_timeout_is_positive() {
+        let number = |number| ServerConfigurationValue::Number(number, None);
+        let string = |text: &str| ServerConfigurationValue::String(text.to_string(), None);
+        for (args, is_valid) in [
+            (vec![number(200)], true),
+            (vec![string("2s")], true),
+            (vec![number(0)], false),
+            (vec![string("0s")], false),
+            (vec![number(200), number(300)], false),
+            (vec![], false),
+        ] {
+            let children = block("timeout", args.clone(), None);
+            let config = block("rate_limit_backend", vec![], Some(children));
+            assert_eq!(validate(&config, true).is_ok(), is_valid, "{args:?}");
+        }
+    }
+
     #[test]
     fn rate_limit_needs_a_block() {
         let number = ServerConfigurationValue::Number(100, None);
@@ -716,8 +765,10 @@ mod tests {
                 assert!(error.contains("`rate_limit`"), "{error}");
             }
             let rate = block("rate", vec![number.clone()], None);
-            let config = block("rate_limit", vec![], Some(rate));
+            let config = block("rate_limit", vec![], Some(rate.clone()));
             assert_eq!(validate(&config, is_global), Ok(()));
+            let config = block("rate_limit", vec![number.clone()], Some(rate));
+            assert!(validate(&config, is_global).is_err());
         }
     }
 

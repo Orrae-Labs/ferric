@@ -158,6 +158,10 @@ pub(super) fn try_consume_all(
     Ok(())
 }
 
+/// The longest single sleep. The wait for a bucket without a refill has no end, which is no
+/// `Duration`.
+const MAX_SLEEP_SECS: f64 = 3600.0;
+
 /// Takes a token from each bucket, and waits until all of them have one. Returns `true` if
 /// throttled.
 #[expect(
@@ -168,13 +172,8 @@ pub(super) async fn consume_all(buckets: &[ConcurrentTokenBucket]) -> bool {
     let mut throttled = false;
     while let Err(shortage) = try_consume_all(buckets, Instant::now()) {
         throttled = true;
-        if !shortage.wait_secs.is_finite() {
-            // FIXME: with a zero refill rate this reports a throttled success
-            // without taking a token. The stage never gets here because its
-            // rates are `NonZeroU64`, but the bucket accepts a zero rate.
-            break;
-        }
-        sleep_for_throttle(std::time::Duration::from_secs_f64(shortage.wait_secs)).await;
+        let wait_secs = shortage.wait_secs.min(MAX_SLEEP_SECS);
+        sleep_for_throttle(std::time::Duration::from_secs_f64(wait_secs)).await;
     }
     throttled
 }
@@ -191,6 +190,16 @@ mod tests {
             (actual - expected).abs() < 1e-9,
             "expected {expected}, got {actual}"
         );
+    }
+
+    // Requirement: a throttled request passes only with a token.
+    #[tokio::test]
+    async fn a_bucket_without_refill_never_passes_a_throttled_request() {
+        let bucket = ConcurrentTokenBucket::new(1, 0.0, Instant::now());
+        let buckets = [bucket];
+        assert!(!consume_all(&buckets).await);
+        let refused = tokio::time::timeout(Duration::from_millis(20), consume_all(&buckets));
+        assert!(refused.await.is_err());
     }
 
     #[test]

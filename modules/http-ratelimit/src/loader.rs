@@ -8,12 +8,15 @@ use ferric_core::registry::RegistryBuilder;
 
 use crate::backends::check;
 use crate::backends::runtime::capture_secondary_handle;
-use crate::config::{RedisConfig, redis_configs};
+use crate::config::{RedisConfig, configured_limits};
 use crate::stage::{RateLimitEngine, RateLimitStage};
 use crate::validator::RateLimitValidator;
 
 #[derive(Default)]
-pub struct HttpRateLimitModuleLoader;
+pub struct HttpRateLimitModuleLoader {
+    /// Shared with the stages, which stay the same when a configuration is loaded.
+    engine: Arc<RateLimitEngine>,
+}
 
 /// Runtime module that captures the secondary Tokio handle for Redis I/O, and
 /// checks the Redis servers.
@@ -72,7 +75,7 @@ impl ModuleLoader for HttpRateLimitModuleLoader {
     }
 
     fn register_stages(&mut self, registry: RegistryBuilder) -> RegistryBuilder {
-        let engine = Arc::new(RateLimitEngine::new());
+        let engine = Arc::clone(&self.engine);
         registry.with_stage::<ferric_http::HttpContext, _>(move || {
             Arc::new(RateLimitStage::new(engine.clone()))
         })
@@ -84,8 +87,10 @@ impl ModuleLoader for HttpRateLimitModuleLoader {
         modules: &mut Vec<Arc<dyn ferric_core::Module>>,
         config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let limits = configured_limits(&config);
+        self.engine.retain(&limits);
         modules.push(Arc::new(HttpRateLimitModule {
-            redis_configs: redis_configs(&config),
+            redis_configs: limits.redis,
         }));
         Ok(())
     }
@@ -267,7 +272,7 @@ fn register_backend_directives(registry: &mut ferric_core::directives::Directive
         .register(
             Directive {
                 name: "timeout",
-                usage: "timeout <duration>",
+                usage: "timeout <milliseconds>|<duration>",
                 description: "This directive sets the per-request timeout for Redis operations.",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
