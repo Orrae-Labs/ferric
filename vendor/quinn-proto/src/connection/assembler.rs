@@ -6,7 +6,7 @@ use std::{
 
 use bytes::{Buf, Bytes, BytesMut};
 
-use crate::range_set::RangeSet;
+use crate::{cast::to_usize, range_set::RangeSet};
 
 /// Helper to assemble unordered stream frames into an ordered stream
 #[derive(Debug, Default)]
@@ -74,7 +74,7 @@ impl Assembler {
                 }
 
                 // Determine `start` and `len` of the slice of useful data in chunk
-                let start = (self.bytes_read - chunk.offset) as usize;
+                let start = to_usize(self.bytes_read - chunk.offset);
                 if start > 0 {
                     chunk.bytes.advance(start);
                     chunk.offset += start as u64;
@@ -169,7 +169,7 @@ impl Assembler {
                 if duplicate.start > offset {
                     let buffer = Buffer::new(
                         offset,
-                        bytes.split_to((duplicate.start - offset) as usize),
+                        bytes.split_to(to_usize(duplicate.start - offset)),
                         allocation_size,
                     );
                     self.buffered += buffer.bytes.len();
@@ -177,17 +177,16 @@ impl Assembler {
                     self.data.push(buffer);
                     offset = duplicate.start;
                 }
-                bytes.advance((duplicate.end - offset) as usize);
+                bytes.advance(to_usize(duplicate.end - offset));
                 offset = duplicate.end;
             }
         } else if offset < self.bytes_read {
             if (offset + bytes.len() as u64) <= self.bytes_read {
                 return Ok(());
-            } else {
-                let diff = self.bytes_read - offset;
-                offset += diff;
-                bytes.advance(diff as usize);
             }
+            let diff = self.bytes_read - offset;
+            offset += diff;
+            bytes.advance(to_usize(diff));
         }
 
         // No early return when empty: the dedup loop above may already have pushed chunks.
@@ -201,7 +200,7 @@ impl Assembler {
         // `self.end - self.bytes_read` as an upper bound of buffered unique
         // bytes. This will cause a defragmentation if the amount of duplicate
         // bytes exceedes a proportion of the receive window size.
-        let buffered = self.buffered.min((self.end - self.bytes_read) as usize);
+        let buffered = self.buffered.min(to_usize(self.end - self.bytes_read));
         let over_allocation = self.allocated - buffered;
         // Rationale: on the one hand, we want to defragment rarely, ideally never
         // in non-pathological scenarios. However, a pathological or malicious
@@ -286,7 +285,7 @@ impl Buffer {
 
     /// Discards data before `offset` and flags `self` as defragmented if it has good utilization
     fn try_mark_defragment(&mut self, offset: u64) {
-        let duplicate = offset.saturating_sub(self.offset) as usize;
+        let duplicate = to_usize(offset.saturating_sub(self.offset));
         self.offset = self.offset.max(offset);
         if duplicate >= self.bytes.len() {
             // All bytes are duplicate

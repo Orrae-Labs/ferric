@@ -3,6 +3,7 @@ use std::cmp;
 use std::sync::Arc;
 
 use super::{BASE_DATAGRAM_SIZE, Controller, ControllerFactory};
+use crate::cast::{from_f64, to_f64};
 use crate::connection::RttEstimator;
 use crate::{Duration, Instant};
 
@@ -35,25 +36,25 @@ pub(super) struct State {
 impl State {
     // K = cbrt(w_max * (1 - beta_cubic) / C) (Eq. 2)
     fn cubic_k(&self, max_datagram_size: u64) -> f64 {
-        let w_max = self.w_max / max_datagram_size as f64;
+        let w_max = self.w_max / to_f64(max_datagram_size);
         (w_max * (1.0 - BETA_CUBIC) / C).cbrt()
     }
 
     // W_cubic(t) = C * (t - K)^3 - w_max (Eq. 1)
     fn w_cubic(&self, t: Duration, max_datagram_size: u64) -> f64 {
-        let w_max = self.w_max / max_datagram_size as f64;
+        let w_max = self.w_max / to_f64(max_datagram_size);
 
-        C.mul_add((t.as_secs_f64() - self.k).powi(3), w_max) * max_datagram_size as f64
+        C.mul_add((t.as_secs_f64() - self.k).powi(3), w_max) * to_f64(max_datagram_size)
     }
 
     // W_est(t) = w_max * beta_cubic + 3 * (1 - beta_cubic) / (1 + beta_cubic) *
     // (t / RTT) (Eq. 4)
     fn w_est(&self, t: Duration, rtt: Duration, max_datagram_size: u64) -> f64 {
-        let w_max = self.w_max / max_datagram_size as f64;
+        let w_max = self.w_max / to_f64(max_datagram_size);
         w_max.mul_add(
             BETA_CUBIC,
             3.0 * (1.0 - BETA_CUBIC) / (1.0 + BETA_CUBIC) * t.as_secs_f64() / rtt.as_secs_f64(),
-        ) * max_datagram_size as f64
+        ) * to_f64(max_datagram_size)
     }
 }
 
@@ -69,7 +70,7 @@ pub struct Cubic {
     /// The time when QUIC first detects a loss, causing it to enter recovery. When a packet sent
     /// after this time is acknowledged, QUIC exits recovery.
     recovery_start_time: Option<Instant>,
-    cubic_state: State,
+    state: State,
     current_mtu: u64,
 }
 
@@ -82,7 +83,7 @@ impl Cubic {
             ssthresh: u64::MAX,
             recovery_start_time: None,
             config,
-            cubic_state: Default::default(),
+            state: State::default(),
             current_mtu: u64::from(current_mtu),
         }
     }
@@ -114,52 +115,50 @@ impl Controller for Cubic {
             self.window += bytes;
         } else {
             // Congestion avoidance.
-            let ca_start_time;
-
-            if let Some(t) = self.recovery_start_time {
-                ca_start_time = t
+            let ca_start_time = if let Some(t) = self.recovery_start_time {
+                t
             } else {
                 // When we come here without congestion_event() triggered,
                 // initialize congestion_recovery_start_time, w_max and k.
-                ca_start_time = now;
                 self.recovery_start_time = Some(now);
 
-                self.cubic_state.w_max = self.window as f64;
-                self.cubic_state.k = 0.0;
-            }
+                self.state.w_max = to_f64(self.window);
+                self.state.k = 0.0;
+                now
+            };
 
             let t = now - ca_start_time;
 
             // w_cubic(t + rtt)
-            let w_cubic = self.cubic_state.w_cubic(t + rtt.get(), self.current_mtu);
+            let w_cubic = self.state.w_cubic(t + rtt.get(), self.current_mtu);
 
             // w_est(t)
-            let w_est = self.cubic_state.w_est(t, rtt.get(), self.current_mtu);
+            let w_est = self.state.w_est(t, rtt.get(), self.current_mtu);
 
             let mut cubic_cwnd = self.window;
 
             if w_cubic < w_est {
                 // TCP friendly region.
-                cubic_cwnd = cmp::max(cubic_cwnd, w_est as u64);
-            } else if cubic_cwnd < w_cubic as u64 {
+                cubic_cwnd = cmp::max(cubic_cwnd, from_f64(w_est));
+            } else if cubic_cwnd < from_f64(w_cubic) {
                 // Concave region or convex region use same increment.
                 let cubic_inc =
-                    (w_cubic - cubic_cwnd as f64) / cubic_cwnd as f64 * self.current_mtu as f64;
+                    (w_cubic - to_f64(cubic_cwnd)) / to_f64(cubic_cwnd) * to_f64(self.current_mtu);
 
                 // w_cubic grows cubically with the time since the last congestion
                 // event and can exceed `u64::MAX` after a long lossless period.
-                cubic_cwnd = cubic_cwnd.saturating_add(cubic_inc as u64);
+                cubic_cwnd = cubic_cwnd.saturating_add(from_f64(cubic_inc));
             }
 
             // Update the increment and increase cwnd by MSS.
-            self.cubic_state.cwnd_inc += cubic_cwnd - self.window;
+            self.state.cwnd_inc += cubic_cwnd - self.window;
 
             // cwnd_inc can be more than 1 MSS in the late stage of max probing.
             // however RFC9002 §7.3.3 (Congestion Avoidance) limits
             // the increase of cwnd to 1 max_datagram_size per cwnd acknowledged.
-            if self.cubic_state.cwnd_inc >= self.current_mtu {
+            if self.state.cwnd_inc >= self.current_mtu {
                 self.window += self.current_mtu;
-                self.cubic_state.cwnd_inc = 0;
+                self.state.cwnd_inc = 0;
             }
         }
     }
@@ -179,35 +178,35 @@ impl Controller for Cubic {
         }
 
         self.recovery_start_time = Some(now);
-        let window = self.window as f64;
+        let window = to_f64(self.window);
 
         // Fast convergence lowers W_max first; the 0.7 loss reduction still
         // applies to the old window, not to that already-reduced W_max.
         // https://www.rfc-editor.org/rfc/rfc9438.html#section-4.7
         // https://www.rfc-editor.org/rfc/rfc9438.html#section-4.6
-        if window < self.cubic_state.w_max {
-            self.cubic_state.w_max = window * (1.0 + BETA_CUBIC) / 2.0;
+        if window < self.state.w_max {
+            self.state.w_max = window * (1.0 + BETA_CUBIC) / 2.0;
         } else {
-            self.cubic_state.w_max = window;
+            self.state.w_max = window;
         }
 
-        self.ssthresh = cmp::max((window * BETA_CUBIC) as u64, self.minimum_window());
+        self.ssthresh = cmp::max(from_f64(window * BETA_CUBIC), self.minimum_window());
         self.window = self.ssthresh;
-        self.cubic_state.k = self.cubic_state.cubic_k(self.current_mtu);
+        self.state.k = self.state.cubic_k(self.current_mtu);
 
-        self.cubic_state.cwnd_inc = (self.cubic_state.cwnd_inc as f64 * BETA_CUBIC) as u64;
+        self.state.cwnd_inc = from_f64(to_f64(self.state.cwnd_inc) * BETA_CUBIC);
 
         if is_persistent_congestion {
             self.recovery_start_time = None;
-            self.cubic_state.w_max = self.window as f64;
+            self.state.w_max = to_f64(self.window);
 
             // 4.7 Timeout - reduce ssthresh based on BETA_CUBIC
             self.ssthresh = cmp::max(
-                (self.window as f64 * BETA_CUBIC) as u64,
+                from_f64(to_f64(self.window) * BETA_CUBIC),
                 self.minimum_window(),
             );
 
-            self.cubic_state.cwnd_inc = 0;
+            self.state.cwnd_inc = 0;
 
             self.window = self.minimum_window();
         }
@@ -269,24 +268,24 @@ impl ControllerFactory for CubicConfig {
 mod tests {
     use super::*;
 
+    /// [`BASE_DATAGRAM_SIZE`]
+    const MTU: u16 = 1200;
+
     #[test]
     fn fast_convergence_reduces_w_max_without_double_reducing_window() {
         let now = Instant::now();
         let config = Arc::new(CubicConfig::default());
-        let mut cubic = Cubic::new(config, now, BASE_DATAGRAM_SIZE as u16);
+        let mut cubic = Cubic::new(config, now, MTU);
         let window = 8 * BASE_DATAGRAM_SIZE;
 
         cubic.window = window;
         cubic.ssthresh = window;
-        cubic.cubic_state.w_max = 12.0 * BASE_DATAGRAM_SIZE as f64;
+        cubic.state.w_max = 12.0 * to_f64(BASE_DATAGRAM_SIZE);
 
         cubic.on_congestion_event(now, now + Duration::from_millis(1), false, 0);
 
-        assert_eq!(
-            cubic.cubic_state.w_max,
-            window as f64 * (1.0 + BETA_CUBIC) / 2.0
-        );
-        assert_eq!(cubic.ssthresh, (window as f64 * BETA_CUBIC) as u64);
+        assert_eq!(cubic.state.w_max, to_f64(window) * (1.0 + BETA_CUBIC) / 2.0);
+        assert_eq!(cubic.ssthresh, from_f64(to_f64(window) * BETA_CUBIC));
         assert_eq!(cubic.window, cubic.ssthresh);
     }
 
@@ -295,7 +294,7 @@ mod tests {
         let now = Instant::now();
         let rtt = RttEstimator::new(Duration::from_millis(100));
         let config = Arc::new(CubicConfig::default());
-        let mut cubic = Cubic::new(config, now, BASE_DATAGRAM_SIZE as u16);
+        let mut cubic = Cubic::new(config, now, MTU);
 
         // Put CUBIC directly into congestion avoidance.
         cubic.ssthresh = cubic.window;

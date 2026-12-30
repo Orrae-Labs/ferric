@@ -4,7 +4,7 @@
 
 use std::ops::{Index, IndexMut};
 
-use crate::{Dir, Side, packet::SpaceId};
+use crate::{Dir, packet::SpaceId};
 
 /// One value for each direction of streams
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
@@ -28,32 +28,6 @@ impl<T> IndexMut<Dir> for PerDir<T> {
         match dir {
             Dir::Bi => &mut self.bi,
             Dir::Uni => &mut self.uni,
-        }
-    }
-}
-
-/// One value for each side of a connection
-#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
-pub(crate) struct PerSide<T> {
-    pub(crate) client: T,
-    pub(crate) server: T,
-}
-
-impl<T> Index<Side> for PerSide<T> {
-    type Output = T;
-    fn index(&self, side: Side) -> &T {
-        match side {
-            Side::Client => &self.client,
-            Side::Server => &self.server,
-        }
-    }
-}
-
-impl<T> IndexMut<Side> for PerSide<T> {
-    fn index_mut(&mut self, side: Side) -> &mut T {
-        match side {
-            Side::Client => &mut self.client,
-            Side::Server => &mut self.server,
         }
     }
 }

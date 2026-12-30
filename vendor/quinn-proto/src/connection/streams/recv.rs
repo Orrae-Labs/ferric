@@ -111,7 +111,7 @@ impl Recv {
     /// `false` the new window should only be transmitted if a previous transmission
     /// had failed.
     pub(super) const fn max_stream_data(
-        &mut self,
+        &self,
         stream_receive_window: u64,
     ) -> (u64, ShouldTransmit) {
         let max_stream_data = self.assembler.bytes_read() + stream_receive_window;
@@ -207,7 +207,7 @@ impl Recv {
     pub(super) const fn reset_code(&self) -> Option<VarInt> {
         match self.state {
             RecvState::ResetRecvd { error_code, .. } => Some(error_code),
-            _ => None,
+            RecvState::Recv { .. } => None,
         }
     }
 
@@ -269,11 +269,13 @@ impl<'a> Chunks<'a> {
             Entry::Vacant(_) => return Err(ReadableError::ClosedStream),
         };
 
-        let mut recv = if get_or_insert_recv(streams.stream_receive_window)(entry.get_mut()).stopped
-        {
+        let window = streams.stream_receive_window;
+        let mut recv = if get_or_insert_recv(window)(entry.get_mut()).stopped {
             return Err(ReadableError::ClosedStream);
         } else {
-            entry.remove().unwrap().into_inner()
+            entry
+                .remove()
+                .map_or_else(|| Recv::new(window), StreamRecv::into_inner)
         };
 
         recv.assembler.ensure_ordering(ordered)?;
@@ -290,16 +292,19 @@ impl<'a> Chunks<'a> {
     /// Next
     ///
     /// Should call `finalize()` when done calling this.
+    ///
+    /// # Errors
+    ///
+    /// If no data is there yet, or if the peer has reset the stream.
     pub fn next(&mut self, max_length: usize) -> Result<Option<Chunk>, ReadError> {
         let rs = match self.state {
             ChunksState::Readable(ref mut rs) => rs,
             ChunksState::Reset(error_code) => {
                 return Err(ReadError::Reset(error_code));
             }
-            ChunksState::Finished => {
+            ChunksState::Finished | ChunksState::Finalized => {
                 return Ok(None);
             }
-            ChunksState::Finalized => panic!("must not call next() after finalize()"),
         };
 
         if let Some(chunk) = rs.assembler.read(max_length, self.ordered) {
@@ -307,37 +312,30 @@ impl<'a> Chunks<'a> {
             return Ok(Some(chunk));
         }
 
-        match rs.state {
+        let (state, result) = match rs.state {
             RecvState::ResetRecvd { error_code, .. } => {
                 debug_assert_eq!(self.read, 0, "reset streams have empty buffers");
-                let state = mem::replace(&mut self.state, ChunksState::Reset(error_code));
-                // At this point if we have `rs` self.state must be `ChunksState::Readable`
-                let recv = match state {
-                    ChunksState::Readable(recv) => StreamRecv::Open(recv),
-                    _ => unreachable!("state must be ChunkState::Readable"),
-                };
-                self.streams.stream_recv_freed(self.id, recv);
-                Err(ReadError::Reset(error_code))
+                (
+                    ChunksState::Reset(error_code),
+                    Err(ReadError::Reset(error_code)),
+                )
             }
             RecvState::Recv { size } => {
-                if size == Some(rs.end) && rs.assembler.bytes_read() == rs.end {
-                    let state = mem::replace(&mut self.state, ChunksState::Finished);
-                    // At this point if we have `rs` self.state must be `ChunksState::Readable`
-                    let recv = match state {
-                        ChunksState::Readable(recv) => StreamRecv::Open(recv),
-                        _ => unreachable!("state must be ChunkState::Readable"),
-                    };
-                    self.streams.stream_recv_freed(self.id, recv);
-                    Ok(None)
-                } else {
+                if size != Some(rs.end) || rs.assembler.bytes_read() != rs.end {
                     // We don't need a distinct `ChunksState` variant for a blocked stream because
                     // retrying a read harmlessly re-traces our steps back to returning
                     // `Err(Blocked)` again. The buffers can't refill and the stream's own state
                     // can't change so long as this `Chunks` exists.
-                    Err(ReadError::Blocked)
+                    return Err(ReadError::Blocked);
                 }
+                (ChunksState::Finished, Ok(None))
             }
+        };
+        if let ChunksState::Readable(recv) = mem::replace(&mut self.state, state) {
+            self.streams
+                .stream_recv_freed(self.id, StreamRecv::Open(recv));
         }
+        result
     }
 
     /// Mark the read data as consumed from the stream.
@@ -350,14 +348,15 @@ impl<'a> Chunks<'a> {
     /// This means that you should call [`Connection::poll_transmit()`][crate::Connection::poll_transmit]
     /// and send the returned packet as soon as is reasonable, to unblock the remote peer.
     pub fn finalize(mut self) -> ShouldTransmit {
-        self.finalize_inner()
+        ShouldTransmit(self.finalize_inner())
     }
 
-    fn finalize_inner(&mut self) -> ShouldTransmit {
+    /// Returns whether a packet needs to be sent
+    fn finalize_inner(&mut self) -> bool {
         let state = mem::replace(&mut self.state, ChunksState::Finalized);
         if matches!(state, ChunksState::Finalized) {
             // Noop on repeated calls
-            return ShouldTransmit(false);
+            return false;
         }
 
         // We issue additional stream ID credit after the application is notified that a previously
@@ -366,7 +365,7 @@ impl<'a> Chunks<'a> {
         let mut should_transmit = self.streams.queue_max_stream_id(self.pending);
 
         // If the stream hasn't finished, we may need to issue stream-level flow control credit
-        if let ChunksState::Readable(mut rs) = state {
+        if let ChunksState::Readable(rs) = state {
             let (_, max_stream_data) = rs.max_stream_data(self.streams.stream_receive_window);
             should_transmit |= max_stream_data.0;
             if max_stream_data.0 {
@@ -382,13 +381,13 @@ impl<'a> Chunks<'a> {
         let max_data = self.streams.add_read_credits(self.read);
         self.pending.max_data |= max_data.0;
         should_transmit |= max_data.0;
-        ShouldTransmit(should_transmit)
+        should_transmit
     }
 }
 
 impl Drop for Chunks<'_> {
     fn drop(&mut self) {
-        let _ = self.finalize_inner();
+        self.finalize_inner();
     }
 }
 
@@ -451,7 +450,7 @@ impl Default for RecvState {
 mod tests {
     use bytes::Bytes;
 
-    use crate::{Dir, Side};
+    use crate::{Dir, Side, cast::to_usize};
 
     use super::*;
 
@@ -469,7 +468,7 @@ mod tests {
                     id: StreamId::new(Side::Client, Dir::Uni, 0),
                     offset: INITIAL_OFFSET,
                     fin: false,
-                    data: Bytes::from_static(&[0; INITIAL_BYTES as usize]),
+                    data: Bytes::from(vec![0; to_usize(INITIAL_BYTES)]),
                 },
                 123,
                 data_recvd,
@@ -527,7 +526,7 @@ mod tests {
                     id: StreamId::new(Side::Client, Dir::Uni, 0),
                     offset: 0,
                     fin: false,
-                    data: Bytes::from_static(&[0; INITIAL_OFFSET as usize]),
+                    data: Bytes::from(vec![0; to_usize(INITIAL_OFFSET)]),
                 },
                 123,
                 data_recvd,

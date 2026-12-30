@@ -55,6 +55,10 @@ pub trait TokenLog: Send + Sync {
     /// delayed until the handshake completes, if a sufficient amount of 0.5-RTT data it sent.
     ///
     /// [2]: https://en.wikipedia.org/wiki/Denial-of-service_attack#Amplification
+    ///
+    /// # Errors
+    ///
+    /// If the token may have been used before.
     fn check_and_insert(
         &self,
         nonce: u128,
@@ -104,7 +108,7 @@ impl TokenStore for NoneTokenStore {
 
 /// State in an `Incoming` determined by a token or lack thereof
 #[derive(Debug)]
-pub struct IncomingToken {
+pub(crate) struct IncomingToken {
     pub(crate) retry_src_cid: Option<ConnectionId>,
     pub(crate) orig_dst_cid: ConnectionId,
     pub(crate) validated: bool,
@@ -202,10 +206,10 @@ fn is_expired(issued: SystemTime, lifetime: Duration, config: &ServerConfig) -> 
 /// Error for a token being unambiguously from a Retry packet, and not valid
 ///
 /// The connection cannot be established.
-pub struct InvalidRetryTokenError;
+pub(crate) struct InvalidRetryTokenError;
 
 /// Retry or validation token
-pub struct Token {
+pub(crate) struct Token {
     /// Content that is encrypted from the client
     pub(crate) payload: TokenPayload,
     /// Randomly generated value, which must be unique, and is visible to the client
@@ -288,7 +292,7 @@ impl Token {
 }
 
 /// Content of a [`Token`] that is encrypted from the client
-pub enum TokenPayload {
+pub(crate) enum TokenPayload {
     /// Token originating from a Retry packet
     Retry {
         /// The client's address
@@ -374,7 +378,7 @@ fn decode_unix_secs<B: Buf>(buf: &mut B) -> Option<SystemTime> {
     reason = "`eq` has the meaning of the derived one, but takes the same time for all tokens"
 )]
 #[derive(Debug, Copy, Clone, Hash)]
-pub struct ResetToken([u8; RESET_TOKEN_SIZE]);
+pub(crate) struct ResetToken([u8; RESET_TOKEN_SIZE]);
 
 impl ResetToken {
     pub(crate) fn new(key: &dyn HmacKey, id: ConnectionId) -> Self {

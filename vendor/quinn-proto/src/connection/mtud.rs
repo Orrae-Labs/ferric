@@ -230,11 +230,9 @@ impl EnabledMtuDiscovery {
                 state.in_flight_probe = Some(next_pn);
                 state.last_probed_mtu = probe_udp_payload_size;
                 return Some(probe_udp_payload_size);
-            } else {
-                let next_mtud_activation = now + self.config.interval;
-                self.phase = Phase::Complete(next_mtud_activation);
-                return None;
             }
+            let next_mtud_activation = now + self.config.interval;
+            self.phase = Phase::Complete(next_mtud_activation);
         }
 
         None
@@ -250,7 +248,7 @@ impl EnabledMtuDiscovery {
                 state.lost_probe_count = 0;
                 Some(state.last_probed_mtu)
             }
-            _ => None,
+            Phase::Initial | Phase::Searching(_) | Phase::Complete(_) => None,
         }
     }
 
@@ -332,12 +330,10 @@ impl SearchState {
             self.upper_bound = self.last_probed_mtu - 1;
         }
 
-        let next_mtu = i32::midpoint(i32::from(self.lower_bound), i32::from(self.upper_bound));
+        let next_mtu = u16::midpoint(self.lower_bound, self.upper_bound);
 
         // Binary search stopping condition
-        if ((next_mtu - i32::from(self.last_probed_mtu)).unsigned_abs() as u16)
-            < self.minimum_change
-        {
+        if next_mtu.abs_diff(self.last_probed_mtu) < self.minimum_change {
             // Special case: if the upper bound is far enough, we want to probe it as a last
             // step (otherwise we will never achieve the upper bound)
             if self.upper_bound.saturating_sub(self.last_probed_mtu) >= self.minimum_change {
@@ -347,7 +343,7 @@ impl SearchState {
             return None;
         }
 
-        Some(next_mtu as u16)
+        Some(next_mtu)
     }
 }
 
@@ -679,15 +675,11 @@ mod tests {
             Some(5235)
         );
 
-        match mtud.state.unwrap().phase {
-            Phase::Searching(state) => {
-                assert_eq!(state.lower_bound, 1_471);
-                assert_eq!(state.upper_bound, 9_000);
-            }
-            _ => {
-                panic!("Unexpected MTUD phase!")
-            }
-        }
+        let Phase::Searching(state) = mtud.state.unwrap().phase else {
+            panic!("Unexpected MTUD phase!")
+        };
+        assert_eq!(state.lower_bound, 1_471);
+        assert_eq!(state.upper_bound, 9_000);
     }
 
     #[test]

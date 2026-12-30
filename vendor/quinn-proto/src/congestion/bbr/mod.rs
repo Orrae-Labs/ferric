@@ -5,6 +5,7 @@ use std::sync::Arc;
 use rand::{RngExt, SeedableRng};
 use rand_pcg::Pcg32;
 
+use crate::cast::{as_micros, from_f64, to_f64};
 use crate::congestion::bbr::bw_estimation::BandwidthEstimation;
 use crate::congestion::bbr::min_max::MinMax;
 use crate::connection::RttEstimator;
@@ -38,7 +39,7 @@ pub struct Bbr {
     cwnd_gain: f32,
     high_cwnd_gain: f32,
     last_cycle_start: Option<Instant>,
-    current_cycle_offset: u8,
+    current_cycle_offset: usize,
     init_cwnd: u64,
     min_cwnd: u64,
     prev_in_flight_count: u64,
@@ -70,7 +71,7 @@ impl Bbr {
             max_bandwidth: BandwidthEstimation::default(),
             acked_bytes: 0,
             mode: Mode::Startup,
-            loss_state: Default::default(),
+            loss_state: LossState::default(),
             recovery_state: RecoveryState::NotInRecovery,
             recovery_window: 0,
             is_at_full_bandwidth: false,
@@ -86,7 +87,7 @@ impl Bbr {
             prev_in_flight_count: 0,
             exit_probe_rtt_at: None,
             probe_rtt_last_started_at: None,
-            min_rtt: Default::default(),
+            min_rtt: Duration::ZERO,
             exiting_quiescence: false,
             pacing_rate: 0,
             max_acked_packet_number: 0,
@@ -117,12 +118,12 @@ impl Bbr {
         // follow each other.
         let mut rand_index = self
             .random_number_generator
-            .random_range(0..K_PACING_GAIN.len() as u8 - 1);
+            .random_range(0..K_PACING_GAIN.len() - 1);
         if rand_index >= 1 {
             rand_index += 1;
         }
         self.current_cycle_offset = rand_index;
-        self.pacing_gain = K_PACING_GAIN[rand_index as usize];
+        self.pacing_gain = gain_of_cycle(rand_index);
     }
 
     fn update_recovery_state(&mut self, is_round_start: bool) {
@@ -152,13 +153,13 @@ impl Bbr {
                     self.recovery_state = RecoveryState::NotInRecovery;
                 }
             }
-            _ => {}
+            RecoveryState::NotInRecovery => {}
         }
     }
 
     fn update_gain_cycle_phase(&mut self, now: Instant, in_flight: u64) {
         // In most cases, the cycle is advanced after an RTT passes.
-        let mut should_advance_gain_cycling = self
+        let min_rtt_passed = self
             .last_cycle_start
             .is_some_and(|last_cycle_start| now.duration_since(last_cycle_start) > self.min_rtt);
         // If the pacing gain is above 1.0, the connection is trying to probe the
@@ -166,35 +167,30 @@ impl Bbr {
         // pacing_gain * BDP.  Make sure that it actually reaches the target, as
         // long as there are no losses suggesting that the buffers are not able to
         // hold that much.
-        if self.pacing_gain > 1.0
+        let probing = self.pacing_gain > 1.0
             && !self.loss_state.has_losses()
-            && self.prev_in_flight_count < self.get_target_cwnd(self.pacing_gain)
-        {
-            should_advance_gain_cycling = false;
-        }
+            && self.prev_in_flight_count < self.get_target_cwnd(self.pacing_gain);
 
         // If pacing gain is below 1.0, the connection is trying to drain the extra
         // queue which could have been incurred by probing prior to it.  If the
         // number of bytes in flight falls down to the estimated BDP value earlier,
         // conclude that the queue has been successfully drained and exit this cycle
         // early.
-        if self.pacing_gain < 1.0 && in_flight <= self.get_target_cwnd(1.0) {
-            should_advance_gain_cycling = true;
-        }
+        let drained = self.pacing_gain < 1.0 && in_flight <= self.get_target_cwnd(1.0);
 
-        if should_advance_gain_cycling {
-            self.current_cycle_offset = (self.current_cycle_offset + 1) % K_PACING_GAIN.len() as u8;
+        if drained || (min_rtt_passed && !probing) {
+            self.current_cycle_offset = (self.current_cycle_offset + 1) % K_PACING_GAIN.len();
             self.last_cycle_start = Some(now);
             // Stay in low gain mode until the target BDP is hit.  Low gain mode
             // will be exited immediately when the target BDP is achieved.
             if DRAIN_TO_TARGET
                 && self.pacing_gain < 1.0
-                && (K_PACING_GAIN[self.current_cycle_offset as usize] - 1.0).abs() < f32::EPSILON
+                && (gain_of_cycle(self.current_cycle_offset) - 1.0).abs() < f32::EPSILON
                 && in_flight > self.get_target_cwnd(1.0)
             {
                 return;
             }
-            self.pacing_gain = K_PACING_GAIN[self.current_cycle_offset as usize];
+            self.pacing_gain = gain_of_cycle(self.current_cycle_offset);
         }
     }
 
@@ -261,9 +257,8 @@ impl Bbr {
 
     fn get_target_cwnd(&self, gain: f32) -> u64 {
         let bw = self.max_bandwidth.get_estimate();
-        let bdp = self.min_rtt.as_micros() as u64 * bw;
-        let bdpf = bdp as f64;
-        let cwnd = ((f64::from(gain) * bdpf) / 1_000_000f64) as u64;
+        let bdp = to_f64(as_micros(self.min_rtt).saturating_mul(bw));
+        let cwnd = from_f64((f64::from(gain) * bdp) / 1_000_000f64);
         // BDP estimate will be zero if no bandwidth samples are available yet.
         if cwnd == 0 {
             return self.init_cwnd;
@@ -284,7 +279,7 @@ impl Bbr {
         if bw == 0 {
             return;
         }
-        let target_rate = (bw as f64 * f64::from(self.pacing_gain)) as u64;
+        let target_rate = from_f64(to_f64(bw) * f64::from(self.pacing_gain));
         if self.is_at_full_bandwidth {
             self.pacing_rate = target_rate;
             return;
@@ -292,9 +287,10 @@ impl Bbr {
 
         // Pace at the rate of initial_window / RTT as soon as RTT measurements are
         // available.
-        if self.pacing_rate == 0 && self.min_rtt.as_nanos() != 0 {
-            self.pacing_rate =
-                BandwidthEstimation::bw_from_delta(self.init_cwnd, self.min_rtt).unwrap();
+        if self.pacing_rate == 0
+            && let Some(rate) = BandwidthEstimation::bw_from_delta(self.init_cwnd, self.min_rtt)
+        {
+            self.pacing_rate = rate;
             return;
         }
 
@@ -322,7 +318,9 @@ impl Bbr {
         // time.
         if self.is_at_full_bandwidth {
             self.cwnd = target_window.min(self.cwnd + bytes_acked);
-        } else if (self.cwnd_gain < target_window as f32) || (self.acked_bytes < self.init_cwnd) {
+        } else if (f64::from(self.cwnd_gain) < to_f64(target_window))
+            || (self.acked_bytes < self.init_cwnd)
+        {
             // If the connection is not yet out of startup phase, do not decrease
             // the window.
             self.cwnd += bytes_acked;
@@ -371,7 +369,7 @@ impl Bbr {
         if app_limited {
             return;
         }
-        let target = (self.bw_at_last_round as f64 * f64::from(K_STARTUP_GROWTH_TARGET)) as u64;
+        let target = from_f64(to_f64(self.bw_at_last_round) * f64::from(K_STARTUP_GROWTH_TARGET));
         let bw = self.max_bandwidth.get_estimate();
         if bw >= target {
             self.bw_at_last_round = bw;
@@ -549,11 +547,8 @@ impl AckAggregationState {
     ) -> u64 {
         // Compute how many bytes are expected to be delivered, assuming max
         // bandwidth is correct.
-        let expected_bytes_acked = max_bandwidth
-            * now
-                .saturating_duration_since(self.aggregation_epoch_start_time.unwrap_or(now))
-                .as_micros() as u64
-            / 1_000_000;
+        let epoch = now.saturating_duration_since(self.aggregation_epoch_start_time.unwrap_or(now));
+        let expected_bytes_acked = max_bandwidth.saturating_mul(as_micros(epoch)) / 1_000_000;
 
         // Reset the current aggregation epoch as soon as the ack arrival rate is
         // less than or equal to the max bandwidth.
@@ -600,7 +595,7 @@ enum RecoveryState {
 }
 
 impl RecoveryState {
-    pub(super) const fn in_recovery(&self) -> bool {
+    pub(super) const fn in_recovery(self) -> bool {
         !matches!(self, Self::NotInRecovery)
     }
 }
@@ -630,6 +625,10 @@ const K_DEFAULT_HIGH_GAIN: f32 = 2.885;
 const K_DERIVED_HIGH_CWNDGAIN: f32 = 2.0;
 // The cycle of gains used during the ProbeBw stage.
 const K_PACING_GAIN: [f32; 8] = [1.25, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+
+fn gain_of_cycle(offset: usize) -> f32 {
+    K_PACING_GAIN.get(offset).copied().unwrap_or(1.0)
+}
 
 const K_STARTUP_GROWTH_TARGET: f32 = 1.25;
 const K_ROUND_TRIPS_WITHOUT_GROWTH_BEFORE_EXITING_STARTUP: u8 = 3;

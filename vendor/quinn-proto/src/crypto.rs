@@ -61,11 +61,19 @@ pub trait Session: Send + Sync + 'static {
     /// must not continue in another space (RFC 9001, section 4.1.3).
     ///
     /// On success, returns `true` iff `self.handshake_data()` has been populated.
+    ///
+    /// # Errors
+    ///
+    /// If the peer broke the rules of TLS, or its handshake cannot be accepted.
     fn read_handshake(&mut self, space: SpaceId, buf: &[u8]) -> Result<bool, TransportError>;
 
     /// The peer's QUIC transport parameters
     ///
     /// These are only available after the first flight from the peer has been received.
+    ///
+    /// # Errors
+    ///
+    /// If the parameters of the peer are not valid.
     fn transport_parameters(&self) -> Result<Option<TransportParameters>, TransportError>;
 
     /// Writes handshake bytes into the given buffer and optionally returns the negotiated keys
@@ -86,6 +94,10 @@ pub trait Session: Send + Sync + 'static {
     ///
     /// This function will fail, returning [`ExportKeyingMaterialError`],
     /// if the requested output length is too large.
+    ///
+    /// # Errors
+    ///
+    /// If `output` is too long, or if the handshake is not complete.
     fn export_keying_material(
         &self,
         output: &mut [u8],
@@ -113,6 +125,10 @@ pub struct Keys {
 /// Client-side configuration for the crypto protocol
 pub trait ClientConfig: Send + Sync {
     /// Start a client session with this configuration
+    ///
+    /// # Errors
+    ///
+    /// If `server_name` is not valid or the version is not supported.
     fn start_session(
         self: Arc<Self>,
         version: u32,
@@ -124,6 +140,10 @@ pub trait ClientConfig: Send + Sync {
 /// Server-side configuration for the crypto protocol
 pub trait ServerConfig: Send + Sync {
     /// Create the initial set of keys given the client's initial destination `ConnectionId`
+    ///
+    /// # Errors
+    ///
+    /// If the version is not supported.
     fn initial_keys(
         &self,
         version: u32,
@@ -196,6 +216,10 @@ pub trait HmacKey: Send + Sync {
     /// Length of `sign`'s output
     fn signature_len(&self) -> usize;
     /// Method for verifying a message
+    ///
+    /// # Errors
+    ///
+    /// If the signature is not that of the message.
     fn verify(&self, data: &[u8], signature: &[u8]) -> Result<(), CryptoError>;
 }
 
@@ -218,8 +242,16 @@ pub trait HandshakeTokenKey: Send + Sync {
 /// A key for sealing data with AEAD-based algorithms
 pub trait AeadKey {
     /// Method for sealing message `data`
+    ///
+    /// # Errors
+    ///
+    /// If the cryptographic library fails.
     fn seal(&self, data: &mut Vec<u8>, additional_data: &[u8]) -> Result<(), CryptoError>;
     /// Method for opening a sealed message `data`
+    ///
+    /// # Errors
+    ///
+    /// If the message was not sealed with this key and this `additional_data`.
     fn open<'a>(
         &self,
         data: &'a mut [u8],

@@ -7,6 +7,7 @@ use tracing::{debug, trace};
 use super::{Connection, Event};
 use crate::{
     TransportError,
+    cast::to_usize,
     frame::{Datagram, FrameStruct},
 };
 
@@ -24,7 +25,10 @@ impl Datagrams<'_> {
     /// `SendDatagramError::Blocked`. `Event::DatagramsUnblocked` will be emitted once datagrams
     /// have been sent.
     ///
-    /// Returns `Err` iff a `len`-byte datagram cannot currently be sent.
+    /// # Errors
+    ///
+    /// If datagrams are disabled or not supported by the peer, or if `data` is too large. If `drop`
+    /// is false, also if there is no space.
     pub fn send(&mut self, data: Bytes, drop: bool) -> Result<(), SendDatagramError> {
         if self.conn.config.datagram_receive_buffer_size.is_none() {
             return Err(SendDatagramError::Disabled);
@@ -93,7 +97,7 @@ impl Datagrams<'_> {
             .max_datagram_frame_size?
             .into_inner()
             .saturating_sub(Datagram::SIZE_BOUND as u64);
-        Some(limit.min(max_size as u64) as usize)
+        Some(max_size.min(to_usize(limit)))
     }
 
     /// Receive an unreliable, unordered datagram
@@ -126,15 +130,12 @@ impl DatagramState {
     pub(super) fn received(
         &mut self,
         datagram: Datagram,
-        window: &Option<usize>,
+        window: Option<usize>,
     ) -> Result<bool, TransportError> {
-        let window = match window {
-            None => {
-                return Err(TransportError::PROTOCOL_VIOLATION(
-                    "unexpected DATAGRAM frame",
-                ));
-            }
-            Some(x) => *x,
+        let Some(window) = window else {
+            return Err(TransportError::PROTOCOL_VIOLATION(
+                "unexpected DATAGRAM frame",
+            ));
         };
 
         let size_with_overhead = datagram.data.len() + size_of::<Datagram>();
@@ -204,9 +205,8 @@ impl DatagramState {
     /// Returns whether a frame was written. At most `max_size` bytes will be written, including
     /// framing.
     pub(super) fn write(&mut self, buf: &mut Vec<u8>, max_size: usize) -> bool {
-        let datagram = match self.outgoing.pop_front() {
-            Some(x) => x,
-            None => return false,
+        let Some(datagram) = self.outgoing.pop_front() else {
+            return false;
         };
 
         if buf.len() + datagram.size(true) > max_size {

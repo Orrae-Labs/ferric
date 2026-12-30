@@ -42,12 +42,12 @@ impl Streams<'_> {
         }
 
         // TODO: Queue STREAM_ID_BLOCKED if this fails
-        if self.state.next[dir as usize] >= self.state.max[dir as usize] {
+        if self.state.next[dir] >= self.state.max[dir] {
             return None;
         }
 
-        self.state.next[dir as usize] += 1;
-        let id = StreamId::new(self.state.side, dir, self.state.next[dir as usize] - 1);
+        self.state.next[dir] += 1;
+        let id = StreamId::new(self.state.side, dir, self.state.next[dir] - 1);
         self.state.insert(false, id);
         self.state.send_streams += 1;
         Some(id)
@@ -58,12 +58,12 @@ impl Streams<'_> {
     /// Returns `None` if there are no new incoming streams for this connection.
     /// Has no impact on the data flow-control or stream concurrency limits.
     pub fn accept(&mut self, dir: Dir) -> Option<StreamId> {
-        if self.state.next_remote[dir as usize] == self.state.next_reported_remote[dir as usize] {
+        if self.state.next_remote[dir] == self.state.next_reported_remote[dir] {
             return None;
         }
 
-        let x = self.state.next_reported_remote[dir as usize];
-        self.state.next_reported_remote[dir as usize] = x + 1;
+        let x = self.state.next_reported_remote[dir];
+        self.state.next_reported_remote[dir] = x + 1;
         if dir == Dir::Bi {
             self.state.send_streams += 1;
         }
@@ -83,11 +83,10 @@ impl Streams<'_> {
     /// These streams count against the respective concurrency limit reported by
     /// [`Connection::max_concurrent_streams`](super::Connection::max_concurrent_streams).
     #[must_use]
-    pub const fn remote_open_streams(&self, dir: Dir) -> u64 {
+    pub fn remote_open_streams(&self, dir: Dir) -> u64 {
         // total opened - total closed = total opened - ( total permitted - total permitted unclosed )
-        self.state.next_remote[dir as usize]
-            - (self.state.max_remote[dir as usize]
-                - self.state.allocated_remote_count[dir as usize])
+        self.state.next_remote[dir]
+            - (self.state.max_remote[dir] - self.state.allocated_remote_count[dir])
     }
 }
 
@@ -115,6 +114,10 @@ impl RecvStream<'_> {
     /// control window is filled. On any given stream, you can switch from ordered to unordered
     /// reads, but ordered reads on streams that have seen previous unordered reads will return
     /// `ReadError::IllegalOrderedRead`.
+    ///
+    /// # Errors
+    ///
+    /// If the stream is closed, or if `ordered` is set after an unordered read.
     pub fn read(&mut self, ordered: bool) -> Result<Chunks<'_>, ReadableError> {
         Chunks::new(self.id, ordered, self.state, self.pending)
     }
@@ -123,6 +126,10 @@ impl RecvStream<'_> {
     ///
     /// Discards unread data and notifies the peer to stop transmitting. Once stopped, further
     /// attempts to operate on a stream will yield `ClosedStream` errors.
+    ///
+    /// # Errors
+    ///
+    /// If the stream is closed.
     pub fn stop(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
         let mut entry = match self.state.recv.entry(self.id) {
             hash_map::Entry::Occupied(s) => s,
@@ -141,8 +148,9 @@ impl RecvStream<'_> {
         // We need to keep stopped streams around until they're finished or reset so we can update
         // connection-level flow control to account for discarded data. Otherwise, we can discard
         // state immediately.
-        if !stream.final_offset_unknown() {
-            let recv = entry.remove().expect("must have recv when stopping");
+        if !stream.final_offset_unknown()
+            && let Some(recv) = entry.remove()
+        {
             self.state.stream_recv_freed(self.id, recv);
         }
 
@@ -157,6 +165,10 @@ impl RecvStream<'_> {
     ///
     /// After returning `Ok(Some(_))` once, stream state will be discarded and all future calls will
     /// return `Err(ClosedStream)`.
+    ///
+    /// # Errors
+    ///
+    /// If the stream is closed.
     pub fn received_reset(&mut self) -> Result<Option<VarInt>, ClosedStream> {
         let hash_map::Entry::Occupied(entry) = self.state.recv.entry(self.id) else {
             return Err(ClosedStream { _private: () });
@@ -173,9 +185,9 @@ impl RecvStream<'_> {
 
         // Clean up state after application observes the reset, since there's no reason for the
         // application to attempt to read or stop the stream once it knows it's reset
-        let (_, recv) = entry.remove_entry();
-        self.state
-            .stream_recv_freed(self.id, recv.expect("must have recv on reset"));
+        if let Some(recv) = entry.remove() {
+            self.state.stream_recv_freed(self.id, recv);
+        }
         self.state.queue_max_stream_id(self.pending);
 
         Ok(Some(code))
@@ -194,6 +206,10 @@ impl SendStream<'_> {
     /// Send data on the given stream
     ///
     /// Returns the number of bytes successfully written.
+    ///
+    /// # Errors
+    ///
+    /// If nothing can be written now, or if the stream is closed or stopped by the peer.
     pub fn write(&mut self, data: &[u8]) -> Result<usize, WriteError> {
         Ok(self.write_source(&mut ByteSlice::from_slice(data))?.bytes)
     }
@@ -204,6 +220,10 @@ impl SendStream<'_> {
     /// Note that this method might also write a partial chunk. In this case
     /// [`Written::chunks`] will not count this chunk as fully written. However
     /// the chunk will be advanced and contain only non-written data after the call.
+    ///
+    /// # Errors
+    ///
+    /// If nothing can be written now, or if the stream is closed or stopped by the peer.
     pub fn write_chunks(&mut self, data: &mut [Bytes]) -> Result<Written, WriteError> {
         self.write_source(&mut BytesArray::from_chunks(data))
     }
@@ -266,6 +286,10 @@ impl SendStream<'_> {
     }
 
     /// Check if this stream was stopped, get the reason if it was
+    ///
+    /// # Errors
+    ///
+    /// If the stream is closed.
     pub fn stopped(&self) -> Result<Option<VarInt>, ClosedStream> {
         match self.state.send.get(&self.id).as_ref() {
             Some(Some(s)) => Ok(s.stop_reason),
@@ -279,6 +303,10 @@ impl SendStream<'_> {
     /// If this fails, no [`StreamEvent::Finished`] will be generated.
     ///
     /// [`StreamEvent::Finished`]: crate::StreamEvent::Finished
+    ///
+    /// # Errors
+    ///
+    /// If the stream is closed or stopped by the peer.
     pub fn finish(&mut self) -> Result<(), FinishError> {
         let max_send_data = self.state.max_send_data(self.id);
         let stream = self
@@ -299,8 +327,9 @@ impl SendStream<'_> {
 
     /// Abandon transmitting data on a stream
     ///
-    /// # Panics
-    /// - when applied to a receive stream
+    /// # Errors
+    ///
+    /// If the stream was reset before, or if its data has arrived already.
     pub fn reset(&mut self, error_code: VarInt) -> Result<(), ClosedStream> {
         let max_send_data = self.state.max_send_data(self.id);
         let stream = self
@@ -328,8 +357,9 @@ impl SendStream<'_> {
 
     /// Set the priority of a stream
     ///
-    /// # Panics
-    /// - when applied to a receive stream
+    /// # Errors
+    ///
+    /// If the stream is closed.
     pub fn set_priority(&mut self, priority: i32) -> Result<(), ClosedStream> {
         let max_send_data = self.state.max_send_data(self.id);
         let stream = self
@@ -345,8 +375,9 @@ impl SendStream<'_> {
 
     /// Get the priority of a stream
     ///
-    /// # Panics
-    /// - when applied to a receive stream
+    /// # Errors
+    ///
+    /// If the stream is closed.
     pub fn priority(&self) -> Result<i32, ClosedStream> {
         let stream = self
             .state

@@ -1,4 +1,4 @@
-use std::{any::Any, io, str, sync::Arc};
+use std::{any::Any, str, sync::Arc};
 
 use aws_lc_rs::aead;
 use bytes::BytesMut;
@@ -101,15 +101,14 @@ impl crypto::Session for TlsSession {
             SpaceId::Data => Space::ApplicationData,
         };
         self.inner.read_hs_in_space(buf, space).map_err(|e| {
-            if let Some(alert) = self.inner.alert() {
-                TransportError {
+            self.inner.alert().map_or_else(
+                || TransportError::PROTOCOL_VIOLATION(format!("TLS error: {e}")),
+                |alert| TransportError {
                     code: TransportErrorCode::crypto(alert.into()),
                     frame: None,
                     reason: e.to_string(),
-                }
-            } else {
-                TransportError::PROTOCOL_VIOLATION(format!("TLS error: {e}"))
-            }
+                },
+            )
         })?;
         if !self.got_handshake_data {
             // Hack around the lack of an explicit signal from rustls to reflect ClientHello being
@@ -128,13 +127,10 @@ impl crypto::Session for TlsSession {
     }
 
     fn transport_parameters(&self) -> Result<Option<TransportParameters>, TransportError> {
-        match self.inner.quic_transport_parameters() {
-            None => Ok(None),
-            Some(buf) => match TransportParameters::read(self.side(), &mut io::Cursor::new(buf)) {
-                Ok(params) => Ok(Some(params)),
-                Err(e) => Err(e.into()),
-            },
-        }
+        self.inner
+            .quic_transport_parameters()
+            .map(|mut buf| Ok(TransportParameters::read(self.side(), &mut buf)?))
+            .transpose()
     }
 
     fn write_handshake(&mut self, buf: &mut Vec<u8>) -> Option<Keys> {
@@ -314,10 +310,10 @@ impl QuicClientConfig {
         inner: Arc<rustls::ClientConfig>,
         initial: Suite,
     ) -> Result<Self, NoInitialCipherSuite> {
-        match initial.suite.common.suite {
-            CipherSuite::TLS13_AES_128_GCM_SHA256 => Ok(Self { inner, initial }),
-            _ => Err(NoInitialCipherSuite { specific: true }),
+        if initial.suite.common.suite != CipherSuite::TLS13_AES_128_GCM_SHA256 {
+            return Err(NoInitialCipherSuite { specific: true });
         }
+        Ok(Self { inner, initial })
     }
 }
 
@@ -421,10 +417,10 @@ impl QuicServerConfig {
         inner: Arc<rustls::ServerConfig>,
         initial: Suite,
     ) -> Result<Self, NoInitialCipherSuite> {
-        match initial.suite.common.suite {
-            CipherSuite::TLS13_AES_128_GCM_SHA256 => Ok(Self { inner, initial }),
-            _ => Err(NoInitialCipherSuite { specific: true }),
+        if initial.suite.common.suite != CipherSuite::TLS13_AES_128_GCM_SHA256 {
+            return Err(NoInitialCipherSuite { specific: true });
         }
+        Ok(Self { inner, initial })
     }
 }
 

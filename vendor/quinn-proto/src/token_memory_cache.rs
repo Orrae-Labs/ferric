@@ -165,8 +165,8 @@ mod tests {
 
     #[test]
     fn cache_test() {
-        let mut rng = new_rng();
         const N: usize = 2;
+        let mut rng = new_rng();
 
         for _ in 0..10 {
             let mut cache_1: Vec<(u32, VecDeque<Bytes>)> = Vec::new(); // keep it sorted oldest to newest

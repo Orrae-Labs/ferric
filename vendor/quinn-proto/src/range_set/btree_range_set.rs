@@ -41,7 +41,7 @@ impl RangeSet {
                     self.0.insert(start, new_end);
                     return true;
                 }
-                _ => {}
+                Ordering::Less => {}
             }
         }
         let mut new_end = x + 1;
@@ -389,6 +389,6 @@ mod tests {
         set.replace(6..10);
         set.replace(5..5);
         set.replace(2..7);
-        assert_eq!(set.0, [(2, 10)].into_iter().collect());
+        assert_eq!(set.0, BTreeMap::from([(2, 10)]));
     }
 }

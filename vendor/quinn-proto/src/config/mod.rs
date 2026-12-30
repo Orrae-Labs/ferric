@@ -86,6 +86,10 @@ impl EndpointConfig {
     /// 1500 byte Ethernet MTU. Deployments on links with larger MTUs (e.g. loopback or Ethernet
     /// with jumbo frames) can raise this to improve performance at the cost of a linear increase in
     /// datagram receive buffer size.
+    ///
+    /// # Errors
+    ///
+    /// If `value` is less than 1200 or more than 65527.
     pub fn max_udp_payload_size(&mut self, value: u16) -> Result<&mut Self, ConfigError> {
         if !(1200..=65_527).contains(&value) {
             return Err(ConfigError::OutOfBounds);
@@ -523,7 +527,7 @@ impl ClientConfig {
     /// Create a default config with a particular cryptographic config
     pub fn new(crypto: Arc<dyn crypto::ClientConfig>) -> Self {
         Self {
-            transport: Default::default(),
+            transport: Arc::default(),
             crypto,
             token_store: Arc::new(TokenMemoryCache::default()),
             initial_dst_cid_provider: Arc::new(|| {

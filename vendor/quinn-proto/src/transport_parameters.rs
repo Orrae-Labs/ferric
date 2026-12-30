@@ -18,6 +18,7 @@ use thiserror::Error;
 use crate::{
     LOC_CID_COUNT, MAX_CID_SIZE, MAX_STREAM_COUNT, RESET_TOKEN_SIZE, ResetToken, Side,
     TIMER_GRANULARITY, TransportError, VarInt,
+    cast::{as_micros, from_usize, to_u16, to_usize},
     cid_generator::ConnectionIdGenerator,
     cid_queue::CidQueue,
     coding::{BufExt, BufMutExt, UnexpectedEnd},
@@ -109,7 +110,7 @@ macro_rules! make_struct {
             ///
             /// This field is initialized only for outgoing `TransportParameters` instances and
             /// is set to `None` for `TransportParameters` received from a peer.
-            pub(crate) write_order: Option<[u8; TransportParameterId::SUPPORTED.len()]>,
+            pub(crate) write_order: Option<[TransportParameterId; TransportParameterId::SUPPORTED.len()]>,
         }
 
         // We deliberately don't implement the `Default` trait, since that would be public, and
@@ -162,21 +163,18 @@ impl TransportParameters {
             max_idle_timeout: config.max_idle_timeout.unwrap_or(VarInt(0)),
             disable_active_migration: server_config.is_some_and(|c| !c.migration),
             active_connection_id_limit: if cid_gen.cid_len() == 0 {
-                2 // i.e. default, i.e. unsent
+                VarInt(2) // i.e. default, i.e. unsent
             } else {
-                CidQueue::LEN as u32
-            }
-            .into(),
+                VarInt(from_usize(CidQueue::LEN))
+            },
             max_datagram_frame_size: config
                 .datagram_receive_buffer_size
-                .map(|x| (x.min(u16::MAX.into()) as u16).into()),
+                .map(|size| to_u16(size).into()),
             grease_quic_bit: endpoint_config.grease_quic_bit,
-            min_ack_delay: Some(
-                VarInt::from_u64(u64::try_from(TIMER_GRANULARITY.as_micros()).unwrap()).unwrap(),
-            ),
+            min_ack_delay: Some(VarInt(as_micros(TIMER_GRANULARITY))),
             grease_transport_parameter: Some(ReservedTransportParameter::random(rng)),
             write_order: Some({
-                let mut order = std::array::from_fn(|i| i as u8);
+                let mut order = TransportParameterId::SUPPORTED;
                 order.shuffle(rng);
                 order
             }),
@@ -225,8 +223,8 @@ pub(crate) struct PreferredAddress {
 }
 
 impl PreferredAddress {
-    fn wire_size(&self) -> u16 {
-        4 + 2 + 16 + 2 + 1 + self.connection_id.len() as u16 + 16
+    fn wire_size(&self) -> usize {
+        4 + 2 + 16 + 2 + 1 + self.connection_id.len() + RESET_TOKEN_SIZE
     }
 
     fn write<W: BufMut>(&self, w: &mut W) {
@@ -234,8 +232,7 @@ impl PreferredAddress {
         w.write::<u16>(self.address_v4.map_or(0, |x| x.port()));
         w.write(self.address_v6.map_or(Ipv6Addr::UNSPECIFIED, |x| *x.ip()));
         w.write::<u16>(self.address_v6.map_or(0, |x| x.port()));
-        w.write::<u8>(self.connection_id.len() as u8);
-        w.put_slice(&self.connection_id);
+        self.connection_id.encode_long(w);
         w.put_slice(&self.stateless_reset_token);
     }
 
@@ -244,13 +241,11 @@ impl PreferredAddress {
         let port_v4 = r.get::<u16>()?;
         let ip_v6 = r.get::<Ipv6Addr>()?;
         let port_v6 = r.get::<u16>()?;
-        let cid_len = r.get::<u8>()?;
-        if r.remaining() < cid_len as usize || cid_len > MAX_CID_SIZE as u8 {
+        let cid_len = usize::from(r.get::<u8>()?);
+        if r.remaining() < cid_len || cid_len > MAX_CID_SIZE {
             return Err(Error::Malformed);
         }
-        let mut stage = [0; MAX_CID_SIZE];
-        r.copy_to_slice(&mut stage[0..cid_len as usize]);
-        let cid = ConnectionId::new(&stage[0..cid_len as usize]);
+        let cid = ConnectionId::from_buf(r, cid_len);
         if r.remaining() < 16 {
             return Err(Error::Malformed);
         }
@@ -307,12 +302,9 @@ impl From<UnexpectedEnd> for Error {
 impl TransportParameters {
     /// Encode `TransportParameters` into buffer
     pub fn write<W: BufMut>(&self, w: &mut W) {
-        for idx in self
-            .write_order
-            .as_ref()
-            .unwrap_or(&std::array::from_fn(|i| i as u8))
-        {
-            let id = TransportParameterId::SUPPORTED[*idx as usize];
+        for id in self.write_order.unwrap_or(TransportParameterId::SUPPORTED) {
+            macro_rules! write_params {
+                {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr,)*} => {
             match id {
                 TransportParameterId::ReservedTransportParameter => {
                     if let Some(param) = self.grease_transport_parameter {
@@ -342,7 +334,7 @@ impl TransportParameters {
                 TransportParameterId::PreferredAddress => {
                     if let Some(ref x) = self.preferred_address {
                         w.write_var(id as u64);
-                        w.write_var(u64::from(x.wire_size()));
+                        w.write_var(from_usize(x.wire_size()));
                         x.write(w);
                     }
                 }
@@ -380,30 +372,25 @@ impl TransportParameters {
                         w.write(x);
                     }
                 }
-                id => {
-                    macro_rules! write_params {
-                        {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr,)*} => {
-                            match id {
-                                $(TransportParameterId::$id => {
-                                    if self.$name.0 != $default {
-                                        w.write_var(id as u64);
-                                        w.write(VarInt::try_from(self.$name.size()).unwrap());
-                                        w.write(self.$name);
-                                    }
-                                })*,
-                                _ => {
-                                    unimplemented!("Missing implementation of write for transport parameter with code {id:?}");
-                                }
-                            }
-                        }
+                $(TransportParameterId::$id => {
+                    if self.$name.0 != $default {
+                        w.write_var(id as u64);
+                        w.write_var(from_usize(self.$name.size()));
+                        w.write(self.$name);
                     }
-                    apply_params!(write_params);
+                })*
+            }
                 }
             }
+            apply_params!(write_params);
         }
     }
 
     /// Decode `TransportParameters` from buffer
+    ///
+    /// # Errors
+    ///
+    /// If the parameters cannot be decoded, or if one has a value that RFC 9000 does not allow.
     pub fn read<R: Buf>(side: Side, r: &mut R) -> Result<Self, Error> {
         // Initialize to protocol-specified defaults
         let mut params = Self::default();
@@ -425,10 +412,10 @@ impl TransportParameters {
         while r.has_remaining() {
             let id = r.get_var()?;
             let len = r.get_var()?;
-            if (r.remaining() as u64) < len {
+            let len = to_usize(len);
+            if r.remaining() < len {
                 return Err(Error::Malformed);
             }
-            let len = len as usize;
             let Ok(id) = TransportParameterId::try_from(id) else {
                 // unknown transport parameters are ignored
                 r.advance(len);
@@ -437,6 +424,8 @@ impl TransportParameters {
 
             let remaining_before = r.remaining();
 
+            macro_rules! parse {
+                {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr,)*} => {
             match id {
                 TransportParameterId::OriginalDestinationConnectionId => {
                     decode_cid(len, &mut params.original_dst_cid, r)?;
@@ -478,61 +467,59 @@ impl TransportParameters {
                     _ => return Err(Error::Malformed),
                 },
                 TransportParameterId::MinAckDelayDraft07 => params.min_ack_delay = Some(r.get()?),
-                _ => {
-                    macro_rules! parse {
-                        {$($(#[$doc:meta])* $name:ident ($id:ident) = $default:expr,)*} => {
-                            match id {
-                                $(TransportParameterId::$id => {
-                                    let value = r.get::<VarInt>()?;
-                                    if len != value.size() || got.$name { return Err(Error::Malformed); }
-                                    params.$name = value.into();
-                                    got.$name = true;
-                                })*
-                                _ => r.advance(len),
-                            }
-                        }
-                    }
-                    apply_params!(parse);
+                TransportParameterId::ReservedTransportParameter => r.advance(len),
+                $(TransportParameterId::$id => {
+                    let value = r.get::<VarInt>()?;
+                    if len != value.size() || got.$name { return Err(Error::Malformed); }
+                    params.$name = value;
+                    got.$name = true;
+                })*
+            }
                 }
             }
+            apply_params!(parse);
 
             if remaining_before - r.remaining() != len {
                 return Err(Error::Malformed);
             }
         }
 
-        // Semantic validation
+        params.validate(side)?;
+        Ok(params)
+    }
 
+    /// Whether the values are ones that a peer of `side` may receive
+    fn validate(&self, side: Side) -> Result<(), Error> {
         // https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2-4.26.1
-        if params.ack_delay_exponent.0 > 20
+        if self.ack_delay_exponent.0 > 20
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2-4.28.1
-            || params.max_ack_delay.0 >= 1 << 14
+            || self.max_ack_delay.0 >= 1 << 14
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2-6.2.1
-            || params.active_connection_id_limit.0 < 2
+            || self.active_connection_id_limit.0 < 2
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2-4.10.1
-            || params.max_udp_payload_size.0 < 1200
+            || self.max_udp_payload_size.0 < 1200
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-4.6-2
-            || params.initial_max_streams_bidi.0 > MAX_STREAM_COUNT
-            || params.initial_max_streams_uni.0 > MAX_STREAM_COUNT
+            || self.initial_max_streams_bidi.0 > MAX_STREAM_COUNT
+            || self.initial_max_streams_uni.0 > MAX_STREAM_COUNT
             // https://www.ietf.org/archive/id/draft-ietf-quic-ack-frequency-08.html#section-3-4
-            || params.min_ack_delay.is_some_and(|min_ack_delay| {
+            || self.min_ack_delay.is_some_and(|min_ack_delay| {
                 // min_ack_delay uses microseconds, whereas max_ack_delay uses milliseconds
-                min_ack_delay.0 > params.max_ack_delay.0 * 1_000
+                min_ack_delay.0 > self.max_ack_delay.0 * 1_000
             })
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2-8
             || (side.is_server()
-                && (params.original_dst_cid.is_some()
-                    || params.preferred_address.is_some()
-                    || params.retry_src_cid.is_some()
-                    || params.stateless_reset_token.is_some()))
+                && (self.original_dst_cid.is_some()
+                    || self.preferred_address.is_some()
+                    || self.retry_src_cid.is_some()
+                    || self.stateless_reset_token.is_some()))
             // https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2-4.38.1
-            || params
+            || self
                 .preferred_address.is_some_and(|x| x.connection_id.is_empty())
         {
             return Err(Error::IllegalValue);
         }
 
-        Ok(params)
+        Ok(())
     }
 }
 
@@ -569,7 +556,7 @@ impl ReservedTransportParameter {
 
         let payload = {
             let mut slice = [0u8; Self::MAX_PAYLOAD_LEN];
-            rng.fill_bytes(&mut slice[..payload_len]);
+            rng.fill_bytes(slice.get_mut(..payload_len).unwrap_or_default());
             slice
         };
 
@@ -583,7 +570,7 @@ impl ReservedTransportParameter {
     fn write(&self, w: &mut impl BufMut) {
         w.write_var(self.id.0);
         w.write_var(self.payload_len as u64);
-        w.put_slice(&self.payload[..self.payload_len]);
+        w.put_slice(self.payload.get(..self.payload_len).unwrap_or_default());
     }
 
     /// Generates a random reserved identifier of the form `31 * N + 27`, as required by RFC 9000.
@@ -600,9 +587,8 @@ impl ReservedTransportParameter {
             id % 31 == 27,
             "generated id does not have the form of 31 * N + 27"
         );
-        VarInt::from_u64(id).expect(
-            "generated id does fit into range of allowed transport parameter IDs: [0; 2^62)",
-        )
+        // Below 2^62, so that it fits
+        VarInt(id)
     }
 
     /// The maximum length of the payload to include as the parameter payload.
@@ -643,7 +629,7 @@ pub(crate) enum TransportParameterId {
     GreaseQuicBit = 0x2AB2,
 
     // https://datatracker.ietf.org/doc/html/draft-ietf-quic-ack-frequency#section-10.1
-    MinAckDelayDraft07 = 0xFF04DE1B,
+    MinAckDelayDraft07 = 0xFF04_DE1B,
 }
 
 impl TransportParameterId {
@@ -798,7 +784,7 @@ mod test {
 
         #[inline]
         fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-            Ok(self.next_u64() as u32)
+            Ok(u32::try_from(self.next_u64() & u64::from(u32::MAX)).unwrap())
         }
 
         #[inline]

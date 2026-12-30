@@ -32,7 +32,7 @@ use crate::{
     range_set::ArrayRangeSet,
     shared::{
         ConnectionEvent, ConnectionEventInner, ConnectionId, DatagramConnectionEvent, EcnCodepoint,
-        EndpointEvent, EndpointEventInner,
+        EndpointEvent, EndpointEventInner, FourTuple,
     },
     token::{ResetToken, Token, TokenPayload},
     transport_parameters::TransportParameters,
@@ -243,20 +243,22 @@ pub struct Connection {
 impl Connection {
     pub(crate) fn new(
         endpoint_config: Arc<EndpointConfig>,
-        config: Arc<TransportConfig>,
-        init_cid: ConnectionId,
-        loc_cid: ConnectionId,
-        rem_cid: ConnectionId,
-        remote: SocketAddr,
-        local_ip: Option<IpAddr>,
-        crypto: Box<dyn crypto::Session>,
+        new: NewConnection,
         cid_gen: &dyn ConnectionIdGenerator,
-        now: Instant,
-        version: u32,
         allow_mtud: bool,
         rng_seed: [u8; 32],
-        side_args: SideArgs,
     ) -> Self {
+        let NewConnection {
+            version,
+            init_cid,
+            loc_cid,
+            rem_cid,
+            addresses: FourTuple { remote, local_ip },
+            now,
+            crypto,
+            config,
+            side_args,
+        } = new;
         let pref_addr_cid = side_args.pref_addr_cid();
         let path_validated = side_args.path_validated();
         let connection_side = ConnectionSide::from(side_args);
@@ -766,7 +768,7 @@ impl Connection {
             );
 
             let builder = builder_storage.insert(PacketBuilder::new(
-                PacketStart {
+                &PacketStart {
                     now,
                     space_id,
                     dst_cid: self.rem_cids.active(),
@@ -943,7 +945,7 @@ impl Connection {
             buf.reserve(buf_capacity);
 
             let mut builder = PacketBuilder::new(
-                PacketStart {
+                &PacketStart {
                     now,
                     space_id,
                     dst_cid: self.rem_cids.active(),
@@ -1030,7 +1032,7 @@ impl Connection {
         // if a post-migration packet caused the CID to be retired, it's fair to pretend
         // this is sent first.
         let mut builder = PacketBuilder::new(
-            PacketStart {
+            &PacketStart {
                 now,
                 space_id: SpaceId::Data,
                 dst_cid,
@@ -1427,7 +1429,7 @@ impl Connection {
     /// If the target for this limit is reduced using [`set_max_concurrent_streams`](Self::set_max_concurrent_streams),
     /// it will not change immediately, even if fewer streams are open. Instead, it will
     /// decrement by one for each time a remotely initiated stream of matching directionality is closed.
-    pub const fn max_concurrent_streams(&self, dir: Dir) -> u64 {
+    pub fn max_concurrent_streams(&self, dir: Dir) -> u64 {
         self.streams.max_concurrent(dir)
     }
 
@@ -1826,9 +1828,9 @@ impl Connection {
                 // Include max_ack_delay and backoff for ApplicationData.
                 duration += self.ack_frequency.max_ack_delay_for_pto() * backoff;
             }
-            let last_ack_eliciting = match self.spaces[space].time_of_last_ack_eliciting_packet {
-                Some(time) => time,
-                None => continue,
+            let Some(last_ack_eliciting) = self.spaces[space].time_of_last_ack_eliciting_packet
+            else {
+                continue;
             };
             let pto = last_ack_eliciting + duration;
             if result.is_none_or(|(earliest_pto, _)| pto < earliest_pto) {
@@ -1920,9 +1922,8 @@ impl Connection {
             }
         }
 
-        let packet = match packet {
-            Some(x) => x,
-            None => return,
+        let Some(packet) = packet else {
+            return;
         };
         if self.side.is_server() {
             if self.spaces[SpaceId::Initial].crypto.is_some() && space_id == SpaceId::Handshake {
@@ -1944,9 +1945,8 @@ impl Connection {
     }
 
     fn reset_idle_timeout(&mut self, now: Instant, space: SpaceId) {
-        let timeout = match self.idle_timeout {
-            None => return,
-            Some(dur) => dur,
+        let Some(timeout) = self.idle_timeout else {
+            return;
         };
         if self.state.is_closed() {
             self.timers.stop(Timer::Idle);
@@ -2014,9 +2014,8 @@ impl Connection {
     }
 
     fn init_0rtt(&mut self) {
-        let (header, packet) = match self.crypto.early_crypto() {
-            Some(x) => x,
-            None => return,
+        let Some((header, packet)) = self.crypto.early_crypto() else {
+            return;
         };
         if self.side.is_client() {
             match self.crypto.transport_parameters() {
@@ -2932,7 +2931,7 @@ impl Connection {
                 Frame::Datagram(datagram) => {
                     if self
                         .datagrams
-                        .received(datagram, &self.config.datagram_receive_buffer_size)?
+                        .received(datagram, self.config.datagram_receive_buffer_size)?
                     {
                         self.events.push_back(Event::DatagramReceived);
                     }
@@ -3070,9 +3069,8 @@ impl Connection {
 
     /// Switch to a previously unused remote connection ID, if possible
     fn update_rem_cid(&mut self) {
-        let (reset_token, retired) = match self.rem_cids.next() {
-            Some(x) => x,
-            None => return,
+        let Some((reset_token, retired)) = self.rem_cids.next() else {
+            return;
         };
 
         // Retire the current remote CID and any CIDs we had to skip.
@@ -3223,9 +3221,8 @@ impl Connection {
 
         // CRYPTO
         while buf.len() + frame::Crypto::SIZE_BOUND < max_size && !is_0rtt {
-            let mut frame = match space.pending.crypto.pop_front() {
-                Some(x) => x,
-                None => break,
+            let Some(mut frame) = space.pending.crypto.pop_front() else {
+                break;
             };
 
             // Calculate the maximum amount of crypto data we can store in the buffer.
@@ -3275,9 +3272,8 @@ impl Connection {
 
         // NEW_CONNECTION_ID
         while buf.len() + NewConnectionId::SIZE_BOUND < max_size {
-            let issued = match space.pending.new_cids.pop() {
-                Some(x) => x,
-                None => break,
+            let Some(issued) = space.pending.new_cids.pop() else {
+                break;
             };
             trace!(
                 sequence = issued.sequence,
@@ -3297,9 +3293,8 @@ impl Connection {
 
         // RETIRE_CONNECTION_ID
         while buf.len() + frame::RETIRE_CONNECTION_ID_SIZE_BOUND < max_size {
-            let seq = match space.pending.retire_cids.pop() {
-                Some(x) => x,
-                None => break,
+            let Some(seq) = space.pending.retire_cids.pop() else {
+                break;
             };
             trace!(sequence = seq, "RETIRE_CONNECTION_ID");
             buf.write(frame::FrameType::RETIRE_CONNECTION_ID);
@@ -3512,9 +3507,8 @@ impl Connection {
             self.next_crypto.as_ref(),
         )?;
 
-        let result = match result {
-            Some(r) => r,
-            None => return Ok(None),
+        let Some(result) = result else {
+            return Ok(None);
         };
 
         if result.outgoing_key_update_acked
@@ -3829,6 +3823,20 @@ impl From<SideArgs> for ConnectionSide {
             } => Self::Server { server_config },
         }
     }
+}
+
+/// What [`Connection::new`] needs to know about one connection
+pub(crate) struct NewConnection {
+    pub(crate) version: u32,
+    /// The connection ID to which the client sends its first packet
+    pub(crate) init_cid: ConnectionId,
+    pub(crate) loc_cid: ConnectionId,
+    pub(crate) rem_cid: ConnectionId,
+    pub(crate) addresses: FourTuple,
+    pub(crate) now: Instant,
+    pub(crate) crypto: Box<dyn crypto::Session>,
+    pub(crate) config: Arc<TransportConfig>,
+    pub(crate) side_args: SideArgs,
 }
 
 /// Parameters to `Connection::new` specific to it being client-side or server-side

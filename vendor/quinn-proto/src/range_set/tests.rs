@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use super::*;
+use crate::cast::to_usize;
 
 macro_rules! common_set_tests {
     ($set_name:ident, $set_type:ident) => {
@@ -161,7 +162,7 @@ macro_rules! common_set_tests {
 
             fn create_initial_sets(max_range: u64) -> ($set_type, RefRangeSet) {
                 let mut set = $set_type::new();
-                let mut reference = RefRangeSet::new(max_range as usize);
+                let mut reference = RefRangeSet::new(to_usize(max_range));
                 assert_sets_equal(&set, &reference);
 
                 assert_eq!(set.insert(2..6), reference.insert(2..6));
@@ -227,7 +228,7 @@ impl RefRangeSet {
         assert!(x.end <= self.data.len() as u64);
 
         for i in x {
-            let i = i as usize;
+            let i = to_usize(i);
             if !self.data[i] {
                 result = true;
                 self.data[i] = true;
@@ -243,7 +244,7 @@ impl RefRangeSet {
         assert!(x.end <= self.data.len() as u64);
 
         for i in x {
-            let i = i as usize;
+            let i = to_usize(i);
             if self.data[i] {
                 result = true;
                 self.data[i] = false;

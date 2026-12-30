@@ -1,9 +1,7 @@
 use std::{
     collections::{HashMap, hash_map},
-    convert::TryFrom,
-    fmt, mem,
+    fmt,
     net::{IpAddr, SocketAddr},
-    ops::{Index, IndexMut},
     sync::Arc,
 };
 
@@ -19,12 +17,13 @@ use tracing::{debug, error, trace, warn};
 
 use crate::{
     Duration, INITIAL_MTU, Instant, MAX_CID_SIZE, MIN_INITIAL_SIZE, RESET_TOKEN_SIZE, ResetToken,
-    Side, Transmit, TransportConfig, TransportError,
+    Side, Transmit, TransportError,
+    cast::from_usize,
     cid_generator::ConnectionIdGenerator,
     coding::BufMutExt,
     config::{ClientConfig, EndpointConfig, ServerConfig},
-    connection::{Connection, ConnectionError, SideArgs},
-    crypto::{self, Keys},
+    connection::{Connection, ConnectionError, NewConnection, SideArgs},
+    crypto::Keys,
     frame,
     packet::{
         FixedLengthConnectionIdParser, Header, InitialHeader, InitialPacket, PacketDecodeError,
@@ -32,7 +31,7 @@ use crate::{
     },
     shared::{
         ConnectionEvent, ConnectionEventInner, ConnectionId, DatagramConnectionEvent, EcnCodepoint,
-        EndpointEvent, EndpointEventInner, IssuedCid,
+        EndpointEvent, EndpointEventInner, FourTuple, IssuedCid,
     },
     token::{IncomingToken, Token, TokenPayload},
     transport_parameters::{PreferredAddress, TransportParameters},
@@ -69,18 +68,29 @@ impl Endpoint {
     /// over the rng seed configured in [`EndpointConfig`]). Note that the `rng_seed` parameter will
     /// be removed in a future release, so prefer setting it to `None` and configuring rng seeds
     /// using [`EndpointConfig::rng_seed`].
+    ///
+    /// # Panics
+    ///
+    /// If the operating system gives no random numbers and there is no seed.
+    #[expect(
+        clippy::expect_used,
+        reason = "connection IDs and tokens must not be predictable, so nothing works without random numbers"
+    )]
     pub fn new(
         config: Arc<EndpointConfig>,
         server_config: Option<Arc<ServerConfig>>,
         allow_mtud: bool,
         rng_seed: Option<[u8; 32]>,
     ) -> Self {
-        Self {
-            rng: match rng_seed.or(config.rng_seed) {
-                Some(seed) => StdRng::from_seed(seed),
-                None => StdRng::try_from_rng(&mut SysRng)
-                    .expect("failed to seed random number generator from system"),
+        let rng = rng_seed.or(config.rng_seed).map_or_else(
+            || {
+                StdRng::try_from_rng(&mut SysRng)
+                    .expect("failed to seed random number generator from system")
             },
+            StdRng::from_seed,
+        );
+        Self {
+            rng,
             index: ConnectionIndex::default(),
             connections: Slab::new(),
             local_cid_generator: (config.connection_id_generator_factory.as_ref())(),
@@ -103,6 +113,10 @@ impl Endpoint {
     /// Process `EndpointEvent`s emitted from related `Connection`s
     ///
     /// In turn, processing this event may return a `ConnectionEvent` for the same `Connection`.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "an event is for one call, and taking it makes that clear"
+    )]
     pub fn handle_event(
         &mut self,
         ch: ConnectionHandle,
@@ -111,10 +125,11 @@ impl Endpoint {
         use EndpointEventInner::{Drained, NeedIdentifiers, ResetToken, RetireConnectionId};
         match event.0 {
             NeedIdentifiers(now, n) => {
-                return Some(self.send_new_identifiers(now, ch, n));
+                return self.send_new_identifiers(now, ch, n);
             }
             ResetToken(remote, token) => {
-                if let Some(old) = self.connections[ch].reset_token.replace((remote, token)) {
+                let meta = self.connections.get_mut(ch.0)?;
+                if let Some(old) = meta.reset_token.replace((remote, token)) {
                     self.index.connection_reset_tokens.remove(old.0, old.1);
                 }
                 if self.index.connection_reset_tokens.insert(remote, token, ch) {
@@ -122,11 +137,11 @@ impl Endpoint {
                 }
             }
             RetireConnectionId(now, seq, allow_more_cids) => {
-                if let Some(cid) = self.connections[ch].loc_cids.remove(&seq) {
+                if let Some(cid) = self.connections.get_mut(ch.0)?.loc_cids.remove(&seq) {
                     trace!("peer retired CID {}: {}", seq, cid);
                     self.index.retire(cid);
                     if allow_more_cids {
-                        return Some(self.send_new_identifiers(now, ch, 1));
+                        return self.send_new_identifiers(now, ch, 1);
                     }
                 }
             }
@@ -174,40 +189,16 @@ impl Endpoint {
                 dst_cid,
                 version,
             }) => {
-                if self.server_config.is_none() {
-                    debug!("dropping packet with unsupported version");
-                    return None;
-                }
-                // RFC 9000 §5.2.2: "Servers MUST drop smaller packets that specify unsupported
-                // versions." Responding to short packets would let a spoofed source elicit a
-                // Version Negotiation packet larger than the datagram that triggered it.
-                if datagram_len < MIN_INITIAL_SIZE as usize {
-                    debug!("dropping short packet with unsupported version");
-                    return None;
-                }
-                trace!("sending version negotiation");
-                // Negotiate versions
-                Header::VersionNegotiate {
-                    random: self.rng.random::<u8>() | 0x40,
-                    src_cid: dst_cid,
-                    dst_cid: src_cid,
-                }
-                .encode(buf);
-                // Grease with a reserved version
-                buf.write::<u32>(match version {
-                    0x0a1a_2a3a => 0x0a1a_2a4a,
-                    _ => 0x0a1a_2a3a,
+                let answered = self.negotiate_version(datagram_len, src_cid, dst_cid, version, buf);
+                return answered.then(|| {
+                    DatagramEvent::Response(Transmit {
+                        destination: remote,
+                        ecn: None,
+                        size: buf.len(),
+                        segment_size: None,
+                        src_ip: local_ip,
+                    })
                 });
-                for &version in &self.config.supported_versions {
-                    buf.write(version);
-                }
-                return Some(DatagramEvent::Response(Transmit {
-                    destination: remote,
-                    ecn: None,
-                    size: buf.len(),
-                    segment_size: None,
-                    src_ip: local_ip,
-                }));
             }
             Err(e) => {
                 trace!("malformed header: {}", e);
@@ -222,7 +213,7 @@ impl Endpoint {
             // Handle packet on existing connection
             match route_to {
                 RouteDatagramTo::Incoming(incoming_idx) => {
-                    let incoming_buffer = &mut self.incoming_buffers[incoming_idx];
+                    let incoming_buffer = self.incoming_buffers.get_mut(incoming_idx)?;
                     let config = &incoming_buffer.server_config;
 
                     if incoming_buffer
@@ -272,6 +263,45 @@ impl Endpoint {
         }
     }
 
+    /// Writes a Version Negotiation packet if the datagram deserves one, and returns whether it did
+    fn negotiate_version(
+        &mut self,
+        datagram_len: usize,
+        client_cid: ConnectionId,
+        server_cid: ConnectionId,
+        version: u32,
+        buf: &mut Vec<u8>,
+    ) -> bool {
+        if self.server_config.is_none() {
+            debug!("dropping packet with unsupported version");
+            return false;
+        }
+        // RFC 9000 §5.2.2: "Servers MUST drop smaller packets that specify unsupported
+        // versions." Responding to short packets would let a spoofed source elicit a
+        // Version Negotiation packet larger than the datagram that triggered it.
+        if datagram_len < usize::from(MIN_INITIAL_SIZE) {
+            debug!("dropping short packet with unsupported version");
+            return false;
+        }
+        trace!("sending version negotiation");
+        // Negotiate versions
+        Header::VersionNegotiate {
+            random: self.rng.random::<u8>() | 0x40,
+            src_cid: server_cid,
+            dst_cid: client_cid,
+        }
+        .encode(buf);
+        // Grease with a reserved version
+        buf.write::<u32>(match version {
+            0x0a1a_2a3a => 0x0a1a_2a4a,
+            _ => 0x0a1a_2a3a,
+        });
+        for &version in &self.config.supported_versions {
+            buf.write(version);
+        }
+        true
+    }
+
     fn stateless_reset(
         &mut self,
         now: Instant,
@@ -280,6 +310,11 @@ impl Endpoint {
         dst_cid: ConnectionId,
         buf: &mut Vec<u8>,
     ) -> Option<Transmit> {
+        /// Minimum amount of padding for the stateless reset to look like a short-header packet
+        const MIN_PADDING_LEN: usize = 5;
+        /// Resets with at least this much padding can't possibly be distinguished from real packets
+        const IDEAL_MIN_PADDING_LEN: usize = MIN_PADDING_LEN + MAX_CID_SIZE;
+
         if self
             .last_stateless_reset
             .is_some_and(|last| last + self.config.min_reset_interval > now)
@@ -287,9 +322,6 @@ impl Endpoint {
             debug!("ignoring unexpected packet within minimum stateless reset interval");
             return None;
         }
-
-        /// Minimum amount of padding for the stateless reset to look like a short-header packet
-        const MIN_PADDING_LEN: usize = 5;
 
         // Prevent amplification attacks and reset loops by ensuring we pad to at most 1 byte
         // smaller than the inciting packet.
@@ -309,8 +341,6 @@ impl Endpoint {
             dst_cid, addresses.remote
         );
         self.last_stateless_reset = Some(now);
-        // Resets with at least this much padding can't possibly be distinguished from real packets
-        const IDEAL_MIN_PADDING_LEN: usize = MIN_PADDING_LEN + MAX_CID_SIZE;
         let padding_len = if max_padding_len <= IDEAL_MIN_PADDING_LEN {
             max_padding_len
         } else {
@@ -319,8 +349,10 @@ impl Endpoint {
         };
         buf.reserve(padding_len + RESET_TOKEN_SIZE);
         buf.resize(padding_len, 0);
-        self.rng.fill_bytes(&mut buf[0..padding_len]);
-        buf[0] = 0b0100_0000 | (buf[0] >> 2);
+        self.rng.fill_bytes(buf);
+        if let Some(first) = buf.first_mut() {
+            *first = 0b0100_0000 | (*first >> 2);
+        }
         buf.extend_from_slice(&ResetToken::new(&*self.config.reset_key, dst_cid));
 
         debug_assert!(buf.len() < inciting_dgram_len);
@@ -335,6 +367,11 @@ impl Endpoint {
     }
 
     /// Initiate a connection
+    ///
+    /// # Errors
+    ///
+    /// If `remote` or `server_name` is not valid, the version is not supported, or no connection
+    /// IDs are left.
     pub fn connect(
         &mut self,
         now: Instant,
@@ -375,20 +412,22 @@ impl Endpoint {
 
         let conn = self.add_connection(
             ch,
-            config.version,
-            remote_id,
-            loc_cid,
-            remote_id,
-            FourTuple {
-                remote,
-                local_ip: None,
-            },
-            now,
-            tls,
-            config.transport,
-            SideArgs::Client {
-                token_store: config.token_store,
-                server_name: server_name.into(),
+            NewConnection {
+                version: config.version,
+                init_cid: remote_id,
+                loc_cid,
+                rem_cid: remote_id,
+                addresses: FourTuple {
+                    remote,
+                    local_ip: None,
+                },
+                now,
+                crypto: tls,
+                config: config.transport,
+                side_args: SideArgs::Client {
+                    token_store: config.token_store,
+                    server_name: server_name.into(),
+                },
             },
         );
         Ok((ch, conn))
@@ -399,11 +438,15 @@ impl Endpoint {
         now: Instant,
         ch: ConnectionHandle,
         num: u64,
-    ) -> ConnectionEvent {
+    ) -> Option<ConnectionEvent> {
+        if !self.connections.contains(ch.0) {
+            error!(id = ch.0, "unknown connection asked for connection IDs");
+            return None;
+        }
         let mut ids = vec![];
         for _ in 0..num {
             let id = self.new_cid(ch);
-            let meta = &mut self.connections[ch];
+            let meta = self.connections.get_mut(ch.0)?;
             let sequence = meta.cids_issued;
             meta.cids_issued += 1;
             meta.loc_cids.insert(sequence, id);
@@ -413,7 +456,9 @@ impl Endpoint {
                 reset_token: ResetToken::new(&*self.config.reset_key, id),
             });
         }
-        ConnectionEvent(ConnectionEventInner::NewIdentifiers(ids, now))
+        Some(ConnectionEvent(ConnectionEventInner::NewIdentifiers(
+            ids, now,
+        )))
     }
 
     /// Generate a connection ID for `ch`
@@ -440,9 +485,9 @@ impl Endpoint {
         buf: &mut Vec<u8>,
     ) -> Option<DatagramEvent> {
         let dst_cid = event.first_decode.dst_cid();
-        let header = event.first_decode.initial_header().unwrap();
+        let header = event.first_decode.initial_header()?;
 
-        let Some(server_config) = &self.server_config else {
+        let Some(server_config) = self.server_config.clone() else {
             debug!("packet for unrecognized connection {}", dst_cid);
             return self
                 .stateless_reset(event.now, datagram_len, addresses, *dst_cid, buf)
@@ -464,9 +509,7 @@ impl Endpoint {
             return None;
         }
 
-        let crypto = if let Ok(keys) = server_config.crypto.initial_keys(header.version, dst_cid) {
-            keys
-        } else {
+        let Ok(crypto) = server_config.crypto.initial_keys(header.version, dst_cid) else {
             // This probably indicates that the user set supported_versions incorrectly in
             // `EndpointConfig`.
             debug!(
@@ -501,16 +544,12 @@ impl Endpoint {
         }
 
         let Header::Initial(header) = packet.header else {
-            panic!("non-initial packet in handle_first_packet()");
+            debug!("ignoring packet that is not an initial one");
+            return None;
         };
 
-        let server_config = self.server_config.as_ref().unwrap().clone();
-
-        let token = if let Ok(token) =
-            IncomingToken::from_header(&header, &server_config, addresses.remote)
-        {
-            token
-        } else {
+        let Ok(token) = IncomingToken::from_header(&header, &server_config, addresses.remote)
+        else {
             debug!("rejecting invalid retry token");
             return Some(DatagramEvent::Response(self.initial_close(
                 header.version,
@@ -542,14 +581,21 @@ impl Endpoint {
             rest: event.remaining,
             crypto,
             token,
-            incoming_idx,
-            improper_drop_warner: IncomingImproperDropWarner,
+            buffer_idx: incoming_idx,
+            improper_drop_warner: IncomingImproperDropWarner { armed: true },
         }))
     }
 
     /// Attempt to accept this incoming connection (an error may still occur)
-    // AcceptError cannot be made smaller without semver breakage
-    #[expect(clippy::result_large_err)]
+    ///
+    /// # Errors
+    ///
+    /// If the first packet or the start of its handshake is not valid, or if the endpoint has no
+    /// room for the connection. The error may hold a packet for the client.
+    #[expect(
+        clippy::result_large_err,
+        reason = "an error is rare, and callers match on the parts of `AcceptError`"
+    )]
     pub fn accept(
         &mut self,
         mut incoming: Incoming,
@@ -559,7 +605,7 @@ impl Endpoint {
     ) -> Result<(ConnectionHandle, Connection), AcceptError> {
         let remote_address_validated = incoming.remote_address_validated();
         incoming.improper_drop_warner.dismiss();
-        let incoming_buffer = self.incoming_buffers.remove(incoming.incoming_idx);
+        let incoming_buffer = self.incoming_buffers.remove(incoming.buffer_idx);
         self.all_incoming_buffers_total_bytes -= incoming_buffer.total_bytes;
 
         let packet_number = incoming.packet.header.number.expand(0);
@@ -571,54 +617,11 @@ impl Endpoint {
         } = incoming.packet.header;
         let server_config = server_config.unwrap_or_else(|| incoming_buffer.server_config.clone());
 
-        if server_config
-            .transport
-            .max_idle_timeout
-            .is_some_and(|timeout| {
-                incoming.received_at + Duration::from_millis(timeout.into()) <= now
-            })
+        if let Err(error) =
+            self.check_incoming(&mut incoming, now, packet_number, &server_config, buf)
         {
-            debug!("abandoning accept of stale initial");
             self.index.remove_initial(dst_cid);
-            return Err(AcceptError {
-                cause: ConnectionError::TimedOut,
-                response: None,
-            });
-        }
-
-        if self.cids_exhausted() {
-            debug!("refusing connection");
-            self.index.remove_initial(dst_cid);
-            return Err(AcceptError {
-                cause: ConnectionError::CidsExhausted,
-                response: Some(self.initial_close(
-                    version,
-                    incoming.addresses,
-                    &incoming.crypto,
-                    &src_cid,
-                    TransportError::CONNECTION_REFUSED(""),
-                    buf,
-                )),
-            });
-        }
-
-        if incoming
-            .crypto
-            .packet
-            .remote
-            .decrypt(
-                packet_number,
-                &incoming.packet.header_data,
-                &mut incoming.packet.payload,
-            )
-            .is_err()
-        {
-            debug!(packet_number, "failed to authenticate initial packet");
-            self.index.remove_initial(dst_cid);
-            return Err(AcceptError {
-                cause: TransportError::PROTOCOL_VIOLATION("authentication failed").into(),
-                response: None,
-            });
+            return Err(error);
         }
 
         let ch = ConnectionHandle(self.connections.vacant_key());
@@ -650,18 +653,20 @@ impl Endpoint {
         let transport_config = server_config.transport.clone();
         let mut conn = self.add_connection(
             ch,
-            version,
-            dst_cid,
-            loc_cid,
-            src_cid,
-            incoming.addresses,
-            incoming.received_at,
-            tls,
-            transport_config,
-            SideArgs::Server {
-                server_config,
-                pref_addr_cid,
-                path_validated: remote_address_validated,
+            NewConnection {
+                version,
+                init_cid: dst_cid,
+                loc_cid,
+                rem_cid: src_cid,
+                addresses: incoming.addresses,
+                now: incoming.received_at,
+                crypto: tls,
+                config: transport_config,
+                side_args: SideArgs::Server {
+                    server_config,
+                    pref_addr_cid,
+                    path_validated: remote_address_validated,
+                },
             },
         );
         self.index.insert_initial(dst_cid, ch);
@@ -686,25 +691,89 @@ impl Endpoint {
             Err(e) => {
                 debug!("handshake failed: {}", e);
                 self.handle_event(ch, EndpointEvent(EndpointEventInner::Drained));
-                let response = match e {
-                    ConnectionError::TransportError(ref e) => Some(self.initial_close(
+                let response = if let ConnectionError::TransportError(e) = &e {
+                    Some(self.initial_close(
                         version,
                         incoming.addresses,
                         &incoming.crypto,
                         &src_cid,
                         e.clone(),
                         buf,
-                    )),
-                    _ => None,
+                    ))
+                } else {
+                    None
                 };
                 Err(AcceptError { cause: e, response })
             }
         }
     }
 
+    /// Check that `incoming` is authentic, and that there is time and room for it
+    #[expect(
+        clippy::result_large_err,
+        reason = "an error is rare, and callers match on the parts of `AcceptError`"
+    )]
+    fn check_incoming(
+        &mut self,
+        incoming: &mut Incoming,
+        now: Instant,
+        packet_number: u64,
+        server_config: &ServerConfig,
+        buf: &mut Vec<u8>,
+    ) -> Result<(), AcceptError> {
+        if server_config
+            .transport
+            .max_idle_timeout
+            .is_some_and(|timeout| {
+                incoming.received_at + Duration::from_millis(timeout.into()) <= now
+            })
+        {
+            debug!("abandoning accept of stale initial");
+            return Err(AcceptError {
+                cause: ConnectionError::TimedOut,
+                response: None,
+            });
+        }
+
+        if self.cids_exhausted() {
+            debug!("refusing connection");
+            return Err(AcceptError {
+                cause: ConnectionError::CidsExhausted,
+                response: Some(self.initial_close(
+                    incoming.packet.header.version,
+                    incoming.addresses,
+                    &incoming.crypto,
+                    &incoming.packet.header.src_cid,
+                    TransportError::CONNECTION_REFUSED(""),
+                    buf,
+                )),
+            });
+        }
+
+        if incoming
+            .crypto
+            .packet
+            .remote
+            .decrypt(
+                packet_number,
+                &incoming.packet.header_data,
+                &mut incoming.packet.payload,
+            )
+            .is_err()
+        {
+            debug!(packet_number, "failed to authenticate initial packet");
+            return Err(AcceptError {
+                cause: TransportError::PROTOCOL_VIOLATION("authentication failed").into(),
+                response: None,
+            });
+        }
+
+        Ok(())
+    }
+
     /// Check if we should refuse a connection attempt regardless of the packet's contents
     fn early_validate_first_packet(
-        &mut self,
+        &self,
         header: &ProtectedInitialHeader,
     ) -> Result<(), TransportError> {
         // RFC9000 §7.2 dictates that initial (client-chosen) destination CIDs must be at least 8
@@ -728,7 +797,7 @@ impl Endpoint {
     }
 
     /// Reject this incoming connection attempt
-    pub fn refuse(&mut self, incoming: Incoming, buf: &mut Vec<u8>) -> Transmit {
+    pub fn refuse(&mut self, mut incoming: Incoming, buf: &mut Vec<u8>) -> Transmit {
         self.clean_up_incoming(&incoming);
         incoming.improper_drop_warner.dismiss();
 
@@ -748,14 +817,19 @@ impl Endpoint {
     ///
     /// If `incoming.may_retry()` is false, or if the `token_key` of the configuration cannot
     /// encrypt a token.
-    pub fn retry(&mut self, incoming: Incoming, buf: &mut Vec<u8>) -> Result<Transmit, RetryError> {
+    pub fn retry(
+        &mut self,
+        mut incoming: Incoming,
+        buf: &mut Vec<u8>,
+    ) -> Result<Transmit, RetryError> {
         if !incoming.may_retry() {
             return Err(RetryError(Box::new(incoming)));
         }
 
-        let server_config = self.incoming_buffers[incoming.incoming_idx]
-            .server_config
-            .clone();
+        let Some(buffer) = self.incoming_buffers.get(incoming.buffer_idx) else {
+            return Err(RetryError(Box::new(incoming)));
+        };
+        let server_config = buffer.server_config.clone();
         let payload = TokenPayload::Retry {
             address: incoming.addresses.remote,
             orig_dst_cid: incoming.packet.header.dst_cid,
@@ -803,7 +877,7 @@ impl Endpoint {
     ///
     /// Doing this actively, rather than merely dropping the [`Incoming`], is necessary to prevent
     /// memory leaks due to state within [`Endpoint`] tracking the incoming connection.
-    pub fn ignore(&mut self, incoming: Incoming) {
+    pub fn ignore(&mut self, mut incoming: Incoming) {
         self.clean_up_incoming(&incoming);
         incoming.improper_drop_warner.dismiss();
     }
@@ -811,42 +885,22 @@ impl Endpoint {
     /// Clean up endpoint data structures associated with an `Incoming`.
     fn clean_up_incoming(&mut self, incoming: &Incoming) {
         self.index.remove_initial(incoming.packet.header.dst_cid);
-        let incoming_buffer = self.incoming_buffers.remove(incoming.incoming_idx);
+        let incoming_buffer = self.incoming_buffers.remove(incoming.buffer_idx);
         self.all_incoming_buffers_total_bytes -= incoming_buffer.total_bytes;
     }
 
-    fn add_connection(
-        &mut self,
-        ch: ConnectionHandle,
-        version: u32,
-        init_cid: ConnectionId,
-        loc_cid: ConnectionId,
-        rem_cid: ConnectionId,
-        addresses: FourTuple,
-        now: Instant,
-        tls: Box<dyn crypto::Session>,
-        transport_config: Arc<TransportConfig>,
-        side_args: SideArgs,
-    ) -> Connection {
+    fn add_connection(&mut self, ch: ConnectionHandle, new: NewConnection) -> Connection {
         let mut rng_seed = [0; 32];
         self.rng.fill_bytes(&mut rng_seed);
-        let side = side_args.side();
-        let pref_addr_cid = side_args.pref_addr_cid();
+        let (init_cid, loc_cid, addresses) = (new.init_cid, new.loc_cid, new.addresses);
+        let side = new.side_args.side();
+        let pref_addr_cid = new.side_args.pref_addr_cid();
         let conn = Connection::new(
             self.config.clone(),
-            transport_config,
-            init_cid,
-            loc_cid,
-            rem_cid,
-            addresses.remote,
-            addresses.local_ip,
-            tls,
+            new,
             self.local_cid_generator.as_ref(),
-            now,
-            version,
             self.allow_mtud,
             rng_seed,
-            side_args,
         );
 
         let mut cids_issued = 0;
@@ -947,11 +1001,12 @@ impl Endpoint {
     /// We leave some space unused so that `new_cid` can be relied upon to finish quickly. We don't
     /// bother to check when CID longer than 4 bytes are used because 2^40 connections is a lot.
     fn cids_exhausted(&self) -> bool {
-        self.local_cid_generator.cid_len() <= 4
-            && self.local_cid_generator.cid_len() != 0
-            && (2usize.pow(self.local_cid_generator.cid_len() as u32 * 8)
-                - self.index.connection_ids.len())
-                < 2usize.pow(self.local_cid_generator.cid_len() as u32 * 8 - 2)
+        let cid_len = self.local_cid_generator.cid_len();
+        if cid_len == 0 || cid_len > 4 {
+            return false;
+        }
+        let available = 1u64 << (cid_len * 8);
+        available - from_usize(self.index.connection_ids.len()) < available / 4
     }
 }
 
@@ -969,7 +1024,7 @@ impl fmt::Debug for Endpoint {
                 "all_incoming_buffers_total_bytes",
                 &self.all_incoming_buffers_total_bytes,
             )
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -1115,19 +1170,16 @@ impl ConnectionIndex {
                 return Some(RouteDatagramTo::Connection(ch));
             }
         }
-        let data = datagram.data();
-        if data.len() < RESET_TOKEN_SIZE {
-            return None;
-        }
+        let token = datagram.data().last_chunk::<RESET_TOKEN_SIZE>()?;
         self.connection_reset_tokens
-            .get(addresses.remote, &data[data.len() - RESET_TOKEN_SIZE..])
+            .get(addresses.remote, *token)
             .copied()
             .map(RouteDatagramTo::Connection)
     }
 }
 
 #[derive(Debug)]
-pub struct ConnectionMeta {
+struct ConnectionMeta {
     init_cid: ConnectionId,
     /// Number of local connection IDs that have been issued in `NEW_CONNECTION_ID` frames.
     cids_issued: u64,
@@ -1153,19 +1205,6 @@ impl From<ConnectionHandle> for usize {
     }
 }
 
-impl Index<ConnectionHandle> for Slab<ConnectionMeta> {
-    type Output = ConnectionMeta;
-    fn index(&self, ch: ConnectionHandle) -> &ConnectionMeta {
-        &self[ch.0]
-    }
-}
-
-impl IndexMut<ConnectionHandle> for Slab<ConnectionMeta> {
-    fn index_mut(&mut self, ch: ConnectionHandle) -> &mut ConnectionMeta {
-        &mut self[ch.0]
-    }
-}
-
 /// Event resulting from processing a single datagram
 pub enum DatagramEvent {
     /// The datagram is redirected to its `Connection`
@@ -1185,7 +1224,8 @@ pub struct Incoming {
     rest: Option<BytesMut>,
     crypto: Keys,
     token: IncomingToken,
-    incoming_idx: usize,
+    /// Key in `Endpoint::incoming_buffers`
+    buffer_idx: usize,
     improper_drop_warner: IncomingImproperDropWarner,
 }
 
@@ -1235,22 +1275,27 @@ impl fmt::Debug for Incoming {
             // packet doesn't implement debug
             // rest is too big and not meaningful enough
             .field("token", &self.token)
-            .field("incoming_idx", &self.incoming_idx)
+            .field("buffer_idx", &self.buffer_idx)
             // improper drop warner contains no information
             .finish_non_exhaustive()
     }
 }
 
-struct IncomingImproperDropWarner;
+struct IncomingImproperDropWarner {
+    armed: bool,
+}
 
 impl IncomingImproperDropWarner {
-    const fn dismiss(self) {
-        mem::forget(self);
+    const fn dismiss(&mut self) {
+        self.armed = false;
     }
 }
 
 impl Drop for IncomingImproperDropWarner {
     fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
         warn!(
             "quinn_proto::Incoming dropped without passing to Endpoint::accept/refuse/retry/ignore \
                (may cause memory leak and eventual inability to accept new connections)"
@@ -1344,19 +1389,7 @@ impl ResetTokenTable {
         }
     }
 
-    fn get(&self, remote: SocketAddr, token: &[u8]) -> Option<&ConnectionHandle> {
-        let token = ResetToken::from(<[u8; RESET_TOKEN_SIZE]>::try_from(token).ok()?);
-        self.0.get(&remote)?.get(&token)
+    fn get(&self, remote: SocketAddr, token: [u8; RESET_TOKEN_SIZE]) -> Option<&ConnectionHandle> {
+        self.0.get(&remote)?.get(&ResetToken::from(token))
     }
-}
-
-/// Identifies a connection by the combination of remote and local addresses
-///
-/// Including the local ensures good behavior when the host has multiple IP addresses on the same
-/// subnet and zero-length connection IDs are in use.
-#[derive(Hash, Eq, PartialEq, Debug, Copy, Clone)]
-struct FourTuple {
-    remote: SocketAddr,
-    // A single socket can only listen on a single port, so no need to store it explicitly
-    local_ip: Option<IpAddr>,
 }

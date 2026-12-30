@@ -10,6 +10,7 @@ use tinyvec::TinyVec;
 use crate::{
     Dir, MAX_CID_SIZE, RESET_TOKEN_SIZE, ResetToken, StreamId, TransportError, TransportErrorCode,
     VarInt,
+    cast::from_usize,
     coding::{self, BufExt, BufMutExt, UnexpectedEnd},
     range_set::ArrayRangeSet,
     shared::{ConnectionId, EcnCodepoint},
@@ -21,18 +22,14 @@ pub struct FrameType(u64);
 
 impl FrameType {
     fn stream(self) -> Option<StreamInfo> {
-        if STREAM_TYS.contains(&self.0) {
-            Some(StreamInfo(self.0 as u8))
-        } else {
-            None
-        }
+        let flags = u8::try_from(self.0).ok()?;
+        STREAM_TYS.contains(&self.0).then_some(StreamInfo(flags))
     }
     fn datagram(self) -> Option<DatagramInfo> {
-        if DATAGRAM_TYS.contains(&self.0) {
-            Some(DatagramInfo(self.0 as u8))
-        } else {
-            None
-        }
+        let flags = u8::try_from(self.0).ok()?;
+        DATAGRAM_TYS
+            .contains(&self.0)
+            .then_some(DatagramInfo(flags))
     }
 }
 
@@ -45,7 +42,7 @@ impl coding::Codec for FrameType {
     }
 }
 
-pub trait FrameStruct {
+pub(crate) trait FrameStruct {
     /// Smallest number of bytes this type of frame is guaranteed to fit within.
     const SIZE_BOUND: usize;
 }
@@ -137,7 +134,7 @@ const STREAM_TYS: RangeInclusive<u64> = RangeInclusive::new(0x08, 0x0f);
 const DATAGRAM_TYS: RangeInclusive<u64> = RangeInclusive::new(0x30, 0x31);
 
 #[derive(Debug)]
-pub enum Frame {
+pub(crate) enum Frame {
     Padding,
     Ping,
     Ack(Ack),
@@ -216,7 +213,7 @@ impl Frame {
 }
 
 #[derive(Clone, Debug)]
-pub enum Close {
+pub(crate) enum Close {
     Connection(ConnectionClose),
     Application(ApplicationClose),
 }
@@ -292,14 +289,17 @@ impl ConnectionClose {
         out.write(self.error_code); // <= 8 bytes
         let ty = self.frame_type.map_or(0, |x| x.0);
         out.write_var(ty); // <= 8 bytes
-        let max_len = max_len
-            - 3
-            - VarInt::from_u64(ty).unwrap().size()
-            - VarInt::from_u64(self.reason.len() as u64).unwrap().size();
-        let actual_len = self.reason.len().min(max_len);
-        out.write_var(actual_len as u64); // <= 8 bytes
-        out.put_slice(&self.reason[0..actual_len]); // whatever's left
+        let max_len =
+            max_len - 3 - VarInt(ty).size() - VarInt(from_usize(self.reason.len())).size();
+        write_reason(&self.reason, max_len, out);
     }
+}
+
+/// Writes the reason for closing a connection, cut to `max_len`
+fn write_reason<W: BufMut>(reason: &[u8], max_len: usize, out: &mut W) {
+    let reason = reason.get(..max_len).unwrap_or(reason);
+    out.write_var(from_usize(reason.len())); // <= 8 bytes
+    out.put_slice(reason); // whatever's left
 }
 
 /// Reason given by an application for closing the connection
@@ -333,15 +333,13 @@ impl ApplicationClose {
     pub(crate) fn encode<W: BufMut>(&self, out: &mut W, max_len: usize) {
         out.write(FrameType::APPLICATION_CLOSE); // 1 byte
         out.write(self.error_code); // <= 8 bytes
-        let max_len = max_len - 3 - VarInt::from_u64(self.reason.len() as u64).unwrap().size();
-        let actual_len = self.reason.len().min(max_len);
-        out.write_var(actual_len as u64); // <= 8 bytes
-        out.put_slice(&self.reason[0..actual_len]); // whatever's left
+        let max_len = max_len - 3 - VarInt(from_usize(self.reason.len())).size();
+        write_reason(&self.reason, max_len, out);
     }
 }
 
 #[derive(Clone, Eq, PartialEq)]
-pub struct Ack {
+pub(crate) struct Ack {
     pub largest: u64,
     pub delay: u64,
     pub additional: Bytes,
@@ -356,7 +354,7 @@ impl fmt::Debug for Ack {
             if !first {
                 ranges.push(',');
             }
-            write!(ranges, "{range:?}").unwrap();
+            write!(ranges, "{range:?}")?;
             first = false;
         }
         ranges.push(']');
@@ -366,7 +364,7 @@ impl fmt::Debug for Ack {
             .field("delay", &self.delay)
             .field("ecn", &self.ecn)
             .field("ranges", &ranges)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -375,19 +373,22 @@ impl<'a> IntoIterator for &'a Ack {
     type IntoIter = AckIter<'a>;
 
     fn into_iter(self) -> AckIter<'a> {
-        AckIter::new(self.largest, &self.additional[..])
+        AckIter::new(self.largest, &self.additional)
     }
 }
 
 impl Ack {
-    pub fn encode<W: BufMut>(
+    /// Writes a frame for `ranges`, or nothing if there are none
+    pub(crate) fn encode<W: BufMut>(
         delay: u64,
         ranges: &ArrayRangeSet,
         ecn: Option<&EcnCounts>,
         buf: &mut W,
     ) {
         let mut rest = ranges.iter().rev();
-        let first = rest.next().unwrap();
+        let Some(first) = rest.next() else {
+            return;
+        };
         let largest = first.end - 1;
         let first_size = first.end - first.start;
         buf.write(if ecn.is_some() {
@@ -397,7 +398,7 @@ impl Ack {
         });
         buf.write_var(largest);
         buf.write_var(delay);
-        buf.write_var(ranges.len() as u64 - 1);
+        buf.write_var(from_usize(ranges.len()) - 1);
         buf.write_var(first_size - 1);
         let mut prev = first.start;
         for block in rest {
@@ -410,14 +411,10 @@ impl Ack {
             x.encode(buf);
         }
     }
-
-    pub fn iter(&self) -> AckIter<'_> {
-        self.into_iter()
-    }
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
-pub struct EcnCounts {
+pub(crate) struct EcnCounts {
     pub ect0: u64,
     pub ect1: u64,
     pub ce: u64,
@@ -440,13 +437,13 @@ impl std::ops::AddAssign<EcnCodepoint> for EcnCounts {
 }
 
 impl EcnCounts {
-    pub const ZERO: Self = Self {
+    pub(crate) const ZERO: Self = Self {
         ect0: 0,
         ect1: 0,
         ce: 0,
     };
 
-    pub fn encode<W: BufMut>(&self, out: &mut W) {
+    pub(crate) fn encode<W: BufMut>(&self, out: &mut W) {
         out.write_var(self.ect0);
         out.write_var(self.ect1);
         out.write_var(self.ce);
@@ -454,7 +451,7 @@ impl EcnCounts {
 }
 
 #[derive(Debug, Clone)]
-pub struct Stream {
+pub(crate) struct Stream {
     pub(crate) id: StreamId,
     pub(crate) offset: u64,
     pub(crate) fin: bool,
@@ -467,7 +464,7 @@ impl FrameStruct for Stream {
 
 /// Metadata from a stream frame
 #[derive(Debug, Clone)]
-pub struct StreamMeta {
+pub(crate) struct StreamMeta {
     pub(crate) id: StreamId,
     pub(crate) offsets: Range<u64>,
     pub(crate) fin: bool,
@@ -508,10 +505,10 @@ impl StreamMeta {
 }
 
 /// A vector of [`StreamMeta`] with optimization for the single element case
-pub type StreamMetaVec = TinyVec<[StreamMeta; 1]>;
+pub(crate) type StreamMetaVec = TinyVec<[StreamMeta; 1]>;
 
 #[derive(Debug, Clone)]
-pub struct Crypto {
+pub(crate) struct Crypto {
     pub(crate) offset: u64,
     pub(crate) data: Bytes,
 }
@@ -522,29 +519,29 @@ impl Crypto {
     pub(crate) fn encode<W: BufMut>(&self, out: &mut W) {
         out.write(FrameType::CRYPTO);
         out.write_var(self.offset);
-        out.write_var(self.data.len() as u64);
+        out.write_var(from_usize(self.data.len()));
         out.put_slice(&self.data);
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct NewToken {
+pub(crate) struct NewToken {
     pub(crate) token: Bytes,
 }
 
 impl NewToken {
     pub(crate) fn encode<W: BufMut>(&self, out: &mut W) {
         out.write(FrameType::NEW_TOKEN);
-        out.write_var(self.token.len() as u64);
+        out.write_var(from_usize(self.token.len()));
         out.put_slice(&self.token);
     }
 
     pub(crate) fn size(&self) -> usize {
-        1 + VarInt::from_u64(self.token.len() as u64).unwrap().size() + self.token.len()
+        1 + VarInt(from_usize(self.token.len())).size() + self.token.len()
     }
 }
 
-pub struct Iter {
+pub(crate) struct Iter {
     bytes: Bytes,
     last_ty: Option<FrameType>,
 }
@@ -568,10 +565,11 @@ impl Iter {
 
     fn take_len(&mut self) -> Result<Bytes, UnexpectedEnd> {
         let len = self.bytes.get_var()?;
-        if len > self.bytes.remaining() as u64 {
+        let len = usize::try_from(len).map_err(|_| UnexpectedEnd)?;
+        if len > self.bytes.remaining() {
             return Err(UnexpectedEnd);
         }
-        Ok(self.bytes.split_to(len as usize))
+        Ok(self.bytes.split_to(len))
     }
 
     fn try_next(&mut self) -> Result<Frame, IterErr> {
@@ -632,56 +630,10 @@ impl Iter {
             FrameType::RETIRE_CONNECTION_ID => Frame::RetireConnectionId {
                 sequence: self.bytes.get_var()?,
             },
-            FrameType::ACK | FrameType::ACK_ECN => {
-                let largest = self.bytes.get_var()?;
-                let delay = self.bytes.get_var()?;
-                let extra_blocks = self.bytes.get_var()? as usize;
-                let n = scan_ack_blocks(&self.bytes, largest, extra_blocks)?;
-                Frame::Ack(Ack {
-                    delay,
-                    largest,
-                    additional: self.bytes.split_to(n),
-                    ecn: if ty == FrameType::ACK_ECN {
-                        Some(EcnCounts {
-                            ect0: self.bytes.get_var()?,
-                            ect1: self.bytes.get_var()?,
-                            ce: self.bytes.get_var()?,
-                        })
-                    } else {
-                        None
-                    },
-                })
-            }
+            FrameType::ACK | FrameType::ACK_ECN => self.ack(ty == FrameType::ACK_ECN)?,
             FrameType::PATH_CHALLENGE => Frame::PathChallenge(self.bytes.get()?),
             FrameType::PATH_RESPONSE => Frame::PathResponse(self.bytes.get()?),
-            FrameType::NEW_CONNECTION_ID => {
-                let sequence = self.bytes.get_var()?;
-                let retire_prior_to = self.bytes.get_var()?;
-                if retire_prior_to > sequence {
-                    return Err(IterErr::Malformed);
-                }
-                let length = self.bytes.get::<u8>()? as usize;
-                if length > MAX_CID_SIZE || length == 0 {
-                    return Err(IterErr::Malformed);
-                }
-                if length > self.bytes.remaining() {
-                    return Err(IterErr::UnexpectedEnd);
-                }
-                let mut stage = [0; MAX_CID_SIZE];
-                self.bytes.copy_to_slice(&mut stage[0..length]);
-                let id = ConnectionId::new(&stage[..length]);
-                if self.bytes.remaining() < 16 {
-                    return Err(IterErr::UnexpectedEnd);
-                }
-                let mut reset_token = [0; RESET_TOKEN_SIZE];
-                self.bytes.copy_to_slice(&mut reset_token);
-                Frame::NewConnectionId(NewConnectionId {
-                    sequence,
-                    retire_prior_to,
-                    id,
-                    reset_token: reset_token.into(),
-                })
-            }
+            FrameType::NEW_CONNECTION_ID => self.new_connection_id()?,
             FrameType::CRYPTO => Frame::Crypto(Crypto {
                 offset: self.bytes.get_var()?,
                 data: self.take_len()?,
@@ -697,35 +649,82 @@ impl Iter {
                 reordering_threshold: self.bytes.get()?,
             }),
             FrameType::IMMEDIATE_ACK => Frame::ImmediateAck,
-            _ => {
-                if let Some(s) = ty.stream() {
-                    Frame::Stream(Stream {
-                        id: self.bytes.get()?,
-                        offset: if s.off() { self.bytes.get_var()? } else { 0 },
-                        fin: s.fin(),
-                        data: if s.len() {
-                            self.take_len()?
-                        } else {
-                            self.take_remaining()
-                        },
-                    })
-                } else if let Some(d) = ty.datagram() {
-                    Frame::Datagram(Datagram {
-                        data: if d.len() {
-                            self.take_len()?
-                        } else {
-                            self.take_remaining()
-                        },
-                    })
-                } else {
-                    return Err(IterErr::InvalidFrameId);
-                }
-            }
+            _ => self.stream_or_datagram(ty)?,
         })
     }
 
-    fn take_remaining(&mut self) -> Bytes {
-        mem::take(&mut self.bytes)
+    fn stream_or_datagram(&mut self, ty: FrameType) -> Result<Frame, IterErr> {
+        if let Some(info) = ty.stream() {
+            Ok(Frame::Stream(Stream {
+                id: self.bytes.get()?,
+                offset: if info.off() { self.bytes.get_var()? } else { 0 },
+                fin: info.fin(),
+                data: self.data(info.len())?,
+            }))
+        } else if let Some(info) = ty.datagram() {
+            Ok(Frame::Datagram(Datagram {
+                data: self.data(info.len())?,
+            }))
+        } else {
+            Err(IterErr::InvalidFrameId)
+        }
+    }
+
+    /// The data at the end of a frame, which has a length or goes to the end of the packet
+    fn data(&mut self, has_length: bool) -> Result<Bytes, UnexpectedEnd> {
+        if has_length {
+            self.take_len()
+        } else {
+            Ok(mem::take(&mut self.bytes))
+        }
+    }
+
+    fn ack(&mut self, with_ecn: bool) -> Result<Frame, IterErr> {
+        let largest = self.bytes.get_var()?;
+        let delay = self.bytes.get_var()?;
+        let extra_blocks = self.bytes.get_var()?;
+        let n = scan_ack_blocks(&self.bytes, largest, extra_blocks)?;
+        Ok(Frame::Ack(Ack {
+            delay,
+            largest,
+            additional: self.bytes.split_to(n),
+            ecn: if with_ecn {
+                Some(EcnCounts {
+                    ect0: self.bytes.get_var()?,
+                    ect1: self.bytes.get_var()?,
+                    ce: self.bytes.get_var()?,
+                })
+            } else {
+                None
+            },
+        }))
+    }
+
+    fn new_connection_id(&mut self) -> Result<Frame, IterErr> {
+        let sequence = self.bytes.get_var()?;
+        let retire_prior_to = self.bytes.get_var()?;
+        if retire_prior_to > sequence {
+            return Err(IterErr::Malformed);
+        }
+        let length = usize::from(self.bytes.get::<u8>()?);
+        if length > MAX_CID_SIZE || length == 0 {
+            return Err(IterErr::Malformed);
+        }
+        if length > self.bytes.remaining() {
+            return Err(IterErr::UnexpectedEnd);
+        }
+        let id = ConnectionId::new(&self.bytes.split_to(length));
+        if self.bytes.remaining() < RESET_TOKEN_SIZE {
+            return Err(IterErr::UnexpectedEnd);
+        }
+        let mut reset_token = [0; RESET_TOKEN_SIZE];
+        self.bytes.copy_to_slice(&mut reset_token);
+        Ok(Frame::NewConnectionId(NewConnectionId {
+            sequence,
+            retire_prior_to,
+            id,
+            reset_token: reset_token.into(),
+        }))
     }
 }
 
@@ -750,7 +749,7 @@ impl Iterator for Iter {
 }
 
 #[derive(Debug)]
-pub struct InvalidFrame {
+pub(crate) struct InvalidFrame {
     pub(crate) ty: Option<FrameType>,
     pub(crate) reason: &'static str,
 }
@@ -764,7 +763,7 @@ impl From<InvalidFrame> for TransportError {
 }
 
 /// Validate exactly `n` ACK ranges in `buf` and return the number of bytes they cover
-fn scan_ack_blocks(mut buf: &[u8], largest: u64, n: usize) -> Result<usize, IterErr> {
+fn scan_ack_blocks(mut buf: &[u8], largest: u64, n: u64) -> Result<usize, IterErr> {
     let total_len = buf.remaining();
     let first_block = buf.get_var()?;
     let mut smallest = largest.checked_sub(first_block).ok_or(IterErr::Malformed)?;
@@ -801,7 +800,7 @@ impl From<UnexpectedEnd> for IterErr {
 }
 
 #[derive(Debug, Clone)]
-pub struct AckIter<'a> {
+pub(crate) struct AckIter<'a> {
     largest: u64,
     data: &'a [u8],
 }
@@ -815,10 +814,7 @@ impl<'a> AckIter<'a> {
 impl Iterator for AckIter<'_> {
     type Item = RangeInclusive<u64>;
     fn next(&mut self) -> Option<RangeInclusive<u64>> {
-        if !self.data.has_remaining() {
-            return None;
-        }
-        let block = self.data.get_var().unwrap();
+        let block = self.data.get_var().ok()?;
         let largest = self.largest;
         if let Ok(gap) = self.data.get_var() {
             self.largest -= block + gap + 2;
@@ -828,7 +824,7 @@ impl Iterator for AckIter<'_> {
 }
 
 #[derive(Debug, Copy, Clone)]
-pub struct ResetStream {
+pub(crate) struct ResetStream {
     pub(crate) id: StreamId,
     pub(crate) error_code: VarInt,
     pub(crate) final_offset: VarInt,
@@ -848,7 +844,7 @@ impl ResetStream {
 }
 
 #[derive(Debug, Copy, Clone)]
-pub struct StopSending {
+pub(crate) struct StopSending {
     pub(crate) id: StreamId,
     pub(crate) error_code: VarInt,
 }
@@ -866,7 +862,7 @@ impl StopSending {
 }
 
 #[derive(Debug, Copy, Clone)]
-pub struct NewConnectionId {
+pub(crate) struct NewConnectionId {
     pub(crate) sequence: u64,
     pub(crate) retire_prior_to: u64,
     pub(crate) id: ConnectionId,
@@ -878,8 +874,7 @@ impl NewConnectionId {
         out.write(FrameType::NEW_CONNECTION_ID);
         out.write_var(self.sequence);
         out.write_var(self.retire_prior_to);
-        out.write(self.id.len() as u8);
-        out.put_slice(&self.id);
+        self.id.encode_long(out);
         out.put_slice(&self.reset_token);
     }
 }
@@ -889,7 +884,7 @@ impl FrameStruct for NewConnectionId {
 }
 
 /// Smallest number of bytes this type of frame is guaranteed to fit within.
-pub const RETIRE_CONNECTION_ID_SIZE_BOUND: usize = 9;
+pub(crate) const RETIRE_CONNECTION_ID_SIZE_BOUND: usize = 9;
 
 /// An unreliable datagram
 #[derive(Debug, Clone)]
@@ -906,15 +901,14 @@ impl Datagram {
     pub(crate) fn encode(&self, length: bool, out: &mut Vec<u8>) {
         out.write(FrameType(*DATAGRAM_TYS.start() | u64::from(length))); // 1 byte
         if length {
-            // Safe to unwrap because we check length sanity before queueing datagrams
-            out.write(VarInt::from_u64(self.data.len() as u64).unwrap()); // <= 8 bytes
+            out.write_var(from_usize(self.data.len())); // <= 8 bytes
         }
         out.extend_from_slice(&self.data);
     }
 
     pub(crate) fn size(&self, length: bool) -> usize {
         1 + if length {
-            VarInt::from_u64(self.data.len() as u64).unwrap().size()
+            VarInt(from_usize(self.data.len())).size()
         } else {
             0
         } + self.data.len()
@@ -922,7 +916,7 @@ impl Datagram {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct AckFrequency {
+pub(crate) struct AckFrequency {
     pub(crate) sequence: VarInt,
     pub(crate) ack_eliciting_threshold: VarInt,
     pub(crate) request_max_ack_delay: VarInt,
@@ -955,28 +949,26 @@ mod test {
     #[test]
     fn ack_coding() {
         const PACKETS: &[u64] = &[1, 2, 3, 5, 10, 11, 14];
-        let mut ranges = ArrayRangeSet::new();
-        for &packet in PACKETS {
-            ranges.insert(packet..packet + 1);
-        }
-        let mut buf = Vec::new();
         const ECN: EcnCounts = EcnCounts {
             ect0: 42,
             ect1: 24,
             ce: 12,
         };
+        let mut ranges = ArrayRangeSet::new();
+        for &packet in PACKETS {
+            ranges.insert(packet..packet + 1);
+        }
+        let mut buf = Vec::new();
         Ack::encode(42, &ranges, Some(&ECN), &mut buf);
         let frames = frames(buf);
         assert_eq!(frames.len(), 1);
-        match frames[0] {
-            Frame::Ack(ref ack) => {
-                let mut packets = ack.iter().flatten().collect::<Vec<_>>();
-                packets.sort_unstable();
-                assert_eq!(&packets[..], PACKETS);
-                assert_eq!(ack.ecn, Some(ECN));
-            }
-            ref x => panic!("incorrect frame {x:?}"),
-        }
+        let Frame::Ack(ref ack) = frames[0] else {
+            panic!("incorrect frame {:?}", frames[0]);
+        };
+        let mut packets = ack.into_iter().flatten().collect::<Vec<_>>();
+        packets.sort_unstable();
+        assert_eq!(&packets[..], PACKETS);
+        assert_eq!(ack.ecn, Some(ECN));
     }
 
     #[test]
@@ -991,10 +983,7 @@ mod test {
         original.encode(&mut buf);
         let frames = frames(buf);
         assert_eq!(frames.len(), 1);
-        match &frames[0] {
-            Frame::AckFrequency(decoded) => assert_eq!(decoded, &original),
-            x => panic!("incorrect frame {x:?}"),
-        }
+        assert_matches!(&frames[0], Frame::AckFrequency(decoded) if decoded == &original);
     }
 
     #[test]

@@ -45,7 +45,7 @@ impl PacketBuilder {
     /// Marks the connection drained and returns `None` if the confidentiality limit would be
     /// violated, or an Initial token leaves insufficient space for frames.
     pub(super) fn new(
-        start: PacketStart,
+        start: &PacketStart,
         buffer: &mut Vec<u8>,
         conn: &mut Connection,
     ) -> Option<Self> {
@@ -56,7 +56,7 @@ impl PacketBuilder {
             buffer_capacity,
             datagram_start,
             ack_eliciting,
-        } = start;
+        } = *start;
         if !Self::check_key_limits(now, space_id, conn) {
             return None;
         }
@@ -72,10 +72,11 @@ impl PacketBuilder {
         let number = PacketNumber::new(exact_number, space.largest_acked_packet.unwrap_or(0));
         let header = Self::header(space_id, dst_cid, number, conn);
         let partial_encode = header.encode(buffer);
-        if conn.peer_params.grease_quic_bit && conn.rng.random() {
-            if let Some(first) = buffer.get_mut(partial_encode.start) {
-                *first ^= FIXED_BIT;
-            }
+        if conn.peer_params.grease_quic_bit
+            && conn.rng.random()
+            && let Some(first) = buffer.get_mut(partial_encode.start)
+        {
+            *first ^= FIXED_BIT;
         }
 
         let (header_crypto, packet_crypto) = conn.local_keys(space_id);

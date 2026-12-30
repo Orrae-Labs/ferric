@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use thiserror::Error;
 
-use crate::{VarInt, connection::send_buffer::SendBuffer, frame};
+use crate::{VarInt, cast::to_usize, connection::send_buffer::SendBuffer, frame};
 
 #[derive(Debug)]
 pub(super) struct Send {
@@ -69,7 +69,7 @@ impl Send {
         if budget == 0 {
             return Err(WriteError::Blocked);
         }
-        let mut limit = limit.min(budget) as usize;
+        let mut limit = to_usize(limit.min(budget));
 
         let mut result = Written::default();
         loop {
@@ -114,15 +114,11 @@ impl Send {
     /// Returns whether the stream has been finished and all data has been acknowledged by the peer
     pub(super) fn ack(&mut self, frame: frame::StreamMeta) -> bool {
         self.pending.ack(frame.offsets);
-        match self.state {
-            SendState::DataSent {
-                ref mut finish_acked,
-            } => {
-                *finish_acked |= frame.fin;
-                *finish_acked && self.pending.is_fully_acked()
-            }
-            _ => false,
-        }
+        let SendState::DataSent { finish_acked } = &mut self.state else {
+            return false;
+        };
+        *finish_acked |= frame.fin;
+        *finish_acked && self.pending.is_fully_acked()
     }
 
     /// Handle increase to stream-level flow control limit
@@ -154,7 +150,7 @@ impl Send {
 ///
 /// The type allows to dequeue [`Bytes`] chunks from an array of chunks, up to
 /// a configured limit.
-pub struct BytesArray<'a> {
+pub(in crate::connection) struct BytesArray<'a> {
     /// The wrapped slice of `Bytes`
     chunks: &'a mut [Bytes],
     /// The amount of chunks consumed from this source
@@ -176,9 +172,7 @@ impl BytesSource for BytesArray<'_> {
         // consumed
         let mut chunks_consumed = 0;
 
-        while self.consumed < self.chunks.len() {
-            let chunk = &mut self.chunks[self.consumed];
-
+        while let Some(chunk) = self.chunks.get_mut(self.consumed) {
             if chunk.len() <= limit {
                 let chunk = std::mem::take(chunk);
                 self.consumed += 1;
@@ -203,7 +197,7 @@ impl BytesSource for BytesArray<'_> {
 /// The type allows to dequeue a single [`Bytes`] chunk, which will be lazily
 /// created from a reference. This allows to defer the allocation until it is
 /// known how much data needs to be copied.
-pub struct ByteSlice<'a> {
+pub(in crate::connection) struct ByteSlice<'a> {
     /// The wrapped byte slice
     data: &'a [u8],
 }
@@ -221,8 +215,9 @@ impl BytesSource for ByteSlice<'_> {
             return (Bytes::new(), 0);
         }
 
-        let chunk = Bytes::from(self.data[..limit].to_owned());
-        self.data = &self.data[chunk.len()..];
+        let (chunk, rest) = self.data.split_at(limit);
+        let chunk = Bytes::copy_from_slice(chunk);
+        self.data = rest;
 
         let chunks_consumed = usize::from(self.data.is_empty());
         (chunk, chunks_consumed)

@@ -44,7 +44,7 @@ impl MinMax {
     }
 
     pub(super) fn reset(&mut self) {
-        self.fill(Default::default());
+        self.fill(MinMaxSample::default());
     }
 
     /// `update_min` is also defined in the original source, but removed here since it is not used.
@@ -112,7 +112,7 @@ impl Default for MinMax {
     fn default() -> Self {
         Self {
             window: 10,
-            samples: [Default::default(); 3],
+            samples: [MinMaxSample::default(); 3],
         }
     }
 }

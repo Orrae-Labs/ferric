@@ -1,6 +1,7 @@
 use std::fmt::{Debug, Display, Formatter};
 
 use super::min_max::MinMax;
+use crate::cast::to_f64;
 use crate::{Duration, Instant};
 
 #[derive(Clone, Debug, Default)]
@@ -38,9 +39,8 @@ impl BandwidthEstimation {
         self.prev_acked_time = self.acked_time;
         self.acked_time = Some(now);
 
-        let prev_sent_time = match self.prev_sent_time {
-            Some(prev_sent_time) => prev_sent_time,
-            None => return,
+        let Some(prev_sent_time) = self.prev_sent_time else {
+            return;
         };
 
         let send_rate = match self.sent_time {
@@ -79,14 +79,10 @@ impl BandwidthEstimation {
         self.max_filter.get()
     }
 
-    pub(crate) const fn bw_from_delta(bytes: u64, delta: Duration) -> Option<u64> {
-        let window_duration_ns = delta.as_nanos();
-        if window_duration_ns == 0 {
-            return None;
-        }
-        let b_ns = bytes * 1_000_000_000;
-        let bytes_per_second = b_ns / (window_duration_ns as u64);
-        Some(bytes_per_second)
+    /// The bytes per second for `bytes` in the time `delta`, or `None` if no time went by
+    pub(crate) fn bw_from_delta(bytes: u64, delta: Duration) -> Option<u64> {
+        let rate = (u128::from(bytes) * 1_000_000_000).checked_div(delta.as_nanos())?;
+        Some(u64::try_from(rate).unwrap_or(u64::MAX))
     }
 }
 
@@ -95,7 +91,7 @@ impl Display for BandwidthEstimation {
         write!(
             f,
             "{:.3} MB/s",
-            self.get_estimate() as f32 / (1024 * 1024) as f32
+            to_f64(self.get_estimate()) / (1024.0 * 1024.0)
         )
     }
 }

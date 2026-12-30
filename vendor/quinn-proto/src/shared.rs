@@ -1,4 +1,7 @@
-use std::{fmt, net::SocketAddr};
+use std::{
+    fmt,
+    net::{IpAddr, SocketAddr},
+};
 
 use bytes::{Buf, BufMut, BytesMut};
 
@@ -180,4 +183,15 @@ pub(crate) struct IssuedCid {
     pub(crate) sequence: u64,
     pub(crate) id: ConnectionId,
     pub(crate) reset_token: ResetToken,
+}
+
+/// Identifies a connection by the combination of remote and local addresses
+///
+/// Including the local ensures good behavior when the host has multiple IP addresses on the same
+/// subnet and zero-length connection IDs are in use.
+#[derive(Hash, Eq, PartialEq, Debug, Copy, Clone)]
+pub(crate) struct FourTuple {
+    pub(crate) remote: SocketAddr,
+    // A single socket can only listen on a single port, so no need to store it explicitly
+    pub(crate) local_ip: Option<IpAddr>,
 }

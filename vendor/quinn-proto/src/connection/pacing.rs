@@ -1,6 +1,9 @@
 //! Pacing of packet transmissions.
 
-use crate::{Duration, Instant};
+use crate::{
+    Duration, Instant,
+    cast::{from_f64, from_u128},
+};
 
 use tracing::warn;
 
@@ -73,15 +76,11 @@ impl Pacer {
         }
 
         // we disable pacing for extremely large windows
-        if window > u64::from(u32::MAX) {
-            return None;
-        }
-
-        let window = window as u32;
+        let window = u32::try_from(window).ok()?;
 
         let time_elapsed = now.checked_duration_since(self.prev).unwrap_or_else(|| {
             warn!("received a timestamp early than a previous recorded time, ignoring");
-            Default::default()
+            Duration::ZERO
         });
 
         if smoothed_rtt.as_nanos() == 0 {
@@ -92,7 +91,7 @@ impl Pacer {
         let new_tokens = f64::from(window) * 1.25 * elapsed_rtts;
         self.tokens = self
             .tokens
-            .saturating_add(new_tokens as _)
+            .saturating_add(from_f64(new_tokens))
             .min(self.capacity);
 
         self.prev = now;
@@ -102,8 +101,9 @@ impl Pacer {
             return None;
         }
 
+        let missing_tokens = bytes_to_send.max(self.capacity) - self.tokens;
         let unscaled_delay = smoothed_rtt
-            .checked_mul((bytes_to_send.max(self.capacity) - self.tokens) as _)
+            .checked_mul(u32::try_from(missing_tokens).unwrap_or(u32::MAX))
             .unwrap_or(Duration::MAX)
             / window;
 
@@ -129,7 +129,7 @@ impl Pacer {
 fn optimal_capacity(smoothed_rtt: Duration, window: u64, mtu: u16) -> u64 {
     let rtt = smoothed_rtt.as_nanos().max(1);
 
-    let capacity = ((u128::from(window) * BURST_INTERVAL_NANOS) / rtt) as u64;
+    let capacity = from_u128(u128::from(window) * BURST_INTERVAL_NANOS / rtt);
 
     // Small bursts are less efficient (no GSO), could increase latency and don't effectively
     // use the channel's buffer capacity. Large bursts might block the connection on sending.
@@ -190,7 +190,7 @@ mod tests {
         let pacer = Pacer::new(rtt, window, mtu, now);
         assert_eq!(
             pacer.capacity,
-            (u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
+            from_u128(u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos())
         );
         assert_eq!(pacer.tokens, pacer.capacity);
 
@@ -213,7 +213,7 @@ mod tests {
         let mut pacer = Pacer::new(rtt, window, mtu, now);
         assert_eq!(
             pacer.capacity,
-            (u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
+            from_u128(u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos())
         );
         assert_eq!(pacer.tokens, pacer.capacity);
         let initial_tokens = pacer.tokens;
@@ -221,21 +221,21 @@ mod tests {
         pacer.delay(rtt, u64::from(mtu), mtu, window * 2, now);
         assert_eq!(
             pacer.capacity,
-            (2 * u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
+            from_u128(2 * u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos())
         );
         assert_eq!(pacer.tokens, initial_tokens);
 
         pacer.delay(rtt, u64::from(mtu), mtu, window / 2, now);
         assert_eq!(
             pacer.capacity,
-            (u128::from(window) / 2 * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
+            from_u128(u128::from(window) / 2 * BURST_INTERVAL_NANOS / rtt.as_nanos())
         );
         assert_eq!(pacer.tokens, initial_tokens / 2);
 
         pacer.delay(rtt, u64::from(mtu), mtu * 2, window, now);
         assert_eq!(
             pacer.capacity,
-            (u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos()) as u64
+            from_u128(u128::from(window) * BURST_INTERVAL_NANOS / rtt.as_nanos())
         );
 
         pacer.delay(rtt, u64::from(mtu), 20_000, window, now);
@@ -262,7 +262,7 @@ mod tests {
             pacer.on_transmit(mtu);
         }
 
-        let pace_duration = Duration::from_nanos((BURST_INTERVAL_NANOS * 4 / 5) as u64);
+        let pace_duration = Duration::from_nanos(from_u128(BURST_INTERVAL_NANOS * 4 / 5));
 
         assert_eq!(
             pacer

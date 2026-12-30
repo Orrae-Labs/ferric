@@ -233,10 +233,10 @@ impl PartialDecode {
             return Err(too_short);
         }
 
-        match buf.get_ref().first() {
-            Some(first) => PacketNumber::decode(*first, buf),
-            None => Err(too_short),
-        }
+        let Some(&first) = buf.get_ref().first() else {
+            return Err(too_short);
+        };
+        PacketNumber::decode(first, buf)
     }
 }
 
@@ -714,7 +714,7 @@ pub(crate) enum PacketNumber {
 }
 
 impl PacketNumber {
-    pub(crate) fn new(n: u64, largest_acked: u64) -> Self {
+    pub(crate) const fn new(n: u64, largest_acked: u64) -> Self {
         // The peer can tell numbers apart that are within half of the range of the encoding. More
         // than 2^31 packets without an acknowledgement do not occur; if they did, the peer could
         // not decrypt the packet.
@@ -1032,14 +1032,16 @@ mod tests {
             .decrypt(0, &packet.header_data, &mut packet.payload)
             .unwrap();
         assert_eq!(packet.payload[..], [0; 16]);
-        match packet.header {
-            Header::Initial(InitialHeader {
-                number: PacketNumber::U8(0),
-                ..
-            }) => {}
-            _ => {
-                panic!("unexpected header {:?}", packet.header);
-            }
-        }
+        assert!(
+            matches!(
+                packet.header,
+                Header::Initial(InitialHeader {
+                    number: PacketNumber::U8(0),
+                    ..
+                })
+            ),
+            "unexpected header {:?}",
+            packet.header
+        );
     }
 }
