@@ -1366,3 +1366,27 @@ async fn close_refuses_waiting_attempts() {
     }
     assert_eq!(server.stats().refused_handshakes, 2);
 }
+
+// Requirement: an attempt that is accepted after the endpoint gave up its socket fails at once, as
+// nothing passes on what arrives for it.
+#[tokio::test]
+async fn accepting_on_an_endpoint_that_ended_fails() {
+    let _guard = subscribe();
+    let (server, faults) = faulty_endpoint();
+    let address = server.local_addr().unwrap();
+    let client = endpoint();
+    let _connecting = client.connect(address, "localhost").unwrap();
+    let incoming = soon(server.accept()).await.unwrap();
+    faults.failing_receives.store(usize::MAX, Ordering::SeqCst);
+    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .send_to(b"datagram", address)
+        .unwrap();
+    assert!(soon(server.accept()).await.is_none());
+
+    std::assert_matches!(
+        soon(incoming.accept().unwrap()).await.unwrap_err(),
+        ConnectionError::TransportError(_)
+    );
+    soon(server.wait_idle()).await;
+}

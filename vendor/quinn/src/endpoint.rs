@@ -256,7 +256,7 @@ impl Endpoint {
         Ok(endpoint
             .receiver
             .connections
-            .insert(ch, conn, socket, &self.runtime))
+            .insert(ch, conn, socket, false, &self.runtime))
     }
 
     /// Switch to a new UDP socket
@@ -482,10 +482,11 @@ impl EndpointInner {
                 state.stats.accepted_handshakes += 1;
                 let socket = state.socket.clone();
                 let runtime = state.runtime.clone();
+                let driver_lost = state.driver_lost;
                 Ok(state
                     .receiver
                     .connections
-                    .insert(handle, conn, socket, &runtime))
+                    .insert(handle, conn, socket, driver_lost, &runtime))
             }
             Err(error) => {
                 let socket = state.socket.clone();
@@ -664,6 +665,7 @@ impl ConnectionSet {
         handle: ConnectionHandle,
         conn: proto::Connection,
         socket: Arc<dyn AsyncUdpSocket>,
+        driver_lost: bool,
         runtime: &Arc<dyn Runtime>,
     ) -> Connecting {
         let (send, recv) = mpsc::unbounded_channel();
@@ -676,7 +678,10 @@ impl ConnectionSet {
                 },
             );
         }
-        self.senders.insert(handle, send);
+        // Without a driver, the closed channel ends the connection before it sends anything.
+        if !driver_lost {
+            self.senders.insert(handle, send);
+        }
         Connecting::new(handle, conn, self.sender.clone(), recv, socket, runtime)
     }
 
