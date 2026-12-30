@@ -104,14 +104,22 @@ fn a_replaced_entry_is_not_removed_as_expired() {
     insert(&store, "https://example.com/page", "old");
     store.expire(key);
     insert(&store, "https://example.com/page", "new");
-    assert!(store.remove_if(key, StoredEntry::is_past_use).is_none());
+    assert!(
+        store
+            .remove_if(key, |entry| entry.current_use() == EntryUse::None)
+            .is_none()
+    );
     assert_eq!(
         body_of(&store, "https://example.com/page").as_deref(),
         Some(&b"new"[..])
     );
 
     store.expire(key);
-    assert!(store.remove_if(key, StoredEntry::is_past_use).is_some());
+    assert!(
+        store
+            .remove_if(key, |entry| entry.current_use() == EntryUse::None)
+            .is_some()
+    );
     assert_eq!(store.index.len(), 0);
 }
 

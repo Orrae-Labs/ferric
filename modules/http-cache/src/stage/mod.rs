@@ -3,6 +3,7 @@ mod key;
 mod outcome;
 mod purge;
 mod response_helpers;
+mod revalidation;
 mod run_helpers;
 mod served;
 #[cfg(test)]
@@ -31,14 +32,15 @@ use crate::config::{
     CacheConfig, CacheZoneId, PurgePropagationConfig, parse_cache_config, parse_max_entries,
     resolve_persist_config,
 };
-use crate::policy::{CacheScope, RequestCachePolicy, RequestReason};
+use crate::policy::{RequestCachePolicy, RequestReason};
 use crate::store::persist::writer::{PersistManager, RestoreStop, restore_zone};
-use crate::store::{CacheStore, LookupEntry, StoreStats};
+use crate::store::{CacheStore, StoreStats};
 
 use self::helpers::active_config_generation;
 use self::key::RequestHost;
 use self::purge::{PropagationClient, PurgePropagation};
 use self::response_helpers::ForwardReason;
+use self::revalidation::Nominated;
 use self::served::ClientRequest;
 
 struct RequestStateKey;
@@ -116,38 +118,25 @@ impl RequestState {
 }
 
 enum LookupResult {
+    /// The request is answered.
     Hit,
-    StaleWhileRevalidate {
-        scope: CacheScope,
-        items: usize,
-        role: StaleRole,
-    },
+    /// A response is stored that can answer the request once the upstream has
+    /// confirmed or replaced it.
     Revalidate {
-        entry: Box<LookupEntry>,
-        cache_key: String,
+        nominated: Nominated,
         stats: StoreStats,
         forward: ForwardReason,
+        /// The key of the fetch that this request leads for others.
+        inflight_key: Option<String>,
     },
     Miss {
         stats: StoreStats,
         forward: ForwardReason,
-        /// Key for inflight coalescing on expired-entry misses.
+        /// The key of the fetch that this request leads for others.
         inflight_key: Option<String>,
     },
     Bypass {
         reason: RequestReason,
-    },
-}
-
-/// What a request that found an entry in its stale-while-revalidate window
-/// does with it.
-enum StaleRole {
-    /// Fetches the fresh response and is answered with it.
-    Leader { inflight_key: String },
-    /// Is answered with the stale entry, while another request leads.
-    Follower {
-        entry: Box<LookupEntry>,
-        stats: StoreStats,
     },
 }
 

@@ -16,7 +16,12 @@ use http::header;
 use http_body_util::BodyExt;
 use std::net::SocketAddr;
 
+use crate::lscache::{PurgeOperation, PurgeSelector};
+use crate::policy::CacheScope;
+
 use super::key::{KeyContext, RequestHost, build_base_key, build_private_cache_key};
+
+mod revalidation;
 
 /// The identity of the only host block of most tests.
 const SITE: ConfigurationId = ConfigurationId::from_bytes([0x5e; 16]);
@@ -69,7 +74,6 @@ fn parses_private_key_from_cookies() {
 
 #[test]
 fn client_conditionals_if_none_match() {
-    use crate::policy::CacheScope;
     use crate::store::LookupEntry;
     use http::{HeaderValue, Method};
     use std::time::Duration;
@@ -162,7 +166,6 @@ fn client_conditionals_if_modified_since() {
     use http::{HeaderValue, Method};
     use std::time::Duration;
 
-    use crate::policy::CacheScope;
     use crate::store::LookupEntry;
 
     fn entry() -> LookupEntry {
@@ -619,7 +622,6 @@ fn cache_key_fingerprint_does_not_leak_query_string() {
 #[test]
 fn propagation_paths_map_selectors_and_deduplicate() {
     use crate::lscache::{PurgeMode, PurgeOperation, PurgeSelector};
-    use crate::policy::CacheScope;
 
     let operations = vec![
         PurgeOperation {
@@ -717,7 +719,6 @@ fn purge_reports_purged_and_remaining_entry_counts() {
     use http::StatusCode;
 
     use crate::lscache::{PurgeMode, PurgeOperation, PurgeSelector};
-    use crate::policy::CacheScope;
     use crate::store::{CacheStore, StoredEntry};
 
     let ctx = test_context("/purge/me");
@@ -1109,11 +1110,10 @@ fn led_key(ctx: &HttpContext) -> Option<&str> {
         .get::<RequestStateKey>()
         .expect("the request goes on to the upstream");
     match &state.lookup_result {
-        LookupResult::Miss { inflight_key, .. } => inflight_key.as_deref(),
-        LookupResult::Hit
-        | LookupResult::StaleWhileRevalidate { .. }
-        | LookupResult::Revalidate { .. }
-        | LookupResult::Bypass { .. } => panic!("an expired entry is a miss"),
+        LookupResult::Revalidate { inflight_key, .. } => inflight_key.as_deref(),
+        LookupResult::Hit | LookupResult::Miss { .. } | LookupResult::Bypass { .. } => {
+            panic!("an expired entry is revalidated")
+        }
     }
 }
 
@@ -3219,7 +3219,7 @@ fn cache_status_is_a_valid_list_with_the_reason() {
             &[],
             200,
             &[("cache-control", "public, max-age=60")],
-            "FerricCache; fwd=stale; stored; detail=revalidated",
+            "FerricCache; fwd=stale; stored; detail=storable",
         ),
         (
             "GET",

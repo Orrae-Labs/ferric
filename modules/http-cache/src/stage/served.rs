@@ -53,8 +53,8 @@ pub(super) fn answer(
     client: ClientRequest<'_>,
     emit_ls_headers: bool,
 ) -> HttpResponse {
-    if is_not_modified_for(client, &entry) {
-        HttpResponse::Custom(serve_not_modified(&entry, state, emit_ls_headers))
+    if is_not_modified_for(client, entry.status, &entry.headers, entry.age) {
+        HttpResponse::Custom(not_modified(served_headers(&entry, state, emit_ls_headers)))
     } else if entry.body.is_none() {
         let headers = served_headers(&entry, state, emit_ls_headers);
         HttpResponse::BuiltinError(entry.status.as_u16(), Some(headers))
@@ -64,26 +64,31 @@ pub(super) fn answer(
     }
 }
 
-/// Whether the client's preconditions make the answer a 304. They count only
-/// for an entry whose own answer is a success (RFC 9110 section 13.2.1).
+/// Whether the client's preconditions make a response with `status` and `headers`
+/// a 304. They count only for one that is a success (RFC 9110 section 13.2.1).
 ///
 /// Without `Last-Modified`, `If-Modified-Since` is compared with the time that
-/// the response was made (RFC 9111 section 4.3.2).
-fn is_not_modified_for(client: ClientRequest<'_>, entry: &LookupEntry) -> bool {
-    if !entry.status.is_success() {
+/// the response was made (RFC 9111 section 4.3.2), which was `age` ago.
+pub(super) fn is_not_modified_for(
+    client: ClientRequest<'_>,
+    status: StatusCode,
+    headers: &HeaderMap,
+    age: Duration,
+) -> bool {
+    if !status.is_success() {
         return false;
     }
     let made_at = || {
-        entry.headers.get(header::DATE).cloned().or_else(|| {
-            let made_at = SystemTime::now().checked_sub(entry.age)?;
+        headers.get(header::DATE).cloned().or_else(|| {
+            let made_at = SystemTime::now().checked_sub(age)?;
             HeaderValue::from_str(&httpdate::fmt_http_date(made_at)).ok()
         })
     };
-    let modified = entry.last_modified.clone().or_else(made_at);
+    let modified = headers.get(header::LAST_MODIFIED).cloned().or_else(made_at);
     client_conditionals_indicate_not_modified(
         client.method,
         client.headers,
-        entry.etag.as_ref(),
+        headers.get(header::ETAG),
         modified.as_ref(),
     )
 }
@@ -155,17 +160,9 @@ fn serve(
     response
 }
 
-/// Assemble a local `304 Not Modified` response for a cached entry when the
-/// client's conditional headers match the stored validators. RFC 9110
-/// section 15.4.5: the 304 must carry the same validators (and other metadata) that
-/// a 200 response would, so the response reuses the stored headers without a
-/// body or content length.
-fn serve_not_modified(
-    entry: &LookupEntry,
-    state: ServedState,
-    emit_ls_headers: bool,
-) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
-    let mut headers = served_headers(entry, state, emit_ls_headers);
+/// The 304 in place of a response with `headers`. It has the same validators and
+/// other metadata (RFC 9110 section 15.4.5), without a body or content length.
+pub(super) fn not_modified(mut headers: HeaderMap) -> Response<UnsyncBoxBody<Bytes, io::Error>> {
     headers.remove(header::CONTENT_LENGTH);
     let mut response = Response::new(empty_body());
     *response.status_mut() = StatusCode::NOT_MODIFIED;

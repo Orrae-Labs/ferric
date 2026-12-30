@@ -1160,3 +1160,115 @@ fn an_entry_is_kept_for_the_longer_of_its_stale_windows() {
         assert_eq!(store.cleanup_expired(), usize::from(!is_kept));
     }
 }
+
+/// An entry with an entity tag that lives for 60 seconds, without stale windows.
+fn tagged_entry(path: &str, age: u64) -> StoredEntry {
+    let base_key = format!("https://example.com/{path}");
+    let mut entry = stored_entry(&base_key, CacheScope::Public, path, VaryRule::default());
+    entry.etag = Some(HeaderValue::from_static("\"v1\""));
+    entry.created_at -= Duration::from_secs(age);
+    entry
+}
+
+fn insert_plain(store: &CacheStore, entry: StoredEntry) {
+    store.insert_with_request(
+        entry,
+        None,
+        &HeaderMap::new(),
+        &AHashMap::default(),
+        &FxHashMap::default(),
+    );
+}
+
+fn has_page(store: &CacheStore, path: &str) -> bool {
+    let candidates = store.candidates(
+        &format!("https://example.com/{path}"),
+        &HeaderMap::new(),
+        &AHashMap::default(),
+        None,
+        &FxHashMap::default(),
+    );
+    !candidates.is_empty()
+}
+
+// Requirement: RFC 9111 section 4.3: a stale response with a validator can be
+// confirmed by the upstream, so it is kept for an hour after its expiry, also with
+// `must-revalidate`. A validator of an error can't be confirmed (RFC 9110 section
+// 13.2.1).
+#[test]
+fn an_expired_entry_with_a_validator_is_kept_for_its_revalidation() {
+    let error = StatusCode::NOT_FOUND;
+    for (age, status, has_tag, must_revalidate, is_kept) in [
+        (100, StatusCode::OK, true, false, true),
+        (100, StatusCode::OK, true, true, true),
+        (3600, StatusCode::OK, true, false, true),
+        (3700, StatusCode::OK, true, false, false),
+        (100, StatusCode::OK, false, false, false),
+        (100, error, true, false, false),
+    ] {
+        let mut entry = tagged_entry("page", age);
+        entry.status = status;
+        entry.must_revalidate = must_revalidate;
+        if !has_tag {
+            entry.etag = None;
+        }
+        let restored = CacheStore::new(4);
+        assert_eq!(
+            restored.restore_entry("key".to_owned(), entry.clone()),
+            is_kept
+        );
+        let store = CacheStore::new(4);
+        insert_plain(&store, entry);
+        assert_eq!(store.cleanup_expired(), usize::from(!is_kept), "{age}");
+        assert_eq!(store.len(), usize::from(is_kept));
+    }
+}
+
+// Requirement: an entry that only waits for a revalidation must not push out one
+// that answers requests, and the one that expired first goes first.
+#[test]
+fn a_full_store_gives_up_expired_entries_first() {
+    let store = CacheStore::new(4);
+    for (path, age) in [("old", 200), ("a", 0), ("older", 300), ("b", 0)] {
+        insert_plain(&store, tagged_entry(path, age));
+    }
+    store.cleanup_expired();
+    let pages = ["a", "b", "old", "older", "c", "d"];
+    let stored = || pages.map(|path| has_page(&store, path));
+    assert_eq!(stored(), [true, true, true, true, false, false]);
+
+    insert_plain(&store, tagged_entry("c", 0));
+    assert_eq!(stored(), [true, true, true, false, true, false]);
+    insert_plain(&store, tagged_entry("d", 0));
+    assert_eq!(stored(), [true, true, false, false, true, true]);
+    assert_eq!(store.len(), 4);
+}
+
+// Requirement: an entry that was confirmed since the last scan is fresh, and a
+// replaced one needs no other place.
+#[test]
+fn a_confirmed_entry_keeps_its_place() {
+    let store = CacheStore::new(3);
+    for (path, age) in [("confirmed", 200), ("expired", 100), ("a", 0)] {
+        insert_plain(&store, tagged_entry(path, age));
+    }
+    store.cleanup_expired();
+    insert_plain(&store, tagged_entry("confirmed", 0));
+    assert_eq!(store.len(), 3);
+    insert_plain(&store, tagged_entry("b", 0));
+    assert!(has_page(&store, "confirmed"));
+    assert!(!has_page(&store, "expired"));
+}
+
+// Requirement: a smaller limit removes the entries that answer nothing first.
+#[test]
+fn a_lowered_limit_removes_expired_entries_first() {
+    let store = CacheStore::new(4);
+    for (path, age) in [("a", 0), ("old", 100), ("b", 0), ("older", 200)] {
+        insert_plain(&store, tagged_entry(path, age));
+    }
+    store.cleanup_expired();
+    store.set_max_entries(2);
+    assert!(has_page(&store, "a") && has_page(&store, "b"));
+    assert_eq!(store.len(), 2);
+}

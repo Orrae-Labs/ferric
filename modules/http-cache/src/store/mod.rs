@@ -7,6 +7,7 @@ mod key;
 pub(crate) mod persist;
 mod purge;
 mod purges;
+mod retained;
 mod tests;
 mod types;
 mod validators;
@@ -56,7 +57,7 @@ pub(crate) use self::purge::{remove_hop_by_hop_headers, strip_store_headers};
 )]
 pub(crate) use self::purges::PurgeId;
 use self::purges::RecentPurges;
-use self::types::StoredVariant;
+use self::retained::RetainedKeys;
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -65,6 +66,7 @@ pub(crate) use self::types::{
     AnsweredRequest, LookupEntry, LookupHit, LookupMiss, LookupOutcome, NotStored, Purged,
     ScopeCounts, StoreOutcome, StoreStats, StoredEntry, VaryRule,
 };
+use self::types::{EntryUse, StoredVariant};
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -168,6 +170,7 @@ pub(crate) struct CacheStore {
     max_entries: AtomicUsize,
     inflight: dashmap::DashMap<String, Arc<Notify>, FxBuildHasher>,
     persist: SharedPersistence,
+    retained: RetainedKeys,
     expired_count: Arc<AtomicUsize>,
     cleanup_task_active: AtomicBool,
     cached_len: AtomicUsize,
@@ -277,6 +280,7 @@ impl CacheStore {
             max_entries: AtomicUsize::new(max_entries),
             inflight: dashmap::DashMap::with_hasher(FxBuildHasher),
             persist,
+            retained: RetainedKeys::default(),
             expired_count: Arc::new(AtomicUsize::new(0)),
             cleanup_task_active: AtomicBool::new(false),
             cached_len: AtomicUsize::new(0),
@@ -336,6 +340,9 @@ impl CacheStore {
         } else {
             max_entries - remainder
         };
+        for shard in 0..self.entries.num_shards() {
+            while self.entries.len() > capacity && self.remove_retained(shard) {}
+        }
         self.entries.set_capacity(capacity as u64);
         // The cache doesn't tell which entries that evicted.
         self.index.retain(|key| self.is_stored(key));
@@ -401,6 +408,9 @@ impl CacheStore {
     /// Stores the entry and returns how many others were evicted for it.
     #[inline]
     fn insert(&self, key: String, entry: StoredEntry) -> usize {
+        let made_room = self.is_crowded()
+            && !self.is_stored(&key)
+            && self.remove_retained(self.entries.shard_index(&key));
         let mut evicted = Vec::new();
         self.index.add(key, entry, |key, entry| {
             self.entries.insert_with_lifecycle(key, entry, &mut evicted);
@@ -409,7 +419,34 @@ impl CacheStore {
             self.index.forget(base_key, key, |key| self.is_stored(key));
         }
         self.sync_cached_len();
-        evicted.len()
+        evicted.len() + usize::from(made_room)
+    }
+
+    /// Whether the next new entry may take the place of another one.
+    ///
+    /// The entry cache doesn't tell how full one of its parts is. Keys spread over
+    /// the parts unevenly, so with several parts one can be full before the store
+    /// is.
+    fn is_crowded(&self) -> bool {
+        let max_entries = self.max_entries.load(Ordering::Relaxed);
+        let limit = if self.entries.num_shards() == 1 {
+            max_entries
+        } else {
+            max_entries - max_entries / 4
+        };
+        self.len() >= limit
+    }
+
+    /// Removes the entry that expired first among those in the part `shard` that
+    /// are only kept to be revalidated. Returns whether there was one.
+    fn remove_retained(&self, shard: usize) -> bool {
+        while let Some(key) = self.retained.take(shard) {
+            let removed = self.remove_if(&key, |entry| entry.current_use() != EntryUse::Answers);
+            if removed.is_some() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Return the number of active in-flight upstream fetches currently
@@ -699,7 +736,7 @@ impl CacheStore {
     /// Runs a purge: deletes the entries that it is about, or makes them stale.
     ///
     /// A stale entry stays stored, so the next lookup can still serve it within
-    /// its stale windows. Without one that is a plain miss, as after a deletion.
+    /// its stale windows, or ask the upstream to confirm it.
     pub(crate) fn purge(
         &self,
         operations: &[PurgeOperation],
@@ -800,17 +837,33 @@ impl CacheStore {
 
     #[inline]
     fn cleanup_expired(&self) -> usize {
-        let expired_keys: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|(_, entry)| entry.is_past_use())
-            .map(|(key, _)| key)
+        let mut unused = Vec::new();
+        let mut retained = vec![Vec::new(); self.entries.num_shards()];
+        for (key, entry) in self.entries.iter() {
+            match entry.current_use() {
+                EntryUse::Answers => {}
+                EntryUse::AwaitsConfirmation => {
+                    if let Some(keys) = retained.get_mut(self.entries.shard_index(&key)) {
+                        keys.push((entry.expired_at(), key));
+                    }
+                }
+                EntryUse::None => unused.push(key),
+            }
+        }
+        let retained = retained
+            .into_iter()
+            .map(|mut keys| {
+                keys.sort_unstable_by(|left, right| right.cmp(left));
+                keys.into_iter().map(|(_, key)| key).collect()
+            })
             .collect();
+        self.retained.replace(retained);
 
         let mut count = 0;
-        for key in expired_keys {
+        for key in unused {
             // A fresh response can have replaced the entry by now.
-            count += usize::from(self.remove_if(&key, StoredEntry::is_past_use).is_some());
+            let removed = self.remove_if(&key, |entry| entry.current_use() == EntryUse::None);
+            count += usize::from(removed.is_some());
         }
         self.expired_count.fetch_add(count, Ordering::Relaxed);
         count
@@ -854,12 +907,12 @@ impl CacheStore {
 
     /// Replay a restored `Put` record into the store. Returns `false` when
     /// the entry was skipped (persistence disabled by `max_entries 0`, or
-    /// the entry is already expired beyond its stale windows).
+    /// nothing can use the entry any more).
     pub(crate) fn restore_entry(&self, key: String, entry: StoredEntry) -> bool {
         if self.max_entries.load(Ordering::Relaxed) == 0 {
             return false;
         }
-        if entry.is_past_use() {
+        if entry.current_use() == EntryUse::None {
             // It replaced the entry that an earlier record stored.
             self.remove(&key);
             return false;

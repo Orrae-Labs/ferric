@@ -6,7 +6,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ahash::AHashMap;
 use ferric_core::pipeline::{PipelineError, StageOutcome};
@@ -25,8 +25,8 @@ use crate::policy::{
 };
 use crate::store::{
     AnsweredRequest, CacheStore, Fetch, HeadMatch, HeaderUpdate, LookupEntry, LookupHit,
-    LookupMiss, LookupOutcome, NotModifiedMatch, NotStored, PrivatePurge, PurgeId, StoreOutcome,
-    StoreStats, StoredEntry, Validators, VaryRule, merge_revalidation_headers,
+    LookupMiss, LookupOutcome, NotStored, PrivatePurge, PurgeId, StoreOutcome, StoreStats,
+    StoredEntry, Validators, VaryRule, merge_revalidation_headers,
 };
 
 use super::helpers::{propagation_secret_verified, purge_allowed, resolve_zone_id};
@@ -36,7 +36,7 @@ use super::key::{
 };
 use super::outcome::{
     CacheOutcome, CacheResult, emit_eviction_metrics, emit_request_metric,
-    emit_singleflight_metrics, emit_store_metric, report,
+    emit_singleflight_metrics, report,
 };
 use super::purge::{PURGE_SOURCE_HEADER, invalidate_url, purge};
 use super::response_helpers::{
@@ -44,10 +44,9 @@ use super::response_helpers::{
     append_lsc_cookies_as_set_cookie, collect_body_with_limit, response_from_parts,
     response_from_streaming_parts, strip_internal_headers,
 };
-use super::served::{ClientRequest, ServedState, answer};
-use super::{
-    HttpCacheStage, InflightGuard, LookupResult, RequestState, RequestStateKey, StaleRole,
-};
+use super::revalidation::{Candidate, Confirmation, Nominated, validators_of};
+use super::served::{ClientRequest, ServedState, answer, is_not_modified_for, not_modified};
+use super::{HttpCacheStage, InflightGuard, LookupResult, RequestState, RequestStateKey};
 
 const LOG_TARGET: &str = "ferric-http-cache";
 
@@ -228,6 +227,19 @@ impl<'a> Forward<'a> {
         )
     }
 
+    /// The key of the fetch that requests like this one share.
+    fn inflight_key(self, variables: &FxHashMap<String, String>) -> String {
+        self.store
+            .primary_candidate_key(
+                &self.request.base_key,
+                &self.request.request_headers,
+                &self.request.request_cookies,
+                self.request.private_key.as_deref(),
+                variables,
+            )
+            .unwrap_or_else(|| self.request.base_key.clone())
+    }
+
     /// When the latest entry for the request was created.
     fn latest_created_at(self, variables: &FxHashMap<String, String>) -> Option<Instant> {
         self.candidates(variables)
@@ -236,25 +248,46 @@ impl<'a> Forward<'a> {
             .max()
     }
 
-    /// The entry that was created after `previous`, unless it must be revalidated
-    /// for this request. It may have expired while it was fetched.
-    fn fetched_since(
+    /// The preferred entry that is fresh, or that `is_usable` accepts although it
+    /// has expired, and that has the freshness the request asks for.
+    fn usable_entry(
         self,
-        previous: Option<Instant>,
         variables: &FxHashMap<String, String>,
+        is_usable: impl Fn(&LookupEntry) -> bool,
     ) -> Option<LookupEntry> {
         let policy = &self.request.request_policy;
-        if policy.requires_revalidation {
-            return None;
-        }
         self.candidates(variables)
             .into_iter()
             .map(|(_, entry)| entry)
             .find(|entry| {
-                Some(entry.created_at) > previous
-                    && !entry.must_revalidate
+                (entry.age <= entry.ttl || is_usable(entry))
                     && satisfies_freshness_constraints(policy, entry.age, entry.ttl)
             })
+    }
+
+    /// Sends the request on. It leads the fetch for `inflight_key`, if there is one.
+    fn fetch(
+        self,
+        variables: &FxHashMap<String, String>,
+        stats: StoreStats,
+        forward: ForwardReason,
+        inflight_key: Option<String>,
+    ) -> LookupResult {
+        let candidates = self.candidates(variables);
+        if candidates.is_empty() {
+            LookupResult::Miss {
+                stats,
+                forward,
+                inflight_key,
+            }
+        } else {
+            LookupResult::Revalidate {
+                nominated: Nominated::choose(candidates),
+                stats,
+                forward,
+                inflight_key,
+            }
+        }
     }
 
     fn outcome(self, result: CacheResult) -> CacheOutcome<'a> {
@@ -314,22 +347,16 @@ pub(super) async fn run_forward(
     }
 
     let outcome = match &lookup_result {
-        LookupResult::Hit
-        | LookupResult::StaleWhileRevalidate {
-            role: StaleRole::Follower { .. },
-            ..
-        } => StageOutcome::Stop,
-        LookupResult::StaleWhileRevalidate {
-            role: StaleRole::Leader { .. },
-            ..
-        }
-        | LookupResult::Revalidate { .. }
+        LookupResult::Hit => StageOutcome::Stop,
+        LookupResult::Revalidate { .. }
         | LookupResult::Miss { .. }
         | LookupResult::Bypass { .. } => StageOutcome::Continue,
     };
 
-    if let LookupResult::Revalidate { ref entry, .. } = lookup_result {
-        add_revalidation_conditionals(ctx, entry);
+    if let LookupResult::Revalidate { nominated, .. } = &lookup_result
+        && let Some(request) = ctx.req.as_mut()
+    {
+        nominated.replace_conditions(request.headers_mut());
     }
 
     match outcome {
@@ -510,100 +537,120 @@ async fn look_up(ctx: &mut HttpContext, fwd: Forward<'_>) -> Option<LookupResult
         stats,
         items,
     } = fwd.lookup(&ctx.variables);
-    match entry {
-        Ok(found) => Some(found_entry(ctx, fwd, found, stats, items)),
-        Err(LookupMiss::UnknownBaseKey) => Some(LookupResult::Miss {
-            stats,
-            forward: ForwardReason::UriMiss,
-            inflight_key: None,
-        }),
-        Err(LookupMiss::NoMatchingVariant) => {
-            coalesce(ctx, fwd, stats, ForwardReason::VaryMiss).await
+    let forward = match entry {
+        Ok(found) => return found_entry(ctx, fwd, found, stats, items).await,
+        // Without any entry for the URL it is not known whether others can use the
+        // response, so they don't wait for it.
+        Err(LookupMiss::UnknownBaseKey) => {
+            return Some(LookupResult::Miss {
+                stats,
+                forward: ForwardReason::UriMiss,
+                inflight_key: None,
+            });
         }
-        Err(LookupMiss::NoMatchingEntry) => coalesce(ctx, fwd, stats, ForwardReason::Miss).await,
-        Err(LookupMiss::NotForAuthorized) => {
-            coalesce(ctx, fwd, stats, ForwardReason::Request).await
-        }
-        Err(LookupMiss::Expired) => coalesce(ctx, fwd, stats, ForwardReason::Stale).await,
-    }
+        Err(LookupMiss::NoMatchingVariant) => ForwardReason::VaryMiss,
+        Err(LookupMiss::NoMatchingEntry) => ForwardReason::Miss,
+        Err(LookupMiss::NotForAuthorized) => ForwardReason::Request,
+        Err(LookupMiss::Expired) => ForwardReason::Stale,
+    };
+    coalesce(ctx, fwd, stats, forward).await
 }
 
-/// Decides what to do with an entry the lookup found, and serves it when it
-/// is a fresh hit.
-fn found_entry(
+/// Decides what to do with an entry the lookup found, and serves it when the
+/// request allows it. The result is the one of [`look_up`].
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn found_entry(
     ctx: &mut HttpContext,
     fwd: Forward<'_>,
-    (entry, cache_key, hit_kind): (LookupEntry, String, LookupHit),
+    (entry, _cache_key, hit_kind): (LookupEntry, String, LookupHit),
     stats: StoreStats,
     items: usize,
-) -> LookupResult {
+) -> Option<LookupResult> {
     let policy = &fwd.request.request_policy;
+    let forward = match hit_kind {
+        LookupHit::Fresh => ForwardReason::Request,
+        LookupHit::StaleWhileRevalidate => ForwardReason::Stale,
+    };
     if policy.requires_revalidation
         || !satisfies_freshness_constraints(policy, entry.age, entry.ttl)
     {
-        return LookupResult::Revalidate {
-            entry: Box::new(entry),
-            cache_key,
-            stats,
-            forward: match hit_kind {
-                LookupHit::Fresh => ForwardReason::Request,
-                LookupHit::StaleWhileRevalidate => ForwardReason::Stale,
-            },
-        };
+        return Some(fwd.fetch(&ctx.variables, stats, forward, None));
     }
     match hit_kind {
+        LookupHit::Fresh => Some(serve_hit(ctx, fwd, entry, ServedState::Hit, stats, items)),
         LookupHit::StaleWhileRevalidate if fwd.config.enable_stale_while_revalidate => {
-            let scope = entry.scope;
-            let role = match fwd.store.begin_fetch(&cache_key) {
-                Fetch::Leader => StaleRole::Leader {
-                    inflight_key: cache_key,
-                },
-                Fetch::Follower(_completion) => StaleRole::Follower {
-                    entry: Box::new(entry),
+            let inflight_key = fwd.inflight_key(&ctx.variables);
+            Some(match fwd.store.begin_fetch(&inflight_key) {
+                Fetch::Leader => lead(ctx, fwd, stats, forward, inflight_key),
+                Fetch::Follower(_completion) => serve_hit(
+                    ctx,
+                    fwd,
+                    entry,
+                    ServedState::StaleWhileRevalidate,
                     stats,
-                },
-            };
-            LookupResult::StaleWhileRevalidate { scope, items, role }
+                    items,
+                ),
+            })
         }
-        LookupHit::StaleWhileRevalidate => LookupResult::Revalidate {
-            entry: Box::new(entry),
-            cache_key,
-            stats,
-            forward: ForwardReason::Stale,
-        },
-        LookupHit::Fresh => serve_fresh_hit(ctx, fwd, entry, stats, items),
+        LookupHit::StaleWhileRevalidate => coalesce(ctx, fwd, stats, forward).await,
     }
 }
 
-/// Answers the request from a fresh entry.
-fn serve_fresh_hit(
+/// Answers the request from an entry without asking the upstream.
+fn serve_hit(
     ctx: &mut HttpContext,
     fwd: Forward<'_>,
     entry: LookupEntry,
+    served_state: ServedState,
     stats: StoreStats,
     items: usize,
 ) -> LookupResult {
+    let result = match served_state {
+        ServedState::StaleWhileRevalidate => CacheResult::Stale,
+        ServedState::Hit | ServedState::Revalidated { .. } | ServedState::StaleIfError { .. } => {
+            CacheResult::Hit
+        }
+    };
     report(
         ctx,
         &CacheOutcome {
             scope: Some(entry.scope),
             items: Some(items),
             evictions: Some(stats),
-            ..fwd.outcome(CacheResult::Hit)
+            ..fwd.outcome(result)
         },
     );
     ctx.res = Some(answer(
         entry,
-        ServedState::Hit,
+        served_state,
         fwd.request.client(),
         fwd.config.emit_litespeed_headers,
     ));
     LookupResult::Hit
 }
 
-/// Handles a miss on a URL that has entries, such as an expired one: the first request becomes the
-/// leader that fetches upstream; the others wait for it and serve what it
-/// stored.
+/// Sends the request on as the leader of the fetch for `inflight_key`, unless the
+/// leader before it has stored a fresh response since the lookup.
+fn lead(
+    ctx: &mut HttpContext,
+    fwd: Forward<'_>,
+    stats: StoreStats,
+    forward: ForwardReason,
+    inflight_key: String,
+) -> LookupResult {
+    if let Some(entry) = fwd.usable_entry(&ctx.variables, |_| false) {
+        fwd.store.complete_fetch(&inflight_key);
+        return serve_hit(ctx, fwd, entry, ServedState::Hit, stats, fwd.store.len());
+    }
+    fwd.fetch(&ctx.variables, stats, forward, Some(inflight_key))
+}
+
+/// Sends a request on for a URL that has entries, such as an expired one: the
+/// first request becomes the leader that asks the upstream; the others wait for
+/// it and serve what it stored or confirmed.
 ///
 /// They use that response even if it expired before the leader had it: one
 /// response can answer the requests that waited for it (RFC 9111 section 4), and
@@ -620,26 +667,18 @@ async fn coalesce(
     stats: StoreStats,
     forward: ForwardReason,
 ) -> Option<LookupResult> {
+    let policy = &fwd.request.request_policy;
+    if policy.requires_revalidation || !policy.allow_store {
+        // It can't use what another request fetches, or fetches nothing for others.
+        return Some(fwd.fetch(&ctx.variables, stats, forward, None));
+    }
     let coalesce_start = Instant::now();
-    let coalesce_key = fwd
-        .store
-        .primary_candidate_key(
-            &fwd.request.base_key,
-            &fwd.request.request_headers,
-            &fwd.request.request_cookies,
-            fwd.request.private_key.as_deref(),
-            &ctx.variables,
-        )
-        .unwrap_or_else(|| fwd.request.base_key.clone());
+    let inflight_key = fwd.inflight_key(&ctx.variables);
     // Before the leader can store its response.
     let previous = fwd.latest_created_at(&ctx.variables);
-    let completion = match fwd.store.begin_fetch(&coalesce_key) {
+    let completion = match fwd.store.begin_fetch(&inflight_key) {
         Fetch::Leader => {
-            return Some(LookupResult::Miss {
-                stats,
-                forward,
-                inflight_key: Some(coalesce_key),
-            });
+            return Some(lead(ctx, fwd, stats, forward, inflight_key));
         }
         Fetch::Follower(completion) => completion,
     };
@@ -650,49 +689,32 @@ async fn coalesce(
     let wait_ms = coalesce_start.elapsed().as_secs_f64() * 1000.0;
     emit_singleflight_metrics(ctx, fwd.store);
 
-    if !coalesced {
-        // Leader never completed. Stop coalescing and treat
-        // this as a normal miss that fetches from upstream.
-        return Some(LookupResult::Miss {
-            stats,
-            forward,
-            inflight_key: None,
-        });
-    }
-    let LookupOutcome {
-        entry: retry_lookup,
-        stats: retry_stats,
-        items: retry_items,
-    } = fwd.lookup(&ctx.variables);
-    let found = match retry_lookup {
-        Ok((entry, _cache_key, LookupHit::Fresh)) => Some((entry, ServedState::Hit)),
-        Ok((entry, _cache_key, LookupHit::StaleWhileRevalidate)) => {
-            Some((entry, ServedState::StaleWhileRevalidate))
-        }
-        Err(_miss) => fwd
-            .fetched_since(previous, &ctx.variables)
-            .map(|entry| (entry, ServedState::Hit)),
-    };
-    let Some((entry, served_state)) = found else {
-        return Some(LookupResult::Miss {
-            stats: retry_stats,
-            forward,
-            inflight_key: None,
-        });
+    // After the timeout the leader may still not have a response. The request then
+    // fetches one itself. The response may have expired while it was fetched, and
+    // then answers unless it must be revalidated.
+    let found = coalesced
+        .then(|| {
+            fwd.usable_entry(&ctx.variables, |entry| {
+                Some(entry.created_at) > previous && !entry.must_revalidate
+            })
+        })
+        .flatten();
+    let Some(entry) = found else {
+        return Some(fwd.fetch(&ctx.variables, stats, forward, None));
     };
     report(
         ctx,
         &CacheOutcome {
             scope: Some(entry.scope),
-            items: Some(retry_items),
-            evictions: Some(retry_stats),
+            items: Some(fwd.store.len()),
+            evictions: Some(stats),
             coalesced_wait_ms: Some(wait_ms),
             ..fwd.outcome(CacheResult::Hit)
         },
     );
     ctx.res = Some(answer(
         entry,
-        served_state,
+        ServedState::Hit,
         fwd.request.client(),
         fwd.config.emit_litespeed_headers,
     ));
@@ -722,12 +744,10 @@ fn reject_only_if_cached(ctx: &mut HttpContext, fwd: Forward<'_>) {
 /// fetch completes, when this request leads one.
 fn inflight_guard(lookup_result: &LookupResult, store: &Arc<CacheStore>) -> Option<InflightGuard> {
     let led_key = match lookup_result {
-        LookupResult::Miss { inflight_key, .. } => inflight_key.as_ref(),
-        LookupResult::StaleWhileRevalidate { role, .. } => match role {
-            StaleRole::Leader { inflight_key } => Some(inflight_key),
-            StaleRole::Follower { .. } => None,
-        },
-        LookupResult::Hit | LookupResult::Revalidate { .. } | LookupResult::Bypass { .. } => None,
+        LookupResult::Miss { inflight_key, .. } | LookupResult::Revalidate { inflight_key, .. } => {
+            inflight_key.as_ref()
+        }
+        LookupResult::Hit | LookupResult::Bypass { .. } => None,
     };
     led_key.map(|key| InflightGuard {
         store: Arc::clone(store),
@@ -735,36 +755,10 @@ fn inflight_guard(lookup_result: &LookupResult, store: &Arc<CacheStore>) -> Opti
     })
 }
 
-/// Replaces the client's `If-None-Match` and `If-Modified-Since` with the
-/// validators of the cached entry, so an upstream 304 is always about the
-/// entry and never about the copy the client holds.
-fn add_revalidation_conditionals(ctx: &mut HttpContext, entry: &LookupEntry) {
-    let Some(request) = ctx.req.as_mut() else {
-        return;
-    };
-    let headers = request.headers_mut();
-    headers.remove(header::IF_NONE_MATCH);
-    headers.remove(header::IF_MODIFIED_SINCE);
-    if let Some(etag) = &entry.etag {
-        headers.insert(header::IF_NONE_MATCH, etag.clone());
-    }
-    if let Some(last_modified) = &entry.last_modified {
-        headers.insert(header::IF_MODIFIED_SINCE, last_modified.clone());
-    }
-}
-
 /// Reports the outcome of a request the forward pass hands on downstream.
 fn report_forward_outcome(ctx: &mut HttpContext, fwd: Forward<'_>, lookup_result: &LookupResult) {
     let result = match lookup_result {
-        LookupResult::StaleWhileRevalidate {
-            role: StaleRole::Leader { .. },
-            ..
-        } => CacheResult::Stale,
-        LookupResult::Hit
-        | LookupResult::StaleWhileRevalidate {
-            role: StaleRole::Follower { .. },
-            ..
-        } => CacheResult::Hit,
+        LookupResult::Hit => CacheResult::Hit,
         LookupResult::Revalidate { .. } => CacheResult::Revalidate,
         LookupResult::Miss { .. } => CacheResult::Miss,
         LookupResult::Bypass { .. } => CacheResult::Bypass,
@@ -776,10 +770,7 @@ fn report_forward_outcome(ctx: &mut HttpContext, fwd: Forward<'_>, lookup_result
     let req_uri = ctx.req.as_ref().map(|request| request.uri().to_string());
     let bypass_reason = match lookup_result {
         LookupResult::Bypass { reason } => Some(reason.as_str()),
-        LookupResult::Hit
-        | LookupResult::StaleWhileRevalidate { .. }
-        | LookupResult::Revalidate { .. }
-        | LookupResult::Miss { .. } => None,
+        LookupResult::Hit | LookupResult::Revalidate { .. } | LookupResult::Miss { .. } => None,
     };
     report(
         ctx,
@@ -896,43 +887,12 @@ pub(super) async fn run_inverse_handler(
     }
 }
 
-/// Finishes requests the forward pass already answered: hits, and
-/// stale-while-revalidate followers, which serve the stale entry now.
-/// Emits the eviction metrics for the requests that go on, and returns why they
-/// did. `None` means that the request is answered.
-fn forward_reason(ctx: &mut HttpContext, state: &RequestState) -> Option<ForwardReason> {
+/// Why the request went on to the upstream, or `None` when the forward pass
+/// answered it. Emits the eviction metrics for the requests that went on.
+fn forward_reason(ctx: &HttpContext, state: &RequestState) -> Option<ForwardReason> {
     match &state.lookup_result {
         LookupResult::Hit => None,
-        // The leader revalidates with the upstream; the store path
-        // emits the canonical eviction/store/request metrics
-        // once. The follower serves the stale entry immediately.
-        LookupResult::StaleWhileRevalidate {
-            role: StaleRole::Leader { .. },
-            ..
-        } => Some(ForwardReason::Stale),
         LookupResult::Bypass { reason } => Some(ForwardReason::of_bypass(*reason)),
-        LookupResult::StaleWhileRevalidate {
-            role: StaleRole::Follower { entry, stats },
-            scope,
-            items,
-        } => {
-            emit_eviction_metrics(ctx, &state.zone_id, *stats);
-            ctx.res = Some(answer(
-                (**entry).clone(),
-                ServedState::StaleWhileRevalidate,
-                state.client(),
-                state.config.emit_litespeed_headers,
-            ));
-            report(
-                ctx,
-                &CacheOutcome {
-                    scope: Some(*scope),
-                    items: Some(*items),
-                    ..CacheOutcome::new(CacheResult::Stale, &state.zone_id, &state.base_key)
-                },
-            );
-            None
-        }
         LookupResult::Revalidate { stats, forward, .. }
         | LookupResult::Miss { stats, forward, .. } => {
             emit_eviction_metrics(ctx, &state.zone_id, *stats);
@@ -976,28 +936,24 @@ fn serve_revalidated(
     forward: ForwardReason,
     own_purge: Option<PurgeId>,
 ) -> bool {
-    let LookupResult::Revalidate {
-        entry: cached_entry,
-        cache_key,
-        ..
-    } = &state.lookup_result
-    else {
+    let LookupResult::Revalidate { nominated, .. } = &state.lookup_result else {
         return false;
     };
     if response.status() != StatusCode::NOT_MODIFIED {
         return false;
     }
+    let Some(confirmation) = nominated.confirmed_by(response.headers()) else {
+        return false;
+    };
 
-    let mut entry = (**cached_entry).clone();
-    entry.headers = refreshed_headers(
+    let entry = confirmed_entry(
         state,
-        cached_entry,
-        cache_key,
+        nominated,
+        confirmation,
         response.headers(),
         own_purge,
     );
-    entry.etag = entry.headers.get(header::ETAG).cloned();
-    entry.last_modified = entry.headers.get(header::LAST_MODIFIED).cloned();
+    let scope = entry.scope;
     let mut answer = answer(
         entry,
         ServedState::Revalidated {
@@ -1020,7 +976,7 @@ fn serve_revalidated(
         ctx,
         &state.zone_id,
         CacheResult::Revalidated,
-        Some(cached_entry.scope),
+        Some(scope),
         state.store.len(),
         None,
     );
@@ -1037,48 +993,65 @@ fn headers_of(response: &mut HttpResponse) -> Option<&mut HeaderMap> {
     }
 }
 
-/// Updates the entry with the fields of the 304 that revalidated it, and
-/// returns the header fields to answer with.
+/// Updates the stored responses that a 304 is about, and returns the one to answer
+/// with.
 ///
-/// A 304 that does not select the entry must not update it (RFC 9111 section
-/// 4.3.4), so this request gets the entry as it was: it can't be sent a second
-/// time. When the 304 is about another version, the entry is also removed, and the
-/// next request fetches the new one.
-fn refreshed_headers(
+/// A 304 must not update a response that it does not select (RFC 9111 section
+/// 4.3.4), so this request gets that one as it was: it can't be sent a second
+/// time. If the response is expired, or the 304 is about another version, it is
+/// also removed, and the next request fetches the whole new one.
+fn confirmed_entry(
     state: &RequestState,
-    cached_entry: &LookupEntry,
-    cache_key: &str,
+    nominated: &Nominated,
+    confirmation: Confirmation<'_>,
     not_modified: &HeaderMap,
     own_purge: Option<PurgeId>,
-) -> Arc<HeaderMap> {
-    let validators = Validators {
-        etag: cached_entry.etag.as_ref(),
-        last_modified: cached_entry.last_modified.as_ref(),
+) -> LookupEntry {
+    let remove = |(cache_key, entry): &Candidate| {
+        state
+            .store
+            .remove_with_validators(cache_key, validators_of(entry));
     };
-    match validators.compare_not_modified(not_modified) {
-        NotModifiedMatch::Selected => {}
-        NotModifiedMatch::NotSelected => return Arc::clone(&cached_entry.headers),
-        NotModifiedMatch::Replaced => {
-            state.store.remove_with_validators(cache_key, validators);
-            return Arc::clone(&cached_entry.headers);
+    let (first, others) = match confirmation {
+        Confirmation::Updates { first, others } => (first, others),
+        Confirmation::Unchanged(candidate) => {
+            let (_, entry) = candidate;
+            if entry.age > entry.ttl {
+                remove(candidate);
+            }
+            return entry.clone();
         }
-    }
+        Confirmation::Unknown((_, entry)) => {
+            nominated.iter().for_each(remove);
+            return entry.clone();
+        }
+    };
 
     let updated = UpdateTerms::read(state, not_modified, own_purge);
     // A response to a request with `no-store` must not be stored, not even its
     // header fields (RFC 9111 section 5.2.1.5).
-    let stored = if state.request_policy.allow_store {
+    let update = |(cache_key, entry): &Candidate| {
+        if !state.request_policy.allow_store {
+            return None;
+        }
         state
             .store
-            .update_entry_headers_by_key(cache_key, updated.for_entry(state, validators))
-    } else {
-        None
+            .update_entry_headers_by_key(cache_key, updated.for_entry(state, validators_of(entry)))
     };
-    stored.unwrap_or_else(|| {
-        let mut merged_headers = (*cached_entry.headers).clone();
+    for other in others {
+        update(other);
+    }
+    let stored_headers = update(first);
+    let (_, entry) = first;
+    let mut entry = entry.clone();
+    entry.headers = stored_headers.unwrap_or_else(|| {
+        let mut merged_headers = (*entry.headers).clone();
         merge_revalidation_headers(&mut merged_headers, updated.headers);
         Arc::new(merged_headers)
-    })
+    });
+    entry.etag = entry.headers.get(header::ETAG).cloned();
+    entry.last_modified = entry.headers.get(header::LAST_MODIFIED).cloned();
+    entry
 }
 
 /// The entries that can be chosen for the request, see [`CacheStore::candidates`].
@@ -1110,10 +1083,7 @@ fn update_from_head(
         // A `HEAD` answer of 200 says nothing about a stored error or redirect,
         // except that it is out of date.
         let body_len = entry.body.as_ref().map(Bytes::len);
-        let validators = Validators {
-            etag: entry.etag.as_ref(),
-            last_modified: entry.last_modified.as_ref(),
-        };
+        let validators = validators_of(&entry);
         let comparison = match body_len {
             Some(body_len) if entry.status == StatusCode::OK => {
                 validators.compare_head(response.headers(), body_len)
@@ -1460,39 +1430,12 @@ fn store_complete(
         answer_unstored(ctx, state, forward, parts, body, not_stored);
         return;
     }
-    // An SWR leader revalidated the entry with the upstream and stores the
-    // fresh response; it is served the fresh response instead of the stale
-    // entry it triggered the revalidation for.
-    let is_refresh = matches!(
-        state.lookup_result,
-        LookupResult::StaleWhileRevalidate { .. }
-    );
     let header_state = CacheHeaderState::Forwarded {
         forward,
         stored: true,
-        detail: if is_refresh { "revalidated" } else { STORABLE },
+        detail: STORABLE,
     };
     let outgoing_response = buffered_response(state, parts, body, header_state);
-
-    if let LookupResult::StaleWhileRevalidate {
-        scope: stale_scope,
-        items: stale_items,
-        ..
-    } = &state.lookup_result
-    {
-        ctx.res = Some(outgoing_response);
-        emit_eviction_metrics(ctx, &state.zone_id, evictions);
-        emit_store_metric(ctx, &state.zone_id, scope, status.as_u16());
-        emit_request_metric(
-            ctx,
-            &state.zone_id,
-            CacheResult::Revalidated,
-            Some(*stale_scope),
-            *stale_items,
-            None,
-        );
-        return;
-    }
 
     report(
         ctx,
@@ -1546,6 +1489,12 @@ fn buffered_response(
         header_state,
         state.config.emit_litespeed_headers,
     );
+    let conditions_were_replaced = matches!(state.lookup_result, LookupResult::Revalidate { .. });
+    if conditions_were_replaced
+        && is_not_modified_for(state.client(), parts.status, &parts.headers, Duration::ZERO)
+    {
+        return HttpResponse::Custom(not_modified(parts.headers));
+    }
     match body {
         Some(body) => HttpResponse::Custom(response_from_parts(parts, body, state.head_only())),
         None => HttpResponse::BuiltinError(parts.status.as_u16(), Some(parts.headers)),

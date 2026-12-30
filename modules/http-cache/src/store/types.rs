@@ -82,16 +82,59 @@ pub struct StoredEntry {
     pub answers_authorized: bool,
 }
 
+/// How long an expired entry with a validator stays stored, so that the upstream can
+/// confirm it with a 304. It takes no place from other entries: a full store
+/// removes such entries first.
+const REVALIDATION_RETENTION: Duration = Duration::from_hours(1);
+
+/// What an entry can still do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EntryUse {
+    /// It answers requests, at least in place of an error of the upstream.
+    Answers,
+    /// It answers a request once the upstream has confirmed it.
+    AwaitsConfirmation,
+    None,
+}
+
 impl StoredEntry {
-    /// Whether nothing can use the entry any more, not even stale.
-    pub(super) fn is_past_use(&self) -> bool {
+    pub(super) fn current_use(&self) -> EntryUse {
         let stale_window = if self.must_revalidate {
             None
         } else {
             self.stale_while_revalidate.max(self.stale_if_error)
         };
-        self.created_at.elapsed() > self.ttl + stale_window.unwrap_or_default()
+        let age = self.created_at.elapsed();
+        if age <= self.ttl + stale_window.unwrap_or_default() {
+            EntryUse::Answers
+        } else if self.has_validator() && age <= self.ttl + REVALIDATION_RETENTION {
+            EntryUse::AwaitsConfirmation
+        } else {
+            EntryUse::None
+        }
     }
+
+    fn has_validator(&self) -> bool {
+        can_be_validated(self.status, self.etag.as_ref(), self.last_modified.as_ref())
+    }
+
+    /// When the entry stopped to be fresh.
+    pub(super) fn expired_at(&self) -> Option<Instant> {
+        self.created_at.checked_add(self.ttl)
+    }
+}
+
+/// Whether a conditional request can ask for a stored response. A server
+/// evaluates preconditions only when the answer without them is a success (RFC
+/// 9110 section 13.2.1), so a 304 never confirms an error or a redirect.
+///
+/// `*` is no entity tag. In `If-None-Match` it would match whatever the upstream has.
+fn can_be_validated(
+    status: StatusCode,
+    etag: Option<&HeaderValue>,
+    last_modified: Option<&HeaderValue>,
+) -> bool {
+    status.is_success() && (etag.is_some_and(|etag| etag != "*") || last_modified.is_some())
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +173,10 @@ impl LookupEntry {
             must_revalidate: stored.must_revalidate,
             ttl: stored.ttl,
         }
+    }
+
+    pub(crate) fn has_validator(&self) -> bool {
+        can_be_validated(self.status, self.etag.as_ref(), self.last_modified.as_ref())
     }
 }
 
@@ -251,7 +298,8 @@ pub(crate) enum LookupMiss {
     NoMatchingEntry,
     /// The entry must not answer a request with `Authorization`.
     NotForAuthorized,
-    /// The entry is past its stale-while-revalidate window.
+    /// The entry is past its stale-while-revalidate window. The upstream may still
+    /// confirm it.
     Expired,
 }
 

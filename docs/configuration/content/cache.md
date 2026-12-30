@@ -83,7 +83,7 @@ When the upstream changes the `Vary` of a page, several stored responses can mat
 
 `ignore` removes response headers from the stored copy only. The live response still includes them.
 
-`coalesce_timeout` sets how long a request that coalesces onto an in-flight upstream fetch waits for the leader. After the timeout, the request stops coalescing and fetches from the upstream itself. This stops one hung upstream request from stalling every concurrent request for the same entry. The waiting requests get the response of the leader even when it expired while the upstream made it, for example with `max-age=1` and a page that takes two seconds. With `no-cache`, `must-revalidate`, `proxy-revalidate` or `s-maxage` they go to the upstream instead.
+`coalesce_timeout` sets how long a request that coalesces onto an in-flight upstream fetch waits for the leader. After the timeout, the request stops coalescing and fetches from the upstream itself. This stops one hung upstream request from stalling every concurrent request for the same entry. The waiting requests get the response of the leader even when it expired while the upstream made it, for example with `max-age=1` and a page that takes two seconds. With `no-cache`, `must-revalidate`, `proxy-revalidate` or `s-maxage` they go to the upstream instead. A request with `Cache-Control: no-cache` or `no-store` never waits for another one.
 
 You can specify `purge_allowed_ips`, `vary`, `vary_cookies`, and `ignore` more than once. `enable_stale_while_revalidate` and `enable_stale_if_error` are described in [Stale-while-revalidate](#stale-while-revalidate) and [Stale-if-error](#stale-if-error). Zone and persistence options are described in [Cache zones](#cache-zones) and [Disk persistence](#disk-persistence).
 
@@ -166,7 +166,7 @@ Ferric only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - A `304 Not Modified` that revalidates a stored response can also end its storage. When the updated headers say `no-store` or `no-cache`, or `private` for a public entry, or when `Vary` lists a header that it didn't list before, Ferric answers the request that caused the revalidation and drops the entry. When that request has `Cache-Control: no-store`, only its own answer gets the updated headers, and the entry stays as it is.
 - A `200` answer to a `HEAD` request is not stored, but Ferric compares it with the stored page. When its `ETag`, `Last-Modified` or `Content-Length` differs, the page becomes stale. When they match, the page gets the updated headers and lifetime. An answer without `ETag` and `Last-Modified`, or with a strong `ETag` that is stored as a weak one, updates nothing.
 - An answer to `HEAD` or a `304 Not Modified` never adds headers to a public stored response when it has `Set-Cookie`, or when the request had `Authorization` and the answer doesn't permit shared use. The stored response stays as it is, and only the client that asked gets the new headers.
-- A `304 Not Modified` updates the stored response only when its `ETag`, or `Last-Modified` when it has no `ETag`, is the one of that response. Otherwise Ferric answers that request with the stored response as it is. When the `ETag` names another version, Ferric also removes the stored response, so the next request gets the current page from the upstream. When only the strength differs, the response stays stored with its old lifetime. For example, nginx sends `W/"abc"` with a compressed page and `"abc"` with the `304`.
+- A `304 Not Modified` updates the stored response only when its `ETag`, or `Last-Modified` when it has no `ETag`, is the one of that response. Otherwise Ferric answers that request with the stored response as it is. When the `ETag` names another version, or when it isn't clear which of several stored responses the `304` is about, Ferric also removes the stored response, so the next request gets the current page from the upstream. When only the strength differs, a fresh response stays stored with its old lifetime, and an expired one is removed. For example, nginx sends `W/"abc"` with a compressed page and `"abc"` with the `304`.
 
 Stored responses never keep hop-by-hop fields: `Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authentication-Info`, `Proxy-Authorization`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding` and `Upgrade`, plus every field a `Connection` line names (RFC 9110 section 7.6.1 and RFC 9111 section 3.1). Every `Connection` line counts, and an element that is not a field name is skipped without hiding the others.
 
@@ -409,6 +409,16 @@ On a host with [`client_auth`](/docs/configuration/security/tls#client-certifica
 - On a host without `client_auth`, a certificate that the client presented for another host doesn't count, and `mtls.cn` is empty there.
 - A certificate is not a client identity for private responses, because the one of a load balancer stands for all visitors. A private response is only stored with one of the identities above.
 
+### Revalidation
+
+A stored response expires, but its content often stays the same. Ferric then asks the upstream with a conditional request, which has the stored `ETag` in `If-None-Match` and the stored `Last-Modified` in `If-Modified-Since`. When the upstream answers `304 Not Modified`, the stored response gets the headers of the `304` and a new lifetime, and answers the request. A `200` replaces it. Requests that arrive in the meantime wait for the same answer, see `coalesce_timeout`.
+
+- Ferric keeps an expired `2xx` response with an `ETag` or `Last-Modified` for one hour after its expiry, or for its longest stale window if that is longer. Without either header, or with another status, it is only kept for its stale windows.
+- In a full zone, the expired responses that can only be revalidated make room for new ones first, the one that expired first before the others. They count for `max_entries` and in `ferric.cache.entries`, and an early removal counts as a `size` eviction.
+- When several stored responses match the request, for example because the upstream changed `Vary`, `If-None-Match` lists all their entity tags. The `ETag` or `Last-Modified` of the `304` tells which one is current.
+- The conditions of the client don't go to the upstream when Ferric has a stored response to ask about. The client gets a `304` only if its own `If-None-Match` or `If-Modified-Since` holds for the current response, and the full response otherwise.
+- When the upstream fails, [Stale-if-error](#stale-if-error) applies.
+
 ### Stale-while-revalidate
 
 When an upstream response has the `stale-while-revalidate` directive in `Cache-Control`, Ferric keeps serving the cached entry after `max-age` expires. Concurrent requests behave differently:
@@ -435,7 +445,7 @@ When Ferric serves a stale response this way, `Cache-Status` has `stale-while-re
 Cache-Status: FerricCache; hit; detail="stale-while-revalidate, public"; age=120
 ```
 
-Responses with `must-revalidate` or `proxy-revalidate` never serve stale, even inside a `stale-while-revalidate` window. `s-maxage` implies `proxy-revalidate`. With either directive, Ferric treats the entry as fresh or a miss. It revalidates or returns a miss instead of serving stale content.
+Responses with `must-revalidate` or `proxy-revalidate` never serve stale, even inside a `stale-while-revalidate` window. `s-maxage` implies `proxy-revalidate`. Ferric asks the upstream before it uses such an entry again.
 
 ### Stale-if-error
 
@@ -445,7 +455,7 @@ When an upstream response has the `stale-if-error` directive in `Cache-Control`,
 Cache-Control: public, max-age=300, stale-if-error=3600
 ```
 
-This caches the response for 300 seconds and allows stale serving after an upstream error for up to 3600 seconds after expiry. The window is independent of `stale-while-revalidate`: Ferric keeps the entry for the longer of the two. An entry that Ferric may not serve stale, because of `must-revalidate`, `proxy-revalidate`, `s-maxage` or `enable_stale_if_error false`, isn't kept for this window. Outside the `stale-while-revalidate` window each request still asks the upstream first.
+This caches the response for 300 seconds and allows stale serving after an upstream error for up to 3600 seconds after expiry. The window is independent of `stale-while-revalidate`: Ferric keeps the entry for the longer of the two, or longer for its [revalidation](#revalidation). Outside the `stale-while-revalidate` window each request still asks the upstream first.
 
 1. A request triggers revalidation. For example, the entry expired, or the client sent `Cache-Control: max-age=0`.
 2. Ferric contacts the upstream and gets one of these status codes.
@@ -493,7 +503,7 @@ Ferric reads these response headers from upstream applications and origin handle
 | `X-LiteSpeed-Cache-Control` | Sets cache scope and TTL with LSCache directives.                    | Standard HTTP caching rules win unless `litespeed_override_cache_control` is enabled.                                        |
 | `X-LiteSpeed-Vary`          | Adds LSCache vary dimensions.                                        | Supports `cookie=<name>` and `value=<name>`. `no-vary` disables all cookie vary dimensions for the response.                  |
 | `X-LiteSpeed-Tag`           | Tags cached responses for later purge.                               | On private responses, `public:` prefixes stay public tags. A public purge of such a tag removes the response for every client. |
-| `X-LiteSpeed-Purge`         | Purges cached responses by tag, URL, or wildcard.                    | A `stale` marker expires entries in place, so they keep serving stale while revalidating. A plain miss applies when no stale window exists. `private` operations remove only the entries of the client that made the request. They match nothing when the request has no username and no private cookie. |
+| `X-LiteSpeed-Purge`         | Purges cached responses by tag, URL, or wildcard.                    | A `stale` marker expires entries in place, so they serve stale within their stale windows, and the upstream is asked to confirm them. `private` operations remove only the entries of the client that made the request. They match nothing when the request has no username and no private cookie. |
 | `LSC-Cookie`                | Adds cache-safe cookie replay metadata.                              | Ferric converts it to `Set-Cookie` before sending the response.                                                              |
 | `X-LiteSpeed-Cache`         | Shows hit, miss, or bypass status on outgoing responses.             | Ferric sets this header itself when enabled and ignores origin values.                                                       |
 

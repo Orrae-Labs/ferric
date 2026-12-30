@@ -33,6 +33,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **`basic_auth false` turns the login off**: in a `location` or another inner block, `basic_auth false` turns off the `basic_auth` blocks of the outer scopes, like `auth_to false`. Before, it was rejected or had no effect.
 
+#### HTTP cache
+
+- **HTTP cache revalidation**: when a stored response has expired, Ferric asks the upstream with its `ETag` and `Last-Modified` whether it changed, and on `304 Not Modified` uses it for another lifetime. It fetched the whole response again before. Expired responses with one of these headers stay stored for up to an hour, and a full zone removes them before others.
+
 ### Changed
 
 #### Name
@@ -302,6 +306,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Cache zones that a reload removes free their memory**: Ferric kept the responses of a host or zone that is no longer in the configuration until the process ended. With `persist`, waiting changes are written first, and a later configuration with the same zone restores them.
 - **Responses that wait to be written to disk use a limited amount of memory**: with `persist`, up to 8192 of them could wait for a slow disk, whatever their length. Now at most 64 MiB wait for each zone. Above that, Ferric writes a new snapshot instead, as it did before at 8192.
 - **Empty responses stay empty after a restart**: with `persist`, a stored response without content, such as an empty `200`, came back from the disk as the built-in error page of its status.
+- **A request with `no-cache` or `no-store` during a fetch**: it isn't answered with the response that another request fetches at the same time.
+- **`enable_stale_while_revalidate false` with concurrent requests**: a request that waited for another one never gets the expired response.
 
 #### HTTP server core
 
