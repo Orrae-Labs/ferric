@@ -294,7 +294,7 @@ Zone resolution order:
 
 ### Disk persistence
 
-`persist` writes cache mutations to disk as a durability mirror. The in-memory cache remains the only lookup path. A full process restart restores the cache from disk. A SIGHUP config reload does not touch the on-disk cache.
+`persist` writes cache mutations to disk as a durability mirror. The in-memory cache remains the only lookup path. A full process restart restores the cache from disk. A configuration reload keeps the cache in memory and on disk. When no host uses a zone any more after a reload, Ferric writes its waiting changes to disk and frees its memory. The files stay, and a later configuration with that zone restores them.
 
 Ferric stores each zone under `<persist dir>/<zone>`. The global zone uses `@global`, named zones use `zone@` and the zone name, and per-host zones use the hostname. Characters other than lower-case letters, digits, `.`, `-` and `_` are written as `%` and two hexadecimal digits per byte. A name longer than 200 bytes is shortened and ends with `@` and its hash. Two files make up the store:
 
@@ -303,7 +303,7 @@ Ferric stores each zone under `<persist dir>/<zone>`. The global zone uses `@glo
 
 Mutations go to the journal in batches, controlled by `persist_interval`. The minimum is `1s`. Each batch lands in the operating system page cache, so it survives a process crash but not a power loss. A clean shutdown flushes pending mutations and syncs the files. On restart, Ferric replays the snapshot and then the journal.
 
-When mutations come in faster than Ferric can write them, it drops the waiting ones and writes a new snapshot instead of the journal. When the journal can't be written, or that snapshot can't, Ferric stops persisting the zone until the next start and removes both files, because they could bring purged responses back. If it can't remove them, the warning in the log names them. When only a periodic snapshot fails, the journal goes on, and Ferric tries again after five minutes.
+When mutations come in faster than Ferric can write them, so that more than 8192 or more than 64 MiB of them wait for a zone, it drops the waiting ones and writes a new snapshot instead of the journal. When the journal can't be written, or that snapshot can't, Ferric stops persisting the zone until the next start and removes both files, because they could bring purged responses back. If it can't remove them, the warning in the log names them. When only a periodic snapshot fails, the journal goes on, and Ferric tries again after five minutes.
 
 Both files start with a marker for the version of the format, which also covers the rules for storing responses and the cache keys. If one of them has another marker, for example after an update or a downgrade, Ferric restores nothing, logs a warning and starts with an empty cache.
 

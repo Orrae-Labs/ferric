@@ -20,16 +20,19 @@ pub mod fuzz {
     pub use crate::policy::CacheScope;
 }
 
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use ferric_core::config::validator::ConfigurationValidator;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::registry::RegistryBuilder;
+use ferric_core::shutdown::{CONFIGURATION_TOKEN, PerConfiguration};
 use ferric_http::HttpContext;
 
 pub use stage::HttpCacheStage;
 pub use validator::HttpCacheConfigurationValidator;
 
+use crate::config::{CacheZoneId, configured_zones};
 use crate::store::persist::writer::PersistManager;
 
 pub struct HttpCacheModuleLoader {
@@ -37,6 +40,35 @@ pub struct HttpCacheModuleLoader {
     persist: Arc<PersistManager>,
     /// Empty until the module starts.
     secondary_runtime: Arc<OnceLock<tokio::runtime::Handle>>,
+    stage: Option<Arc<HttpCacheStage>>,
+    zones: Arc<PerConfiguration<Arc<HashSet<CacheZoneId>>>>,
+}
+
+impl HttpCacheModuleLoader {
+    /// Drops the zones that `config` doesn't have, once Ferric uses it.
+    fn release_zones_after_reload(&self, config: &ferric_core::config::ServerConfiguration) {
+        let previous = self.zones.get();
+        self.zones.set(Arc::new(configured_zones(config)));
+        let (Some((previous, _)), Some(stage), Some(runtime)) =
+            (previous, &self.stage, self.secondary_runtime.get())
+        else {
+            return;
+        };
+        let loaded = CONFIGURATION_TOKEN.load_full();
+        let zones = Arc::clone(&self.zones);
+        let stage = Arc::clone(stage);
+        runtime.spawn(async move {
+            tokio::select! {
+                () = previous.cancelled() => {
+                    if let Some((_, configured)) = zones.get() {
+                        stage.release_zones_except(&configured).await;
+                    }
+                }
+                // Ferric refused the configuration.
+                () = loaded.cancelled() => {}
+            }
+        });
+    }
 }
 
 impl Default for HttpCacheModuleLoader {
@@ -45,6 +77,8 @@ impl Default for HttpCacheModuleLoader {
             cache: None,
             persist: PersistManager::new(),
             secondary_runtime: Arc::new(OnceLock::new()),
+            stage: None,
+            zones: Arc::default(),
         }
     }
 }
@@ -86,6 +120,7 @@ impl ModuleLoader for HttpCacheModuleLoader {
             self.persist.clone(),
             self.secondary_runtime.clone(),
         ));
+        self.stage = Some(Arc::clone(&stage));
         registry.with_stage::<HttpContext, _>(move || stage.clone())
     }
 
@@ -101,6 +136,7 @@ impl ModuleLoader for HttpCacheModuleLoader {
         let events =
             ferric_observability::build_composite_sink(&registry, &config.global_config, None);
         self.persist.attach_events(events);
+        self.release_zones_after_reload(&config);
         if self.cache.is_none() {
             let module = Arc::new(HttpCacheModule {
                 persist: self.persist.clone(),
@@ -405,5 +441,98 @@ impl ferric_core::Module for HttpCacheModule {
             tokio::runtime::Handle::current()
         }));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ferric_core::config::layer::LayeredConfiguration;
+    use ferric_core::config::{
+        ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+        ServerConfigurationHostFilters, ServerConfigurationPort,
+    };
+    use ferric_core::shutdown::ConfigurationLoad;
+
+    use super::*;
+    use crate::config::DEFAULT_HOST_ZONE;
+
+    /// A configuration in which each of `hosts` has a `cache` directive.
+    fn configuration(hosts: &[&str]) -> ServerConfiguration {
+        let cache = ServerConfigurationBlock {
+            directives: Arc::new(
+                std::iter::once((
+                    "cache".to_owned(),
+                    vec![ServerConfigurationDirectiveEntry::default()],
+                ))
+                .collect(),
+            ),
+            ..ServerConfigurationBlock::default()
+        };
+        let hosts = hosts.iter().map(|host| {
+            let filters = ServerConfigurationHostFilters {
+                ip: None,
+                host: Some((*host).to_owned()),
+            };
+            (filters, cache.clone())
+        });
+        let port = ServerConfigurationPort {
+            port: None,
+            hosts: hosts.collect(),
+        };
+        ServerConfiguration {
+            ports: std::iter::once(("http".to_owned(), vec![port])).collect(),
+            ..ServerConfiguration::default()
+        }
+    }
+
+    fn host_zone(host: &str) -> CacheZoneId {
+        CacheZoneId::Host(host.to_owned())
+    }
+
+    #[test]
+    fn only_a_configuration_with_a_cache_has_zones() {
+        assert_eq!(configured_zones(&configuration(&[])), HashSet::new());
+        assert_eq!(
+            configured_zones(&configuration(&["example.com"])),
+            HashSet::from([host_zone("example.com"), host_zone(DEFAULT_HOST_ZONE)])
+        );
+    }
+
+    // Requirement: zones are released when the new configuration is in use, and
+    // stay when Ferric refuses it.
+    #[test]
+    fn an_accepted_reload_releases_zones() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut loader = HttpCacheModuleLoader::default();
+        loader
+            .secondary_runtime
+            .set(runtime.handle().clone())
+            .unwrap();
+        let _registry = loader.register_stages(RegistryBuilder::new());
+        let stage = loader.stage.clone().unwrap();
+
+        let load = ConfigurationLoad::begin();
+        loader.release_zones_after_reload(&configuration(&["example.com"]));
+        load.accept();
+        let zone_id = host_zone("example.com");
+        let zone = runtime.block_on(async {
+            let empty = LayeredConfiguration::new();
+            Arc::downgrade(&stage.get_or_create_zone(&zone_id, &empty).await)
+        });
+
+        let load = ConfigurationLoad::begin();
+        loader.release_zones_after_reload(&configuration(&[]));
+        drop(load);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(zone.upgrade().is_some());
+
+        let load = ConfigurationLoad::begin();
+        loader.release_zones_after_reload(&configuration(&["example.org"]));
+        load.accept();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while zone.upgrade().is_some() {
+            assert!(std::time::Instant::now() < deadline, "not released");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

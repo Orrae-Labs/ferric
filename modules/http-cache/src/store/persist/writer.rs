@@ -55,6 +55,10 @@ const SNAPSHOT_TEMPORARY_FILE: &str = "snapshot.tmp";
 /// fills the queue; this only guards pathological bursts or a wedged disk.
 const DEFAULT_QUEUE_CAPACITY: usize = 8192;
 
+/// Default upper bound of the length of the buffered mutations per zone, which
+/// contain whole responses. A single record may be longer.
+const DEFAULT_QUEUE_BYTES: usize = 64 * 1024 * 1024;
+
 /// How often the writer compacts a zone's journal into a fresh snapshot.
 const COMPACT_INTERVAL: Duration = Duration::from_secs(300);
 
@@ -72,6 +76,8 @@ pub(in crate::store) type EntrySource =
 #[derive(Default)]
 struct RecordQueue {
     records: Vec<Vec<u8>>,
+    /// The length of all records.
+    bytes: usize,
     /// Whether records were dropped, so that the journal misses them.
     has_dropped: bool,
 }
@@ -85,6 +91,7 @@ pub struct ZonePersistState {
     persist_interval: Duration,
     compact_interval: Duration,
     queue_capacity: usize,
+    queue_bytes: usize,
     queue: Mutex<RecordQueue>,
     last_flush: Mutex<Instant>,
     last_compact: Mutex<Instant>,
@@ -130,6 +137,7 @@ impl ZonePersistState {
             persist_interval,
             compact_interval: COMPACT_INTERVAL,
             queue_capacity: queue_capacity.max(1),
+            queue_bytes: DEFAULT_QUEUE_BYTES,
             queue: Mutex::new(RecordQueue::default()),
             // First flush is due immediately so the journal is written
             // promptly after the first mutation instead of after a full
@@ -144,6 +152,13 @@ impl ZonePersistState {
             wake,
             manager,
         }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::store) const fn with_queue_bytes(mut self, queue_bytes: usize) -> Self {
+        self.queue_bytes = queue_bytes;
+        self
     }
 
     /// Replaces the compaction interval; the first compaction is due at once.
@@ -225,15 +240,18 @@ impl ZonePersistState {
     /// Returns how many records were dropped.
     fn enqueue(&self, record: Vec<u8>) -> usize {
         let mut queue = self.queue.lock();
+        queue.bytes += record.len();
         queue.records.push(record);
-        if !queue.has_dropped && queue.records.len() <= self.queue_capacity {
+        let count = queue.records.len();
+        let has_room =
+            count <= self.queue_capacity && (count == 1 || queue.bytes <= self.queue_bytes);
+        if !queue.has_dropped && has_room {
             return 0;
         }
         // The next snapshot has the state that these records lead to.
         queue.has_dropped = true;
-        let dropped = queue.records.len();
-        queue.records.clear();
-        dropped
+        queue.bytes = 0;
+        std::mem::take(&mut queue.records).len()
     }
 
     fn report_overflow(&self, dropped: usize) {
@@ -306,7 +324,11 @@ impl ZonePersistState {
         if !self.is_active() {
             return Ok(());
         }
-        let records = std::mem::take(&mut self.queue.lock().records);
+        let records = {
+            let mut queue = self.queue.lock();
+            queue.bytes = 0;
+            std::mem::take(&mut queue.records)
+        };
         if records.is_empty() {
             return Ok(());
         }
@@ -800,6 +822,12 @@ pub struct PersistManager {
     events: Mutex<Arc<CompositeEventSink>>,
 }
 
+fn flush_or_disable(zone: &ZonePersistState) {
+    if let Err(error) = zone.flush_all_sync() {
+        zone.on_flush_error(&error);
+    }
+}
+
 impl PersistManager {
     #[must_use]
     pub fn new() -> Arc<Self> {
@@ -889,9 +917,10 @@ impl PersistManager {
         state
     }
 
-    /// Remove a zone's persistence state, e.g. when a zone is dropped.
-    pub fn remove_zone(&self, dir: &Path) {
-        self.zones.lock().remove(dir);
+    /// Writes the waiting changes of a zone to disk and forgets the zone.
+    pub(crate) fn release_zone(&self, zone: &ZonePersistState) {
+        self.zones.lock().remove(zone.dir());
+        flush_or_disable(zone);
     }
 
     /// Idempotently spawn the writer task on `handle`. The module start hook
@@ -921,9 +950,7 @@ impl PersistManager {
     pub fn flush_all(&self) {
         let zones: Vec<Arc<ZonePersistState>> = self.zones.lock().values().cloned().collect();
         for zone in zones {
-            if let Err(error) = zone.flush_all_sync() {
-                zone.on_flush_error(&error);
-            }
+            flush_or_disable(&zone);
         }
     }
 

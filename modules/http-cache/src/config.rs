@@ -1,18 +1,26 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use cidr::IpCidr;
 use http::header::HeaderName;
 
-use ferric_core::config::ServerConfigurationBlock;
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::parse_duration;
+use ferric_core::config::{ServerConfiguration, ServerConfigurationBlock};
 
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) const DEFAULT_MAX_CACHE_ENTRIES: usize = 1024;
+/// The name in the zone of requests that match no hostname.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) const DEFAULT_HOST_ZONE: &str = "_default";
 const DEFAULT_MAX_CACHE_RESPONSE_SIZE: usize = 2 * 1024 * 1024;
 const DEFAULT_COALESCE_TIMEOUT_SECS: u64 = 5;
 const DEFAULT_PERSIST_INTERVAL: Duration = Duration::from_secs(30);
@@ -521,6 +529,42 @@ pub(crate) fn parse_global_max_entries(configuration: &LayeredConfiguration) -> 
         .last()
         .and_then(|entry| entry.args.first()?.as_number())
         .map_or(DEFAULT_MAX_CACHE_ENTRIES, non_negative_usize)
+}
+
+/// The zones that a request to one of the hosts in `configuration` can use.
+#[must_use]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn configured_zones(configuration: &ServerConfiguration) -> HashSet<CacheZoneId> {
+    let caches = configuration.entries_in_all_blocks("cache");
+    let global_caches = configuration.global_config.directives.get("cache");
+    // The global blocks have defaults, but don't turn the cache on.
+    if caches.len() <= global_caches.map_or(0, Vec::len) {
+        return HashSet::new();
+    }
+    let named = caches
+        .iter()
+        .filter_map(|cache| cache.children.as_ref()?.directives.get("zone"))
+        .flatten()
+        .filter_map(|zone| zone.args.first()?.as_str())
+        .map(|name| CacheZoneId::Named(name.to_owned()));
+    // A host can also use the `cache` of a block for all hosts.
+    let hosts = configuration
+        .ports
+        .values()
+        .flatten()
+        .flat_map(|port| &port.hosts)
+        .filter_map(|(filters, _)| filters.host.as_deref())
+        .chain([DEFAULT_HOST_ZONE])
+        .map(|host| CacheZoneId::Host(host.to_owned()));
+    let mut global = LayeredConfiguration::new();
+    global.add_layer(Arc::clone(&configuration.global_config));
+    named
+        .chain(hosts)
+        .chain(has_global_zone(&global).then_some(CacheZoneId::Global))
+        .collect()
 }
 
 /// The `cache` blocks at global scope. The global layer is always added first

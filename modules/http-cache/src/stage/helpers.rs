@@ -85,11 +85,19 @@ pub(super) fn resolve_zone_id(
     config.zone.as_ref().map_or_else(
         || {
             if has_host_max_entries(configuration) {
-                CacheZoneId::Host(hostname.unwrap_or("_default").to_string())
+                CacheZoneId::Host(
+                    hostname
+                        .unwrap_or(crate::config::DEFAULT_HOST_ZONE)
+                        .to_string(),
+                )
             } else if crate::config::has_global_zone(configuration) {
                 CacheZoneId::Global
             } else {
-                CacheZoneId::Host(hostname.unwrap_or("_default").to_string())
+                CacheZoneId::Host(
+                    hostname
+                        .unwrap_or(crate::config::DEFAULT_HOST_ZONE)
+                        .to_string(),
+                )
             }
         },
         std::clone::Clone::clone,

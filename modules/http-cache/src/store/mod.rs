@@ -307,6 +307,10 @@ impl CacheStore {
         let _already_attached = self.persist.set(persist);
     }
 
+    pub(crate) fn persistence(&self) -> Option<&Arc<ZonePersistState>> {
+        self.persist.get()
+    }
+
     #[inline]
     fn record_put(&self, key: &str, entry: &StoredEntry) {
         if let Some(persist) = self.persist.get() {
@@ -581,10 +585,6 @@ impl CacheStore {
         mut entry: StoredEntry,
         request: AnsweredRequest<'_>,
     ) -> StoreOutcome {
-        if entry.scope == CacheScope::Private {
-            entry.private_key = request.private_key.map(str::to_owned);
-        }
-        if let Some(not_stored) = self.overtaken(&entry, request.time, request.own_purge) {
         if self.max_entries.load(Ordering::Relaxed) == 0 {
             return StoreOutcome {
                 stats: StoreStats {
@@ -595,6 +595,10 @@ impl CacheStore {
                 not_stored: Some(NotStored::ZoneWithoutCapacity),
             };
         }
+        if entry.scope == CacheScope::Private {
+            entry.private_key = request.private_key.map(str::to_owned);
+        }
+        if let Some(not_stored) = self.overtaken(&entry, request.time, request.own_purge) {
             return StoreOutcome {
                 stats: StoreStats {
                     expired_evictions: self.take_expired_count(),

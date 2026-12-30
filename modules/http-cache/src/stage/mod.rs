@@ -8,6 +8,7 @@ mod served;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -298,7 +299,7 @@ impl HttpCacheStage {
         clippy::future_not_send,
         reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
     )]
-    async fn get_or_create_zone(
+    pub(crate) async fn get_or_create_zone(
         &self,
         zone_id: &CacheZoneId,
         configuration: &ferric_core::config::layer::LayeredConfiguration,
@@ -370,6 +371,27 @@ impl HttpCacheStage {
         self.zones.insert(zone_id.clone(), Arc::clone(&store));
         self.ensure_cleanup_task(&store);
         store
+    }
+
+    /// Drops the zones that are not in `configured`, after their waiting changes
+    /// are on disk.
+    pub(crate) async fn release_zones_except(&self, configured: &HashSet<CacheZoneId>) {
+        // So that no zone is restored from files that are not complete yet.
+        let _zone_init = self.zone_init.lock().await;
+        let unused: Vec<CacheZoneId> = self
+            .zones
+            .iter()
+            .map(|zone| zone.key().clone())
+            .filter(|zone_id| !configured.contains(zone_id))
+            .collect();
+        for zone_id in unused {
+            self.zone_generations.remove(&zone_id);
+            if let Some((_, store)) = self.zones.remove(&zone_id)
+                && let Some(zone) = store.persistence()
+            {
+                self.persist.release_zone(zone);
+            }
+        }
     }
 
     fn ensure_cleanup_task(&self, store: &Arc<CacheStore>) {

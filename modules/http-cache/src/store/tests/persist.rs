@@ -721,6 +721,37 @@ fn overflown_zone(dir: &Path) -> ZonePersistState {
     zone
 }
 
+// Requirement: the waiting records have a limit in bytes, since each one can
+// contain a whole response. One record of any length fits.
+#[test]
+fn the_queue_is_limited_by_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let length = encode_put("a", &public_entry()).unwrap().len();
+    let zone = ZonePersistState::new(
+        "zone".to_string(),
+        dir.path().to_path_buf(),
+        false,
+        Duration::ZERO,
+        1024,
+        wake_pair(),
+        None,
+    )
+    .with_queue_bytes(2 * length);
+    for _ in 0..2 {
+        zone.record_put("a", &public_entry());
+        zone.record_put("b", &public_entry());
+        zone.flush().unwrap();
+    }
+    assert_eq!(zone.records_dropped_on_overflow(), 0);
+
+    let long_key = "k".repeat(3 * length);
+    zone.record_put(&long_key, &public_entry());
+    assert_eq!(zone.records_dropped_on_overflow(), 0);
+    zone.record_put("a", &public_entry());
+    assert_eq!(zone.records_dropped_on_overflow(), 2);
+    assert!(zone.compact_due());
+}
+
 // Requirement: "Deletions such as `PURGE` persist", so a purged entry stays away
 // after a restart also when the queue was full.
 #[test]
