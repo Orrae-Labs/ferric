@@ -2,6 +2,7 @@ use std::pin::Pin;
 
 use bytes::Buf;
 use cegla_fcgi::client::ResponseGuard;
+use ferric_http::cgi::BackendAddress;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use pin_project_lite::pin_project;
@@ -39,35 +40,27 @@ impl ConnectedSocket {
         clippy::future_not_send,
         reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
     )]
-    pub(crate) async fn connect_tcp(addr: &str) -> Result<Self, std::io::Error> {
-        let socket = zincio::net::TcpStream::connect(addr).await?;
+    pub(crate) async fn connect(address: &BackendAddress) -> Result<Self, std::io::Error> {
+        match address {
+            BackendAddress::Tcp(address) => Self::connect_tcp(address).await,
+            #[cfg(unix)]
+            BackendAddress::Unix(path) => Ok(Self::Unix {
+                socket: zincio::net::UnixStream::connect(path).await?.into_poll()?,
+            }),
+        }
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
+    )]
+    async fn connect_tcp(address: &str) -> Result<Self, std::io::Error> {
+        let socket = zincio::net::TcpStream::connect(address).await?;
         socket.set_nodelay(true)?;
         ferric_core::tcp::enable_keepalive(&socket);
         Ok(Self::Tcp {
             socket: socket.into_poll()?,
         })
-    }
-
-    #[cfg(unix)]
-    #[expect(
-        clippy::future_not_send,
-        reason = "zincio sockets belong to one thread-per-core runtime and never move between threads"
-    )]
-    pub(crate) async fn connect_unix(path: &str) -> Result<Self, std::io::Error> {
-        Ok(Self::Unix {
-            socket: zincio::net::UnixStream::connect(path).await?.into_poll()?,
-        })
-    }
-
-    /// STUB: Intentional platform stub. Unix sockets are unavailable on non-Unix platforms;
-    /// the full implementation is the `#[cfg(unix)]` variant above.
-    /// Returns a ready future so callers await it like the Unix variant.
-    #[cfg(not(unix))]
-    pub(crate) fn connect_unix(_path: &str) -> std::future::Ready<Result<Self, std::io::Error>> {
-        std::future::ready(Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "Unix sockets are not supports on non-Unix platforms.",
-        )))
     }
 }
 

@@ -27,6 +27,28 @@ You can repeat `fcgi` and `fcgi_php` directives to configure several backends.
 | `fcgi <url: string> { ... }` | Enables FastCGI, sets the URL, and configures nested directives. |
 | `fcgi { ... }`               | Enables FastCGI and configures nested directives.               |
 
+### Several backends
+
+A block can have several `fcgi` directives if each one gets requests of its own. All of them need [`pass false`](#pass) and different extensions:
+
+```ferric
+example.com {
+    root /var/www/html
+    fcgi tcp://127.0.0.1:9000 {
+        pass false
+        extension ".php"
+    }
+    fcgi tcp://127.0.0.1:9001 {
+        pass false
+        extension ".cgi" ".pl"
+    }
+}
+```
+
+An `fcgi` that would get no requests because of another `fcgi` or `fcgi_php` in the same block is a configuration error.
+
+The `fcgi` directives in a `location` or another inner block replace those of the outer blocks as a whole, their `environment` included. `fcgi false` turns the outer ones off, and those before it in the same block. The same applies to `fcgi_php`, which can be there only once. `fcgi` and `fcgi_php` don't replace each other.
+
 ## `backend`
 
 | Nested directive | Arguments       | Description                                                        | Default |
@@ -41,11 +63,25 @@ example.com {
 }
 ```
 
-The URL supports interpolation. TCP URLs must include a host and a port. Unix socket paths must be absolute.
+Give the URL here or as the argument of `fcgi`, not in both places. Without a URL, or with one that isn't valid, Ferric refuses the configuration. TCP URLs must include a host and a port, and nothing else. Unix socket paths must be absolute, and are not percent-decoded.
 
-If the connection fails, for example with connection refused or an unreachable host, Ferric logs an error and returns `503 Service Unavailable`. If the application writes to stderr, Ferric logs a `WARN` message with the trimmed output at the end of the request, also when there is no response. Output on stderr doesn't change the response.
+The URL supports interpolation. Ferric checks a URL with a variable of the request, such as `{{request.host}}`, only when it has the request.
 
-Ferric logs an error and returns `502 Bad Gateway` for a response whose headers are not valid, do not end with an empty line, or take more than 16 KiB. This includes a `Status` that doesn't start with a number of three digits, such as `Status: OK`, a `Content-Length` that is not a number, or several that differ.
+If Ferric gets no usable response, it logs the reason, and the client gets one of these statuses. The request stops there: later stages, such as `proxy`, don't run.
+
+| Failure                                                                   | Status | `error.type`          |
+| ------------------------------------------------------------------------- | ------ | --------------------- |
+| Nothing listens at the address, or the host is unreachable                | `503`  | `service_unavailable` |
+| The backend did not accept the connection in time                         | `504`  | `connect_timeout`     |
+| The connection failed for another reason, such as missing permissions     | `502`  | `connect_failed`      |
+| The backend closed the connection without a response                      | `502`  | `no_response`         |
+| The headers of the response are not valid                                 | `502`  | `invalid_response`    |
+| The upload of the client broke off before a response                      | `400`  | `request_body_error`  |
+| The URL has a variable of the request in it, and is not valid with it     | `500`  | `invalid_url`         |
+
+Headers of a response are not valid if they do not end with an empty line, or take more than 16 KiB. This includes a `Status` that doesn't start with a number of three digits, such as `Status: OK`, a `Content-Length` that is not a number, or several that differ.
+
+If the application writes to stderr, Ferric logs a `WARN` message with the trimmed output at the end of the request, also when there is no response. Output on stderr doesn't change the response.
 
 ### `extension`
 
@@ -57,13 +93,14 @@ Ferric logs an error and returns `502 Bad Gateway` for a response whose headers 
 example.com {
     fcgi {
         backend tcp://127.0.0.1:9000
+        pass false
         extension ".php"
         extension ".php5" ".php7"
     }
 }
 ```
 
-Extensions match case-insensitively. The backend processes matching files anywhere in the document root, but only when `pass` is `false`. `fcgi_php` registers `.php` for you.
+Extensions start with a dot and match case-insensitively. The backend processes matching files anywhere in the document root. This needs [`pass false`](#pass), and `pass false` needs at least one `extension`. `fcgi_php` registers `.php` for you.
 
 ### `environment`
 
@@ -130,9 +167,9 @@ An application may close an idle connection at any time. PHP-FPM does it when a 
 - Ferric had not sent anything of the request yet. The method doesn't matter.
 - The request was sent, but its method is idempotent (`GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` or `DELETE`), nothing of its body was sent, and no part of a response has arrived.
 
-Otherwise, the client gets `500 Internal Server Error`. This is on purpose for methods such as `POST` and `PATCH`: the application may have processed the request before it closed the connection, and must not process it twice ([RFC 9110, section 9.2.2](https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2)). An application that does something on `GET` that must not happen twice should run without `keepalive`.
+Otherwise, the client gets `502 Bad Gateway`. This is on purpose for methods such as `POST` and `PATCH`: the application may have processed the request before it closed the connection, and must not process it twice ([RFC 9110, section 9.2.2](https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2)). An application that does something on `GET` that must not happen twice should run without `keepalive`.
 
-The requests on a connection have the IDs 1 and 2 in turn, so that late output for one request can't become a part of the next response. PHP-FPM and applications with libfcgi support this. Your own application must answer with the ID of the request that it got. If it always answers with 1, every second request on a connection gets a `500`, and Ferric logs `the application answered with the ID of another request`. Correct the application, or turn `keepalive` off.
+The requests on a connection have the IDs 1 and 2 in turn, so that late output for one request can't become a part of the next response. PHP-FPM and applications with libfcgi support this. Your own application must answer with the ID of the request that it got. If it always answers with 1, every second request on a connection gets a `502`, and Ferric logs `the application answered with the ID of another request`. Correct the application, or turn `keepalive` off.
 
 ### `request_buffer`
 
@@ -191,7 +228,7 @@ example.com {
 | ------------------------ | ------------------------------------------------------------------------------------- |
 | `fcgi_php <url: string>` | Enables PHP FastCGI with the given backend URL.                                       |
 | `fcgi_php false`         | Disables PHP FastCGI for the current scope.                                           |
-| `fcgi_php { ... }`       | Configures PHP FastCGI without `extension` and `pass`, which `fcgi_php` sets itself.  |
+| `fcgi_php { ... }`       | Configures PHP FastCGI, with `backend` for the URL. It has the directives of `fcgi` except `extension` and `pass`, which `fcgi_php` sets itself. |
 
 This is roughly equivalent to the following configuration:
 
@@ -241,7 +278,7 @@ This is a global setting for all FastCGI backends. Setting it to `false` removes
 
 ### Per-backend limits
 
-Set `limit` inside an `fcgi` block to cap concurrent connections for that backend. The number must be at least 1:
+Set `limit` inside an `fcgi` or `fcgi_php` block to cap concurrent connections for that backend. The number must be at least 1. Directives with the same backend URL and the same number share one limit; with different numbers, each one counts its own connections:
 
 ```ferric
 example.com {
@@ -328,12 +365,12 @@ No per-module configuration is required. Trace context injection depends on whet
 
 ### Logs
 
-- `ERROR`: a connection to the backend fails. The message includes the connection error.
+- `ERROR`: a request gets no usable response. The message includes the reason. If the client broke its upload off, the level is `WARN`.
 - `WARN`: the backend writes to stderr. The message includes the trimmed stderr output, up to 64 KiB.
 
 | Event                       | Level | Attributes                                                               |
 | --------------------------- | ----- | ------------------------------------------------------------------------ |
-| FastCGI service unavailable | ERROR | `upstream.address` (string): backend server URL.                         |
+| For example, FastCGI service unavailable | ERROR | `upstream.address` (string): backend server URL.                         |
 | FastCGI errors on stderr    | WARN  | `error.message` (string): trimmed stderr output from the FastCGI process. |
 
 ### Metrics
@@ -341,7 +378,7 @@ No per-module configuration is required. Trace context injection depends on whet
 | Metric                          | Type      | Attributes                                                        | Description                                                    |
 | ------------------------------- | --------- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
 | `ferric.fcgi.requests`          | Counter   | none                                                              | FastCGI requests processed.                                    |
-| `ferric.fcgi.failures`          | Counter   | `error.type` (`service_unavailable`, `invalid_response`), `ferric.fcgi.backend_url` | Requests that failed before the backend responded.             |
+| `ferric.fcgi.failures`          | Counter   | `error.type` (see [`backend`](#backend)), `ferric.fcgi.backend_url` | Requests that failed before the backend responded.             |
 | `ferric.fcgi.upstream.duration` | Histogram | `ferric.fcgi.backend_url`                                         | Backend request processing time.                               |
 | `ferric.fcgi.stderr_errors`     | Counter   | none                                                              | Requests with non-empty stderr output.                         |
 

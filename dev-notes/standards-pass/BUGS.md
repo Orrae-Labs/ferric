@@ -18,14 +18,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 
 - Quoting of bracketed IPv6 values is an open question.
 
-### ferron-http-fcgi
-
-- A non-positive limit is not validated; a negative value means unbounded.
-- An `fcgi` block without a backend is silently disabled.
-- `canonicalize` vs absolute path handling differs.
-- stderr is read with `unwrap_or_default`.
-- Error text has a typo ("supports").
-
 ## Batch 1
 
 ### FIXME left in code
@@ -77,7 +69,6 @@ Counts: 697 entries found, 122 fixed, 525 listed here (some of them partly fixed
 - `modules/http-cgi/src/stages/file.rs:327` (high confidence): Extension matching works two different ways. `is_cgi_target` lowercases the extension (`format!(".{}", e.to_lowercase())`), and config.rs lowercases `extension` entries. `resolve_executable` looks up `interpreters` and `DEFAULT_CGI_INTERPRETERS` with the raw case, and config.rs stores `interpreter` keys without lowercasing. Failure case: `cgi { extension ".php" }` and a request for a non-executable `index.PHP`. The file is treated as a CGI target, but `.PHP` misses the `.php` interpreter, so the request fails with "Cannot determine the executable".
 - `modules/http-cgi/src/stages/file.rs:135` (high confidence): `unwrap_or_default()` discards an I/O error and also hides malformed input. In tokio 1.54.1, if the stream is not valid UTF-8, read_to_string returns an error and leaves `buf` unchanged (tokio-1.54.1/src/io/util/async_read_ext.rs:1376-1377). So a CGI program that writes any non-UTF-8 byte to stderr produces no log line and no `ferron.cgi.stderr_errors` metric, even on a failing exit. The same pattern is at lines 151-154 in the detached task.
 - `modules/http-cgi/src/stages/file.rs:130` (medium confidence): `exit_code_option` comes from `child.try_status()` after the response headers are parsed (cegla-cgi-0.2.3/src/client.rs:121), and that call is `try_wait` (zincio-cegla-0.2.3/src/cgi.rs:62-63). So whether a failing script gets a 500 or has its output passed through depends on whether it exited before its headers were read. There is also a mixed path: if the exit code is non-zero and `stderr` is None, the failure metric is emitted but the script's response is served and recorded as a success. With zincio-cegla, stderr is always piped (cgi.rs:33, 58-59), so that branch is dead today.
-- `modules/http-cgi/src/stages/file.rs:216` (medium confidence): The path is handed to another program (SCRIPT_FILENAME, DOCUMENT_ROOT). §6a says to use `std::path::absolute`, which does not touch the filesystem. `canonicalize` resolves symlinks, so a script reached through a symlinked root gets the target path. A failure is silently replaced with the relative input. The fast path tests `path.has_root()`, which on Windows is true for `\foo` even though that path is not absolute.
 
 ### ferron-http-headers
 
@@ -311,5 +302,4 @@ These came up during the fixes and their reviews. Most were confirmed with a tes
 - After a reload, open WebSocket connections and streams keep the configuration they started with.
 - A CGI program is stopped when its client leaves or it is silent for too long, but not the processes that it started.
 - After a reload with other Redis settings, the rate limiter keeps the old connection open until a restart (one per different setting). No request uses it.
-- The environment directives of `scgi` and `fcgi` in separate blocks replace each other.
 - `rewrite` checks whether a file exists with the percent-encoded path. (from reading)

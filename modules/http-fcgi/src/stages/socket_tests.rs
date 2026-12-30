@@ -184,7 +184,13 @@ impl Server {
         ctx.configuration.add_layer(Arc::clone(&self.configuration));
         self.stage.run(&mut ctx).await?;
         assert!(!ctx.waits_for_backend);
-        Ok(application_response(&mut ctx))
+        match ctx.res.take() {
+            Some(HttpResponse::Custom(response)) => Ok(response),
+            Some(HttpResponse::BuiltinError(status, None)) => {
+                Err(PipelineError::custom(format!("answered with a {status}")))
+            }
+            _ => panic!("the stage did not answer"),
+        }
     }
 }
 
@@ -435,10 +441,12 @@ fn error_output_does_not_wait_for_an_answer() {
             while output_log.count("warning") < RECORDS {
                 zincio::time::sleep(Duration::from_millis(10)).await;
             }
-            if result.is_ok() {
-                finish_response(&mut ctx).await;
+            result.unwrap();
+            if matches!(ctx.res, Some(HttpResponse::BuiltinError(502, None))) {
+                return false;
             }
-            result.is_ok()
+            finish_response(&mut ctx).await;
+            true
         });
         application.join().unwrap();
         assert_eq!(is_answered, output.is_some());
@@ -480,7 +488,7 @@ fn an_upload_that_breaks_off_is_aborted() {
         run(async move {
             match server.answer(request).await {
                 Ok(response) => assert!(response.into_body().collect().await.is_err()),
-                Err(error) => assert!(error.to_string().contains("the client is gone"), "{error}"),
+                Err(error) => assert!(error.to_string().contains("answered with a 400"), "{error}"),
             }
             let response = server.answer(upload(vec![Ok(b"complete")])).await.unwrap();
             let body = response.into_body().collect().await.unwrap().to_bytes();
@@ -615,10 +623,7 @@ fn an_answer_with_a_wrong_id_is_an_error() {
         response.into_body().collect().await.unwrap();
         zincio::time::sleep(Duration::from_millis(200)).await;
         let error = server.answer(upload(Vec::new())).await.unwrap_err();
-        assert!(
-            error.to_string().contains("ID of another request"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("answered with a 502"), "{error}");
     });
     application.join().unwrap();
 }
@@ -719,7 +724,8 @@ fn an_application_that_always_closes_gets_a_request_twice() {
         let response = server.answer(upload(Vec::new())).await.unwrap();
         response.into_body().collect().await.unwrap();
         zincio::time::sleep(Duration::from_millis(200)).await;
-        assert!(server.answer(upload(Vec::new())).await.is_err());
+        let error = server.answer(upload(Vec::new())).await.unwrap_err();
+        assert!(error.to_string().contains("answered with a 502"), "{error}");
     });
     assert_eq!(application.join().unwrap(), ErrorKind::WouldBlock);
 }
@@ -1039,6 +1045,7 @@ fn an_invalid_response_is_a_bad_gateway() {
         ("Status: 100\n\nbody", 502),
         ("Content-Length: x\n\nbody", 502),
         ("Content-Type: text/plain\n", 502),
+        ("", 502),
         ("Status: 404 Not Found\n\nbody", 404),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

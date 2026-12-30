@@ -101,6 +101,37 @@ pub fn validate_pass_authorization(
     Ok(())
 }
 
+/// Whether `text` is an extension with its dot, as in `.php`, that a file name can end with.
+#[must_use]
+pub fn is_extension(text: &str) -> bool {
+    text.strip_prefix('.')
+        .is_some_and(|name| !name.is_empty() && !name.contains(['.', '/']))
+}
+
+/// Checks each `extension` in the block of a CGI-like directive.
+///
+/// # Errors
+///
+/// Returns an error for one without an argument, and for an argument that no file matches.
+pub fn validate_extensions(
+    block: &ServerConfigurationBlock,
+) -> Result<(), ConfigurationValidationError> {
+    for entry in block.directives.get("extension").into_iter().flatten() {
+        let is_usable = !entry.args.is_empty()
+            && entry
+                .args
+                .iter()
+                .all(|value| value.as_str().is_some_and(is_extension));
+        if !is_usable {
+            return Err(ConfigurationValidationError::from(
+                "Invalid `extension`: expected one or more extensions with a dot at the start and no other one, such as \".php\"",
+            )
+            .with_span(entry_span(entry)));
+        }
+    }
+    Ok(())
+}
+
 /// Removes the credentials that are not for the program (RFC 3875 sections 4.1.18 and 9.2).
 ///
 /// These are the ones for a proxy, and the `Authorization` with which Ferric authenticated the
@@ -293,6 +324,21 @@ mod tests {
             }
         }
         assert_eq!(request_buffer(None), DEFAULT_REQUEST_BUFFER);
+    }
+
+    // Requirement: an extension that would match no file is refused.
+    #[test]
+    fn extensions_start_with_their_only_dot() {
+        for (text, expected) in [
+            (".php", true),
+            (".PHP5", true),
+            ("php", false),
+            (".", false),
+            (".tar.gz", false),
+            ("", false),
+        ] {
+            assert_eq!(is_extension(text), expected, "{text:?}");
+        }
     }
 
     // Requirement: a value that is no boolean is refused, because it would turn the directive on.

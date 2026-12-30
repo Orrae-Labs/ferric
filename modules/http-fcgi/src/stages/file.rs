@@ -1,4 +1,3 @@
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ferric_core::pipeline::{PipelineError, Stage, StageOutcome};
@@ -73,8 +72,10 @@ impl FcgiFileStage {
 
         let script_filename = ctx.file_path.to_string_lossy().into_owned();
 
-        let file_path = absolute_path(&ctx.file_path).await;
-        let file_root = absolute_path(&ctx.file_root).await;
+        let file_path = std::path::absolute(&ctx.file_path)
+            .map_err(|error| PipelineError::custom(error.to_string()))?;
+        let file_root = std::path::absolute(&ctx.file_root)
+            .map_err(|error| PipelineError::custom(error.to_string()))?;
 
         // `cegla` automatically adds leading `/` to `PATH_INFO` env variable name,
         // so strip it here to avoid double slashes in the env var value.
@@ -104,29 +105,6 @@ impl FcgiFileStage {
             script_filename: Some(script_filename),
         };
         execute(&self.client, &mut ctx.http, request, env_builder, backend).await
-    }
-}
-
-/// Returns `path` as is when it is absolute and has no `.` or `..` components,
-/// otherwise its canonical form (or `path` itself if canonicalization fails).
-#[expect(
-    clippy::future_not_send,
-    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
-)]
-async fn absolute_path(path: &Path) -> PathBuf {
-    if path.has_root()
-        && !path.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::CurDir | std::path::Component::ParentDir
-            )
-        })
-    {
-        path.to_path_buf()
-    } else {
-        zincio::fs::canonicalize(path)
-            .await
-            .unwrap_or_else(|_| path.to_path_buf())
     }
 }
 

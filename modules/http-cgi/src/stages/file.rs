@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use cegla_cgi::client::{CgiOutput, read_error_output};
@@ -90,7 +90,8 @@ impl Stage<HttpFileContext> for CgiStage {
             ferric_http::trace_context::inject_trace_headers(request.headers_mut(), tc);
         }
 
-        let env_builder = build_environment(ctx, &request, &config.environment).await;
+        let env_builder = build_environment(ctx, &request, &config.environment)
+            .map_err(|error| PipelineError::custom(error.to_string()))?;
         ferric_http::cgi::remove_overridden_headers(
             request.headers_mut(),
             config.environment.keys(),
@@ -226,40 +227,18 @@ fn is_cgi_target(ctx: &HttpFileContext, config: &CgiConfiguration) -> bool {
             })
 }
 
-/// Returns `path` as is when it is absolute and has no `.` or `..` components,
-/// otherwise its canonical form (or `path` itself if canonicalization fails).
-#[expect(
-    clippy::future_not_send,
-    reason = "zincio filesystem calls run on one thread-per-core runtime and never move between threads"
-)]
-async fn absolute_path(path: &Path) -> PathBuf {
-    if path.has_root()
-        && !path.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::CurDir | std::path::Component::ParentDir
-            )
-        })
-    {
-        path.to_path_buf()
-    } else {
-        zincio::fs::canonicalize(path)
-            .await
-            .unwrap_or_else(|_| path.to_path_buf())
-    }
-}
-
 /// Builds the CGI environment (auth, server, script path and address variables, then the
 /// configured extra variables).
-#[expect(
-    clippy::future_not_send,
-    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime and never move between threads"
-)]
-async fn build_environment<B>(
+///
+/// # Errors
+///
+/// Returns an error when the path of the script is relative and the system does not tell the
+/// current directory.
+fn build_environment<B>(
     ctx: &HttpFileContext,
     request: &http::Request<B>,
     environment: &BTreeMap<String, String>,
-) -> cegla_cgi::client::CgiBuilder {
+) -> std::io::Result<cegla_cgi::client::CgiBuilder> {
     let original_request_uri = ctx
         .http
         .original_uri
@@ -294,8 +273,8 @@ async fn build_environment<B>(
         env_builder = env_builder.https();
     }
 
-    let file_path = absolute_path(&ctx.file_path).await;
-    let file_root = absolute_path(&ctx.file_root).await;
+    let file_path = std::path::absolute(&ctx.file_path)?;
+    let file_root = std::path::absolute(&ctx.file_root)?;
 
     // `cegla` automatically adds leading `/` to `PATH_INFO` env variable name,
     // so strip it here to avoid double slashes in the env var value.
@@ -329,7 +308,7 @@ async fn build_environment<B>(
         env_builder = env_builder.var(env_var_key, env_var_value.clone());
     }
 
-    env_builder
+    Ok(env_builder)
 }
 
 /// Returns the command line for the CGI program: the program itself if it is executable,
@@ -1478,6 +1457,7 @@ mod tests {
         use http_body_util::BodyExt;
 
         let program = "#!/bin/sh\nprintf 'Content-Type: text/plain\\n\\n'\n\
+                       case \"$SCRIPT_FILENAME\" in */link/*) printf 'linked ';; esac\n\
                        for path in \"$SCRIPT_FILENAME\" \"$DOCUMENT_ROOT$SCRIPT_NAME\"; do\n\
                        [ -f \"$path\" ] && printf 'found '\ndone\n";
         let (root, mut ctx) = program_request(program, http::Method::GET, &[]);
@@ -1485,7 +1465,6 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         std::fs::rename(root.path().join("cgi-bin"), directory.join("cgi-bin")).unwrap();
         std::os::unix::fs::symlink(&directory, root.path().join("link")).unwrap();
-        // The dots make the server look up the real path.
         ctx.file_root = root.path().join("link/../link");
         ctx.file_path = ctx.file_root.join("cgi-bin/env.cgi");
         let output = zincio::RuntimeBuilder::new()
@@ -1496,7 +1475,7 @@ mod tests {
                 let body = start(&mut ctx).await.into_body();
                 body.collect().await.unwrap().to_bytes()
             });
-        assert_eq!(output, "found found ");
+        assert_eq!(output, "linked found found ");
     }
 
     // Requirement: a script gets no variable of the server's own environment, which can hold
