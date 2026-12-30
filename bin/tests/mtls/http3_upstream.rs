@@ -528,6 +528,42 @@ fn a_request_with_too_large_fields_is_refused() {
     assert_eq!(backend.seen().len(), 2);
 }
 
+// Requirement: an idle connection closes when its `idle_timeout` is over, also if no
+// request comes. The keep-alive of QUIC would hold it open for ever.
+#[test]
+fn an_idle_connection_closes_in_time() {
+    let lab = Lab::new();
+    let backend = Backend::start(&lab, Options::default());
+    let identity = lab.ca.client("edge");
+    let (port, _edge) = lab.edge(&format!(
+        "http3_only\n{}",
+        upstream(&backend.url(), &lab.ca, &identity, "idle_timeout \"2s\"")
+    ));
+    assert_ok(&get(port, "a.example", &[]), "page");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(backend.ends(), [None]);
+    std::thread::sleep(Duration::from_millis(3500));
+    let Some(quinn::ConnectionError::ApplicationClosed(close)) = &backend.ends()[0] else {
+        panic!("{:?}", backend.ends());
+    };
+    assert_eq!(close.error_code, quinn::VarInt::from_u32(NO_ERROR));
+}
+
+// Requirement: a reload closes the idle connections of the old configuration, also if
+// nothing uses the backend any more.
+#[test]
+fn a_reload_closes_idle_connections() {
+    let (_lab, backend, port, edge) = start(Options::default());
+    assert_ok(&get(port, "a.example", &[]), "page");
+    edge.reload_with(&format!(
+        "{GLOBAL}\n*:{port} {{\nstatus 200 {{\nbody \"new\"\n}}\n}}\n"
+    ));
+    let start = Instant::now();
+    wait_until("the connection has ended", || backend.ends()[0].is_some());
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_ok(&get(port, "a.example", &[]), "new");
+}
+
 // Requirement: larger packets than those of Ethernet are used where the network lets
 // them through, in both directions (RFC 9000 section 14.3).
 #[test]

@@ -618,7 +618,10 @@ async fn establish_wrapper(
     metrics.connect_time_secs += connect_start.elapsed().as_secs_f64();
 
     match wrapper_result {
-        Ok(Ok(w)) => Ok(w),
+        Ok(Ok(w)) => {
+            crate::connections::watch_idle_connections();
+            Ok(w)
+        }
         Ok(Err(e)) => Err(e),
         Err(_) => Err(ProxyError::ConnectionTimeoutElapsed),
     }

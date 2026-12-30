@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread::ThreadId;
+use std::time::Duration;
 
 mod limit;
 mod pool;
@@ -76,6 +77,8 @@ struct ThreadLocalPools {
     last_global_limit: Cell<usize>,
     /// The configuration load that the idle connections belong to.
     last_generation: Cell<u64>,
+    /// Whether [`close_idle_connections`] runs.
+    is_watched: Cell<bool>,
     /// Cached thread ID for this thread, computed once at pool initialization.
     thread_id: ThreadId,
 }
@@ -93,6 +96,7 @@ impl ThreadLocalPools {
             unix_pool: Rc::new(SingleThreadPool::new_unbounded()),
             last_global_limit: Cell::new(per_thread),
             last_generation: Cell::new(current_generation()),
+            is_watched: Cell::new(false),
             thread_id: std::thread::current().id(),
         }
     }
@@ -114,6 +118,20 @@ impl ThreadLocalPools {
         record_evictions(self.thread_id, self.tcp_pool.take_idle());
         #[cfg(unix)]
         record_evictions(self.thread_id, self.unix_pool.take_idle());
+    }
+
+    /// Closes the idle connections that nothing can use again. Returns whether there are
+    /// any others, idle or in use.
+    fn close_unusable(&self) -> bool {
+        self.close_retired();
+        record_evictions(self.thread_id, self.tcp_pool.take_unusable(check_ready));
+        #[cfg(unix)]
+        record_evictions(self.thread_id, self.unix_pool.take_unusable(check_ready));
+        #[cfg(unix)]
+        if !self.unix_pool.is_empty() {
+            return true;
+        }
+        !self.tcp_pool.is_empty()
     }
 
     /// The pool for an upstream: the Unix socket pool for `unix:` upstreams,
@@ -163,14 +181,55 @@ pub(crate) fn current_generation() -> u64 {
 /// files and trusted authorities that are configured now.
 ///
 /// Requests in progress finish on their connection. Each thread closes its
-/// idle connections when it next uses its pool, since the pools are local to
-/// their threads.
+/// idle connections within [`IDLE_CHECK`], since the pools are local to their
+/// threads.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) fn retire_pooled_connections() {
     GENERATION.fetch_add(1, Ordering::Release);
+}
+
+/// How often a thread looks for idle connections to close.
+const IDLE_CHECK: Duration = Duration::from_secs(1);
+
+/// Closes the idle connections of this thread in time, also while no request comes.
+/// Call it for each new connection, from a task of the runtime.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn watch_idle_connections() {
+    let has_to_start = TLS_POOLS.with(|pools| {
+        pools
+            .get()
+            .is_some_and(|pools| !pools.is_watched.replace(true))
+    });
+    if has_to_start {
+        zincio::spawn_detached(close_idle_connections());
+    }
+}
+
+/// Ends when the thread has no connections left.
+#[expect(
+    clippy::future_not_send,
+    reason = "zincio timers belong to one thread-per-core runtime and never move between threads"
+)]
+async fn close_idle_connections() {
+    loop {
+        zincio::time::sleep(IDLE_CHECK).await;
+        let has_ended = TLS_POOLS.with(|pools| {
+            pools.get().is_none_or(|pools| {
+                let has_ended = !pools.close_unusable();
+                pools.is_watched.set(!has_ended);
+                has_ended
+            })
+        });
+        if has_ended {
+            return;
+        }
+    }
 }
 
 /// A slot of a pool that is counted in the statistics.

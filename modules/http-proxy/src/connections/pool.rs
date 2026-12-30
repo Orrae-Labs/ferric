@@ -229,6 +229,22 @@ impl<K: Eq + Hash + Clone, I> IdleConnections<K, I> {
         self.remove(age)
     }
 
+    fn remove_all_unusable(
+        &mut self,
+        readiness_fn: &impl Fn(&K, &I) -> Readiness,
+    ) -> Evicted<K, I> {
+        let dead: Vec<u64> = self
+            .by_key
+            .iter()
+            .flat_map(|(key, connections)| connections.iter().map(move |entry| (key, entry)))
+            .filter(|(key, (_, connection))| readiness_fn(key, connection) == Readiness::Dead)
+            .map(|(_, (age, _))| *age)
+            .collect();
+        dead.into_iter()
+            .filter_map(|age| self.remove(age))
+            .collect()
+    }
+
     fn drain(&mut self) -> Evicted<K, I> {
         self.by_age.clear();
         std::mem::take(&mut self.by_key)
@@ -379,6 +395,24 @@ where
 
     pub(super) fn take_idle(&self) -> Evicted<K, I> {
         self.inner.borrow_mut().idle.drain()
+    }
+
+    /// Whether it has no connections, neither idle ones nor ones in use.
+    pub(super) fn is_empty(&self) -> bool {
+        self.inner.borrow().total_count() == 0
+    }
+
+    /// Takes the idle connections that are closed or expired.
+    ///
+    /// `readiness_fn` must not call back into this pool.
+    pub(super) fn take_unusable(
+        &self,
+        readiness_fn: impl Fn(&K, &I) -> Readiness,
+    ) -> Evicted<K, I> {
+        self.inner
+            .borrow_mut()
+            .idle
+            .remove_all_unusable(&readiness_fn)
     }
 
     #[cfg(test)]
@@ -767,6 +801,26 @@ mod tests {
         assert_eq!(pool.outstanding_count(), 1);
         drop((item, other));
         assert_eq!(pool.outstanding_count(), 0);
+    }
+
+    // Requirement: only what no request can use is closed. A connection that is busy for
+    // now stays.
+    #[test]
+    fn taking_the_unusable_connections_keeps_the_others() {
+        let pool = Rc::new(SingleThreadPool::<&str, u32>::new(10));
+        for (key, connection) in [("a", 1), ("a", 2), ("b", 3), ("c", 4)] {
+            pool.release(Some((key, connection)));
+        }
+        let taken = pool.take_unusable(|_, connection| match connection {
+            2 | 3 => Readiness::Dead,
+            4 => Readiness::Busy,
+            _ => Readiness::Ready,
+        });
+        assert_eq!(taken, [("a", 2), ("b", 3)]);
+        assert_eq!(pool.total_idle_count(), 2);
+        assert!(!pool.is_empty());
+        pool.take_unusable(|_, _| Readiness::Dead);
+        assert!(pool.is_empty());
     }
 
     #[test]

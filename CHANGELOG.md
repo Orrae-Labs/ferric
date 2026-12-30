@@ -480,6 +480,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **`body_match` with `method HEAD` is a configuration error**: Ferric ignored `body_match`, because a response to `HEAD` has no body, so the check passed without a look at the text.
 - **Extended CONNECT for another version of HTTP gets `501`**: if an HTTP/2 or HTTP/3 client asked for a tunnel with the protocol `h2c`, `h2` or `HTTP`, Ferric sent its request to the backend as a `GET`. It now answers `501`, and the backend gets nothing.
 - **A request body that is too short never looks complete**: if the body of a request ended before its `Content-Length` and without an error, an HTTP/2 or HTTP/3 backend saw a regular end. Ferric now resets the stream.
+- **Idle connections to backends close in time**: Ferric closed them only when the same worker thread handled another proxied request, so they could stay open long after `idle_timeout`, or after a reload that removed the backend. They now close within about a second.
 
 #### Forward proxy
 

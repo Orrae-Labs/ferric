@@ -518,8 +518,8 @@ Injection happens after Ferric applies all `request_header` transformations:
 
 Ferric keeps a keep-alive connection pool for upstream backends:
 
-- Connection reuse: Ferric reuses pooled connections for later requests to the same upstream. `proxy` blocks share a connection only if the upstream, its client certificate, `ca`, `no_verification`, `http2`, `http2_only`, and `http3_only` are the same. A configuration reload retires all pooled connections.
-- Idle eviction: Ferric evicts connections idle longer than `idle_timeout`.
+- Connection reuse: Ferric reuses pooled connections for later requests to the same upstream. `proxy` blocks share a connection only if the upstream, its client certificate, `ca`, `no_verification`, `http2`, `http2_only`, and `http3_only` are the same. A configuration reload retires all pooled connections, and Ferric closes the idle ones within about a second.
+- Idle eviction: Ferric closes a connection within about a second after it has been idle for `idle_timeout`, also if no request comes.
 - HTTP/2 multiplexing: HTTP/2 connections share one TCP connection for multiple concurrent requests. When as many streams are open on it as the backend allows (`SETTINGS_MAX_CONCURRENT_STREAMS`), or 1,024 if the backend allows more, Ferric opens another connection. Open tunnels count too.
 - HTTP/3 multiplexing: the same applies to HTTP/3 connections, whose limit for streams is that of QUIC (RFC 9000 section 4.6). Other requests can use such a connection as soon as it exists. An HTTP/2 connection first has to get its first response.
 - Slow clients: Ferric reads only a part of a response ahead of a client that doesn't read it. This is at most 512 KiB from an HTTP/2 or HTTP/3 backend, and a few pieces of up to 64 KiB from an HTTP/1.1 backend. Such clients don't stop other responses on a shared connection. Such a backend gets at most 512 KiB of one response through in each round trip: at most about 200 Mbit/s with a latency of 20 ms. For faster downloads from distant backends, use HTTP/1.1. These limits can't be changed.
@@ -639,7 +639,7 @@ If the backend refuses the certificate, the client gets a `502 Bad Gateway`. The
 
 Credentials are scoped per upstream, so different backends can use different client certificates. Active health checks also use the configured mTLS credentials. Ferric keeps the credentials in memory, so replacing the files alone has no effect.
 
-To rotate a certificate, replace both files and then [reload the configuration](/docs/configuration/server/core-directives). New requests use the new files. Ferric does not reuse connections from before the reload: requests in progress finish on them, and each worker thread closes its idle ones when it handles its next proxied request. This also applies to `ca`.
+To rotate a certificate, replace both files and then [reload the configuration](/docs/configuration/server/core-directives). New requests use the new files. Ferric does not reuse connections from before the reload: requests in progress finish on them, and Ferric closes the idle ones within about a second. This also applies to `ca`.
 
 ### PROXY protocol
 
