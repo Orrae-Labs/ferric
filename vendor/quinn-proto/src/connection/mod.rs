@@ -2117,6 +2117,7 @@ impl Connection {
                 retry_src_cid: None,
                 stateless_reset_token: None,
                 min_ack_delay: None,
+                grease_quic_bit: false,
                 ack_delay_exponent: TransportParameters::default().ack_delay_exponent,
                 max_ack_delay: TransportParameters::default().max_ack_delay,
                 ..params

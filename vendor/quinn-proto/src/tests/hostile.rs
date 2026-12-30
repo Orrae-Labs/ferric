@@ -330,6 +330,22 @@ fn junk_packet(dst_cid: &[u8]) -> BytesMut {
     packet
 }
 
+/// RFC 9287 section 3.1: that a server took packets without the QUIC Bit in an earlier connection
+/// does not count without a token from there.
+#[test]
+fn early_data_has_quic_bit() {
+    let _guard = subscribe();
+    let (mut pair, config) = pair_with_ticket();
+    let client_ch = pair.begin_connect(config);
+    let now = pair.time;
+    let conn = pair.client_conn_mut(client_ch);
+    assert!(conn.has_0rtt());
+    for _ in 0..20 {
+        let packet = conn.encode_packet(now, SpaceId::Data, PING, SMALL);
+        assert_ne!(packet[0] & crate::packet::FIXED_BIT, 0);
+    }
+}
+
 /// RFC 9001 section 5.6: a client discards 0-RTT packets, also its own ones that come back.
 #[test]
 fn client_ignores_reflected_early_data() {
@@ -777,7 +793,7 @@ fn frames_in_early_data() {
             pair.client_conn_mut(client_ch)
                 .encode_packet(now, SpaceId::Data, payload, SMALL);
         // A long header, with the type of a 0-RTT packet
-        assert_eq!(packet[0] & 0xb0, 0x90);
+        assert_eq!(packet[0] & 0xf0, 0xd0);
         deliver(&mut pair.server, now, client, packet);
         let code = close_code(pair.server_conn_mut(server_ch));
         assert_eq!(code, expected, "{payload:?}");
