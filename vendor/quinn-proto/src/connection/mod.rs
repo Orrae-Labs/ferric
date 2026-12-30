@@ -48,6 +48,7 @@ mod packet_crypto;
 mod paths;
 mod send_buffer;
 mod spaces;
+mod state;
 mod stats;
 mod streams;
 #[cfg(test)]
@@ -65,6 +66,7 @@ use paths::{Challenge, PathData, PathResponse, PathResponses};
 use spaces::{
     PacketNumberFilter, PacketSpace, Retransmits, SendableFrames, SentPacket, ThinRetransmits,
 };
+use state::{State, StateBefore};
 use streams::StreamsState;
 use timer::{Timer, TimerTable};
 
@@ -4135,113 +4137,6 @@ impl SideArgs {
             Self::Client { .. } => Side::Client,
             Self::Server { .. } => Side::Server,
         }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) enum State {
-    Handshake(state::Handshake),
-    Established,
-    Closed(state::Closed),
-    Draining,
-    /// Waiting for application to call close so we can dispose of the resources
-    Drained,
-}
-
-impl State {
-    const fn handshake(rem_cid_set: bool) -> Self {
-        Self::Handshake(state::Handshake {
-            rem_cid_set,
-            expected_token: Bytes::new(),
-            client_hello: None,
-        })
-    }
-
-    fn closed<R: Into<Close>>(reason: R) -> Self {
-        Self::Closed(state::Closed {
-            reason: reason.into(),
-        })
-    }
-
-    /// The state of a connection in which a packet of the peer caused `error`
-    fn after_error(error: ConnectionError) -> Self {
-        match error {
-            ConnectionError::ApplicationClosed(reason) => Self::closed(reason),
-            ConnectionError::ConnectionClosed(reason) => Self::closed(reason),
-            ConnectionError::Reset
-            | ConnectionError::TransportError(TransportError {
-                code: TransportErrorCode::AEAD_LIMIT_REACHED,
-                ..
-            })
-            // Not caused by packets, and in each of these the peer is not told
-            | ConnectionError::TimedOut
-            | ConnectionError::LocallyClosed
-            | ConnectionError::CidsExhausted => Self::Drained,
-            ConnectionError::TransportError(err) => {
-                debug!("closing connection due to transport error: {}", err);
-                Self::closed(err)
-            }
-            ConnectionError::VersionMismatch => Self::Draining,
-        }
-    }
-
-    const fn is_handshake(&self) -> bool {
-        matches!(*self, Self::Handshake(_))
-    }
-
-    const fn is_established(&self) -> bool {
-        matches!(*self, Self::Established)
-    }
-
-    const fn is_closed(&self) -> bool {
-        matches!(*self, Self::Closed(_) | Self::Draining | Self::Drained)
-    }
-
-    const fn is_drained(&self) -> bool {
-        matches!(*self, Self::Drained)
-    }
-}
-
-/// How far a connection was closed before it got a packet
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StateBefore {
-    Open,
-    Closed,
-    Drained,
-}
-
-impl StateBefore {
-    const fn of(state: &State) -> Self {
-        match state {
-            State::Handshake(_) | State::Established => Self::Open,
-            State::Closed(_) | State::Draining => Self::Closed,
-            State::Drained => Self::Drained,
-        }
-    }
-}
-
-mod state {
-    use super::{Bytes, Close};
-
-    #[derive(Clone)]
-    pub(crate) struct Handshake {
-        /// Whether the remote CID has been set by the peer yet
-        ///
-        /// Always set for servers
-        pub(super) rem_cid_set: bool,
-        /// Stateless retry token received in the first Initial by a server.
-        ///
-        /// Must be present in every Initial. Always empty for clients.
-        pub(super) expected_token: Bytes,
-        /// First cryptographic message
-        ///
-        /// Only set for clients
-        pub(super) client_hello: Option<Bytes>,
-    }
-
-    #[derive(Clone)]
-    pub(crate) struct Closed {
-        pub(super) reason: Close,
     }
 }
 
