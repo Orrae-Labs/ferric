@@ -37,7 +37,7 @@ use proto::{
 #[derive(Debug)]
 pub struct Connecting {
     conn: Option<ConnectionRef>,
-    connected: oneshot::Receiver<bool>,
+    outcome: oneshot::Receiver<HandshakeOutcome>,
     handshake_data_ready: Option<oneshot::Receiver<()>>,
 }
 
@@ -51,7 +51,7 @@ impl Connecting {
         runtime: &Arc<dyn Runtime>,
     ) -> Self {
         let (on_handshake_data_send, on_handshake_data_recv) = oneshot::channel();
-        let (on_connected_send, on_connected_recv) = oneshot::channel();
+        let (on_outcome_send, on_outcome_recv) = oneshot::channel();
         let conn = ConnectionRef::new(
             handle,
             conn,
@@ -59,7 +59,7 @@ impl Connecting {
                 conn_events,
                 endpoint_events,
                 on_handshake_data: on_handshake_data_send,
-                on_connected: on_connected_send,
+                on_outcome: on_outcome_send,
             },
             socket,
             runtime.clone(),
@@ -77,7 +77,7 @@ impl Connecting {
 
         Self {
             conn: Some(conn),
-            connected: on_connected_recv,
+            outcome: on_outcome_recv,
             handshake_data_ready: Some(on_handshake_data_recv),
         }
     }
@@ -136,7 +136,7 @@ impl Connecting {
             state.inner.has_0rtt() || state.inner.side().is_server()
         };
         match self.conn.take() {
-            Some(conn) if is_ok => Ok((Connection(conn), ZeroRttAccepted(self.connected))),
+            Some(conn) if is_ok => Ok((Connection(conn), ZeroRttAccepted(self.outcome))),
             conn => Err(Self { conn, ..self }),
         }
     }
@@ -207,28 +207,42 @@ impl Future for Connecting {
     type Output = Result<Connection, ConnectionError>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
         // A second poll after `Ready` panics here, as the receiver does not allow it either
-        Pin::new(&mut self.connected).poll(cx).map(|_| {
-            {
-                let state = self.conn().state.lock();
-                if !state.connected {
-                    return Err(state.close_reason());
-                }
+        Pin::new(&mut self.outcome).poll(cx).map(|outcome| {
+            if !matches!(outcome, Ok(HandshakeOutcome::Connected { .. })) {
+                return Err(self.conn().state.lock().close_reason());
             }
-            self.conn.take().map(Connection).ok_or_else(internal_error)
+            self.conn.take().map(Connection).ok_or_else(no_error)
         })
     }
+}
+
+/// How a handshake ended
+#[derive(Debug)]
+enum HandshakeOutcome {
+    Connected {
+        accepted_0rtt: bool,
+    },
+    /// The connection ended first
+    Lost,
 }
 
 /// Future that completes when a connection is fully established
 ///
 /// For clients, the resulting value indicates if 0-RTT was accepted. For servers, the resulting
 /// value is meaningless.
-pub struct ZeroRttAccepted(oneshot::Receiver<bool>);
+pub struct ZeroRttAccepted(oneshot::Receiver<HandshakeOutcome>);
 
 impl Future for ZeroRttAccepted {
     type Output = bool;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        Pin::new(&mut self.0).poll(cx).map(|x| x.unwrap_or(false))
+        Pin::new(&mut self.0).poll(cx).map(|outcome| {
+            matches!(
+                outcome,
+                Ok(HandshakeOutcome::Connected {
+                    accepted_0rtt: true
+                })
+            )
+        })
     }
 }
 
@@ -284,14 +298,8 @@ impl Future for ConnectionDriver {
             Ok(keep_going) => keep_going,
             Err(error) => {
                 // Nothing drives the connection any more, so nobody must wait for it.
-                conn.terminate(
-                    ConnectionError::TransportError(proto::TransportError {
-                        code: proto::TransportErrorCode::INTERNAL_ERROR,
-                        frame: None,
-                        reason: format!("cannot send: {error}"),
-                    }),
-                    &self.conn.shared,
-                );
+                let reason = internal_error(format!("cannot send: {error}"));
+                conn.terminate(reason, &self.conn.shared);
                 return Poll::Ready(Err(error));
             }
         };
@@ -315,7 +323,7 @@ impl Future for ConnectionDriver {
         }
         if conn.error.is_none() {
             // A drained connection always has an error; if not, nobody must wait forever
-            conn.terminate(internal_error(), &self.conn.shared);
+            conn.terminate(no_error(), &self.conn.shared);
         }
         Poll::Ready(Ok(()))
     }
@@ -947,7 +955,7 @@ struct Channels {
     conn_events: mpsc::UnboundedReceiver<ConnectionEvent>,
     endpoint_events: mpsc::UnboundedSender<(ConnectionHandle, EndpointEvent)>,
     on_handshake_data: oneshot::Sender<()>,
-    on_connected: oneshot::Sender<bool>,
+    on_outcome: oneshot::Sender<HandshakeOutcome>,
 }
 
 #[derive(Debug)]
@@ -965,7 +973,7 @@ impl ConnectionRef {
             conn_events,
             endpoint_events,
             on_handshake_data,
-            on_connected,
+            on_outcome,
         } = channels;
         Self(Arc::new(ConnectionInner {
             state: Mutex::new(State {
@@ -973,8 +981,7 @@ impl ConnectionRef {
                 driver: None,
                 handle,
                 on_handshake_data: Some(on_handshake_data),
-                on_connected: Some(on_connected),
-                connected: false,
+                on_outcome: Some(on_outcome),
                 timer: None,
                 timer_deadline: None,
                 conn_events,
@@ -1091,8 +1098,7 @@ pub(crate) struct State {
     driver: Option<Waker>,
     handle: ConnectionHandle,
     on_handshake_data: Option<oneshot::Sender<()>>,
-    on_connected: Option<oneshot::Sender<bool>>,
-    connected: bool,
+    on_outcome: Option<oneshot::Sender<HandshakeOutcome>>,
     timer: Option<Pin<Box<dyn AsyncTimer>>>,
     timer_deadline: Option<Instant>,
     conn_events: mpsc::UnboundedReceiver<ConnectionEvent>,
@@ -1212,11 +1218,7 @@ impl State {
                     self.close(error_code, reason, shared);
                 }
                 Poll::Ready(None) => {
-                    return Err(ConnectionError::TransportError(proto::TransportError {
-                        code: proto::TransportErrorCode::INTERNAL_ERROR,
-                        frame: None,
-                        reason: "endpoint driver future was dropped".to_string(),
-                    }));
+                    return Err(internal_error("endpoint driver future was dropped"));
                 }
                 Poll::Pending => {
                     return Ok(());
@@ -1238,12 +1240,11 @@ impl State {
                     }
                 }
                 Connected => {
-                    self.connected = true;
-                    if let Some(x) = self.on_connected.take() {
-                        // We don't care if the on-connected future was dropped
-                        signal(x, self.inner.accepted_0rtt());
+                    let accepted_0rtt = self.inner.accepted_0rtt();
+                    if let Some(sender) = self.on_outcome.take() {
+                        signal(sender, HandshakeOutcome::Connected { accepted_0rtt });
                     }
-                    if self.inner.side().is_client() && !self.inner.accepted_0rtt() {
+                    if self.inner.side().is_client() && !accepted_0rtt {
                         // Wake up rejected 0-RTT streams so they can fail immediately with
                         // `ZeroRttRejected` errors.
                         wake_all(&mut self.blocked_writers);
@@ -1339,8 +1340,8 @@ impl State {
         shared.stream_incoming.of(Dir::Bi).notify_waiters();
         shared.datagram_received.notify_waiters();
         shared.datagrams_unblocked.notify_waiters();
-        if let Some(x) = self.on_connected.take() {
-            signal(x, false);
+        if let Some(sender) = self.on_outcome.take() {
+            signal(sender, HandshakeOutcome::Lost);
         }
         wake_all_notify(&mut self.stopped);
         shared.closed.notify_waiters();
@@ -1359,7 +1360,7 @@ impl State {
 
     /// Why the connection ended; only for a connection that has ended
     fn close_reason(&self) -> ConnectionError {
-        self.error.clone().unwrap_or_else(internal_error)
+        self.error.clone().unwrap_or_else(no_error)
     }
 }
 
@@ -1383,13 +1384,18 @@ impl fmt::Debug for State {
     }
 }
 
-/// The error for a connection that ended without one, which would be a bug in this crate
-fn internal_error() -> ConnectionError {
+/// The error for a connection that ends for `reason`, and not because of the peer
+fn internal_error(reason: impl Into<String>) -> ConnectionError {
     ConnectionError::TransportError(proto::TransportError {
         code: proto::TransportErrorCode::INTERNAL_ERROR,
         frame: None,
-        reason: "connection ended without an error".to_string(),
+        reason: reason.into(),
     })
+}
+
+/// The error for a connection that ended without one, which would be a bug in this crate
+fn no_error() -> ConnectionError {
+    internal_error("connection ended without an error")
 }
 
 /// Sends `message` to a future that the application may have dropped, which is fine
