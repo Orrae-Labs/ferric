@@ -173,7 +173,7 @@ fn emit_client_hello_for_retry(
     if let Some(cas_extension) = config.verifier.root_hint_subjects() {
         exts.certificate_authority_names = Some(cas_extension.to_owned());
     }
-    exts.trust_anchors = config.trust_anchors.clone();
+    exts.trust_anchors.clone_from(&config.trust_anchors);
 
     exts.ec_point_formats = Some(SupportedEcPointFormats::default());
 
@@ -289,7 +289,9 @@ fn emit_client_hello_for_retry(
             chp_payload = ech_state.ech_hello(chp_payload, retryreq, &tls13_session)?;
             cx.data.ech_status = EchStatus::Offered;
             // Store the ECH extension in case we need to carry it forward in a subsequent hello.
-            input.prev_ech_ext = chp_payload.encrypted_client_hello.clone();
+            input
+                .prev_ech_ext
+                .clone_from(&chp_payload.encrypted_client_hello);
         }
         // If we haven't offered ECH, and have no ECH state, then consider whether to use GREASE
         // ECH.
@@ -309,7 +311,10 @@ fn emit_client_hello_for_retry(
 
     // Note what extensions we sent.
     input.hello.sent_extensions = chp_payload.collect_used();
-    input.hello.offered_cipher_suites = chp_payload.cipher_suites.clone();
+    input
+        .hello
+        .offered_cipher_suites
+        .clone_from(&chp_payload.cipher_suites);
 
     let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(chp_payload));
 

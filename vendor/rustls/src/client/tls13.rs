@@ -570,7 +570,7 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
                     InvalidMessage::IllegalEmptyList("AvailableTrustAnchorList"),
                 ));
             }
-            cx.data.server_trust_anchors.available = available.clone();
+            cx.data.server_trust_anchors.available.clone_from(available);
         }
 
         let ech_retry_configs = match (cx.data.ech_status, &exts.encrypted_client_hello_ack) {

@@ -645,7 +645,9 @@ impl EchState {
 
         // We've added all the uncompressed extensions. Now we need to add the contiguous
         // block of to-be-compressed extensions.
-        inner_hello.contiguous_extensions = compressed_exts.clone();
+        inner_hello
+            .contiguous_extensions
+            .clone_from(&compressed_exts);
 
         // Note which extensions we're sending in the inner hello. This may differ from
         // the outer hello (e.g. the inner hello may omit SNI while the outer hello will
