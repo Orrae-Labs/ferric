@@ -192,6 +192,10 @@ impl ProducesTickets for Rfc5077Ticketer {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the ticket keys are left out on purpose"
+)]
 impl Debug for Rfc5077Ticketer {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         // Note: we deliberately omit keys from the debug output.

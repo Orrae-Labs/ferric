@@ -80,6 +80,10 @@ impl PartialEq for Tls13CipherSuite {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the suite name identifies the suite; the rest are its implementations"
+)]
 impl fmt::Debug for Tls13CipherSuite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Tls13CipherSuite")

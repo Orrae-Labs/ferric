@@ -203,6 +203,10 @@ impl Signer for RsaSigner {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the private key is left out on purpose"
+)]
 impl Debug for RsaSigner {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("RsaSigner")
@@ -300,6 +304,10 @@ impl Signer for EcdsaSigner {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the private key is left out on purpose"
+)]
 impl Debug for EcdsaSigner {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("EcdsaSigner")
@@ -507,6 +515,10 @@ impl Signer for Ed25519Signer {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the private key is left out on purpose"
+)]
 impl Debug for Ed25519Signer {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ed25519Signer")
