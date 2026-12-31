@@ -501,6 +501,7 @@ async fn serve_cleartext(socket: zincio::net::PollTcpStream, accepted: AcceptedT
                 observability,
                 ConnectionSecurity::Cleartext,
             );
+            ferric_core::tcp::limit_unsent(&socket);
             Box::pin(handle_http2_connection(socket, connection)).await;
         }
         Some(CleartextProtocol::Http1) => {
@@ -661,6 +662,11 @@ async fn serve_tls_stream(
             tls_observability.clone(),
             negotiated.into(),
         );
+        match tls_stream.get_ref().0 {
+            ferric_tls::TlsInnerSocket::Tcp(socket) => ferric_core::tcp::limit_unsent(socket),
+            #[cfg(unix)]
+            ferric_tls::TlsInnerSocket::Unix(_) => {}
+        }
         Box::pin(handle_http2_connection(tls_stream, connection)).await;
     } else if connection_options.protocols.http1() {
         let connection = accepted.into_connection(

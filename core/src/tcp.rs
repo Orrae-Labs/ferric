@@ -38,6 +38,35 @@ where
     let _best_effort = SockRef::from(socket).set_tcp_keepalive(&keepalive);
 }
 
+/// How much of what the system has not sent yet it keeps for a connection with
+/// [`limit_unsent`].
+#[cfg(any(target_os = "android", target_os = "linux"))]
+const MAX_UNSENT: u32 = 128 * 1024;
+
+/// Keeps the system from taking far more data than it can send now.
+///
+/// Then more urgent data does not have to wait behind it, which the priorities of HTTP/2
+/// need. What was sent but not acknowledged does not count, so this does not limit the speed.
+///
+/// Only does something on Linux. A connection also works without it, so a failure is
+/// ignored.
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "linux")),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "it is no `const fn` on Linux, and the signature is the same everywhere"
+    )
+)]
+pub fn limit_unsent<'s, S>(socket: &'s S)
+where
+    SockRef<'s>: From<&'s S>,
+{
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    let _best_effort = SockRef::from(socket).set_tcp_notsent_lowat(MAX_UNSENT);
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    let _ = socket;
+}
+
 /// Makes the close of a connection a reset, so that the peer does not take what it got for all there
 /// is. What is not sent yet is lost.
 ///
@@ -67,5 +96,7 @@ mod tests {
             KEEPALIVE_INTERVAL
         );
         assert_eq!(options.tcp_keepalive_retries().unwrap(), KEEPALIVE_RETRIES);
+        limit_unsent(&socket);
+        assert_eq!(options.tcp_notsent_lowat().unwrap(), MAX_UNSENT);
     }
 }
