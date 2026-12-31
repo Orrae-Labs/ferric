@@ -14,6 +14,7 @@ use ferric_core::listeners::ListenAddress;
 use ferric_core::loader::ModuleLoader;
 use ferric_core::registry::RegistryBuilder;
 use ferric_http::HttpContext;
+use ferric_tls::ech::{EchSettings, StoredEchKeys};
 
 use crate::client_auth::{HttpsPolicies, PolicyReader};
 use crate::config::{NormalizedPorts, ReplacedSettings, prepare_host_config};
@@ -21,8 +22,8 @@ use crate::config::{NormalizedPorts, ReplacedSettings, prepare_host_config};
 use crate::server::UnixHttpModule;
 use crate::server::{
     BasicHttpModule, BlockMerging, CheckedListener, ConfiguredBlocks, Listener, PendingReload,
-    SupplierCheck, TcpPort, TcpSettings, add_hosts_with_tls, block_name, check_merged_client_auth,
-    check_tls_is_used, https_policies, turns_tls_off,
+    SharedSettings, SupplierCheck, TcpPort, TcpSettings, add_hosts_with_tls, block_name,
+    check_merged_client_auth, check_tls_is_used, https_policies, turns_tls_off,
 };
 use crate::stages::{ClientIpFromHeaderStage, HttpsRedirectStage};
 use crate::tls_auto::is_local_host;
@@ -467,6 +468,76 @@ fn served_listeners(
     )
 }
 
+/// The keys for Encrypted Client Hello, or `None` without `ech`.
+fn load_ech_keys(
+    global_config: &ServerConfigurationBlock,
+) -> Result<Option<StoredEchKeys>, Box<dyn std::error::Error>> {
+    let Some(settings) = EchSettings::from_config(global_config)? else {
+        return Ok(None);
+    };
+    let keys = settings.load()?;
+    ferric_core::log_info!(
+        "Encrypted Client Hello is on with the public name {}. Clients use it for a host whose \
+         HTTPS record in the DNS has the parameter ech={}",
+        settings.public_name(),
+        keys.dns_parameter()
+    );
+    Ok(Some(keys))
+}
+
+/// A warning if no host has a certificate for the public name of `ech`.
+fn ech_without_public_host(
+    config: &ferric_core::config::ServerConfiguration,
+    port_configs: &NormalizedPorts,
+) -> Result<Option<ConfigurationValidatorDiagnostic>, ConfigurationValidationError> {
+    let Some(settings) = EchSettings::from_config(&config.global_config)? else {
+        return Ok(None);
+    };
+    #[cfg(unix)]
+    if uses_unix_sockets(config) {
+        return Ok(None);
+    }
+    let listeners = served_listeners(config, port_configs);
+    let with_tls = hosts_with_tls(config, &listeners)?;
+    let hosts = listeners.iter().flat_map(|listener| &listener.hosts);
+    let is_served = std::iter::once(None)
+        .chain(hosts.map(|(filters, _)| filters.ip))
+        .any(|ip| with_tls.has_tls(ip, Some(settings.public_name())));
+    Ok((!is_served).then(|| ConfigurationValidatorDiagnostic {
+        kind: ConfigurationValidatorDiagnosticKind::SecurityWarning,
+        message: format!(
+            "No host serves `{}`, the public name of `ech`, over TLS. A client with old keys \
+             needs the certificate for this name to get the current ones, and fails without it",
+            settings.public_name()
+        ),
+        span: config
+            .global_config
+            .directives
+            .get("ech")
+            .and_then(|entries| entries.last())
+            .and_then(|entry| entry.span.clone()),
+        scope: None,
+    }))
+}
+
+fn hosts_with_tls(
+    config: &ferric_core::config::ServerConfiguration,
+    listeners: &[MergedListener],
+) -> Result<HttpsPolicies, ConfigurationValidationError> {
+    let mut with_tls = HttpsPolicies::default();
+    for listener in listeners {
+        add_hosts_with_tls(
+            &mut with_tls,
+            None,
+            &listener.hosts,
+            &config.global_config,
+            listener.port,
+            &listener.explicit_hosts,
+        )?;
+    }
+    Ok(with_tls)
+}
+
 /// The reminders for public names that no listener serves over TLS, except the
 /// ones with a `tls` directive of their own, such as `tls false`.
 fn hosts_without_tls(
@@ -479,17 +550,7 @@ fn hosts_without_tls(
         return Ok(Vec::new());
     }
     let listeners = served_listeners(config, port_configs);
-    let mut with_tls = HttpsPolicies::default();
-    for listener in &listeners {
-        add_hosts_with_tls(
-            &mut with_tls,
-            None,
-            &listener.hosts,
-            &config.global_config,
-            listener.port,
-            &listener.explicit_hosts,
-        )?;
-    }
+    let with_tls = hosts_with_tls(config, &listeners)?;
     let mut reported = HashSet::new();
     Ok(listeners
         .iter()
@@ -627,6 +688,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
         let mut diagnostics = check_client_auth_suppliers(None, config, &normalized_ports)?;
         diagnostics.extend(replaced_settings(config, &normalized_ports)?);
         diagnostics.extend(hosts_without_tls(config, &normalized_ports)?);
+        diagnostics.extend(ech_without_public_host(config, &normalized_ports)?);
         Ok(diagnostics)
     }
 
@@ -663,6 +725,7 @@ impl ModuleLoader for BasicHttpModuleLoader {
         use ferric_core::directives::DirectiveSubblock;
 
         register_http_server_base_directives(registry);
+        register_ech_directives(registry);
         register_http_server_conditional_directives(registry);
         register_http_server_http_protocol_directives(registry);
         register_http_server_trace_directives(registry);
@@ -751,16 +814,14 @@ impl BasicHttpModuleLoader {
                 &config.global_config,
                 default_https,
             )?;
+            let shared = &SharedSettings {
+                https_policies,
+                ech: load_ech_keys(&config.global_config)?,
+            };
             #[cfg(unix)]
             {
                 if uses_unix_sockets(config) {
-                    self.build_unix_module(
-                        registry,
-                        config,
-                        port_configs,
-                        &https_policies,
-                        &mut new,
-                    )?;
+                    self.build_unix_module(registry, config, port_configs, shared, &mut new)?;
                     return Ok(new);
                 }
             }
@@ -789,7 +850,7 @@ impl BasicHttpModuleLoader {
                         &config.global_config,
                         tcp_port,
                         &explicit_hosts,
-                        &https_policies,
+                        shared,
                     )?);
                     new.running.push(cached.clone());
                     new.tcp.insert(port, cached.clone());
@@ -800,7 +861,7 @@ impl BasicHttpModuleLoader {
                         &config.global_config,
                         tcp_port,
                         &explicit_hosts,
-                        &https_policies,
+                        shared,
                     )?);
                     new.added.push(http_module.clone());
                     new.tcp.insert(port, http_module);
@@ -818,25 +879,21 @@ impl BasicHttpModuleLoader {
         registry: &Arc<ferric_core::registry::Registry>,
         config: &ferric_core::config::ServerConfiguration,
         port_configs: &[ServerConfigurationPort],
-        https_policies: &Arc<HttpsPolicies>,
+        shared: &SharedSettings,
         new: &mut NewListeners,
     ) -> Result<(), Box<dyn std::error::Error>> {
         UnixHttpModule::validate_listeners(&config.global_config)?;
         let all_hosts = hosts_of_all_ports(port_configs);
         new.unix = Some(if let Some(cached) = &self.unix_cache {
-            new.reloads.push(cached.reload(
-                registry,
-                &config.global_config,
-                &all_hosts,
-                https_policies,
-            )?);
+            new.reloads
+                .push(cached.reload(registry, &config.global_config, &all_hosts, shared)?);
             cached.clone()
         } else {
             Arc::new(UnixHttpModule::new(
                 registry,
                 &config.global_config,
                 &all_hosts,
-                https_policies,
+                shared,
             )?)
         });
         Ok(())
@@ -862,6 +919,27 @@ fn reg(
             subblock_link: link,
         },
         parent,
+    );
+}
+
+fn register_ech_directives(registry: &mut DirectiveRegistry) {
+    reg(
+        registry,
+        "ech",
+        "ech <public_name> { file <path> }",
+        "This directive turns on Encrypted Client Hello, which hides the name of the requested host from the network. Clients send the public name in the clear in its place. The file has the keys and is created if it does not exist.",
+        true,
+        Some(DirectiveSubblock::custom("ech")),
+        DirectiveSubblock::default(),
+    );
+    reg(
+        registry,
+        "file",
+        "file <path>",
+        "This directive specifies the file with the keys for Encrypted Client Hello. Ferric creates it with new keys if it does not exist.",
+        true,
+        None,
+        DirectiveSubblock::custom("ech"),
     );
 }
 

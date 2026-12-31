@@ -15,7 +15,6 @@ use ferric_core::shutdown::{ClientWork, shutdown_requested};
 use ferric_core::{log_error, log_info};
 use ferric_observability::sampler::TraceSampler;
 use ferric_observability::{CompositeEventSink, LogAttributeValue};
-use rustls::server::Acceptor;
 use tokio_util::sync::CancellationToken;
 
 use crate::handler::ConnectionSecurity;
@@ -471,7 +470,7 @@ async fn serve_tls(
     let start_handshake = match accepted
         .setup
         .run(tokio_rustls::LazyConfigAcceptor::new(
-            Acceptor::default(),
+            ferric_tls::ech::acceptor(accepted.server_config.ech.as_ref()),
             socket.into(),
         ))
         .await

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use ferric_core::config::ServerConfigurationBlock;
 use ferric_tls::config::{TlsClientAuthConfig, TlsCryptoConfig};
+use ferric_tls::ech::StoredEchKeys;
 use quinn::crypto::rustls::{NoInitialCipherSuite, QuicServerConfig};
 use quinn::crypto::{
     ExportKeyingMaterialError, HeaderKey, KeyPair, Keys, PacketKey, ServerConfig, Session,
@@ -18,7 +19,7 @@ use quinn::crypto::{
 };
 use quinn_proto::transport_parameters::TransportParameters;
 use quinn_proto::{ConnectionId, Side, SpaceId, TransportError, TransportErrorCode};
-use rustls::server::{Accepted, Acceptor};
+use rustls::server::Accepted;
 use rustls::{AlertDescription, CipherSuite};
 
 use crate::client_auth::ClientAuthPolicy;
@@ -47,7 +48,8 @@ pub(super) struct QuicHost {
 
 impl QuicHost {
     /// `tls` is what the host uses over TCP. It was built from the directives
-    /// in `config`, whose `client_auth` policy is given too.
+    /// in `config`, whose `client_auth` policy is given too. `ech` has to be the keys
+    /// that the [`HostSelector`] has, as both read the first message of the client.
     ///
     /// # Errors
     ///
@@ -57,6 +59,7 @@ impl QuicHost {
         tls: &rustls::ServerConfig,
         config: &ServerConfigurationBlock,
         client_auth: Arc<ClientAuthPolicy>,
+        ech: Option<&StoredEchKeys>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let cipher_suites = tls
             .crypto_provider()
@@ -64,11 +67,12 @@ impl QuicHost {
             .iter()
             .map(rustls::SupportedCipherSuite::suite)
             .collect();
-        let quic = ferric_tls::builder::quic_server_config(
+        let mut quic = ferric_tls::builder::quic_server_config(
             tls,
             &TlsCryptoConfig::from_config(config)?,
             &TlsClientAuthConfig::from_config(config)?,
         )?;
+        quic.ech_keys = ech.map(|keys| Arc::new(keys.clone()) as _);
         Ok(Self {
             tls: Arc::new(http3_tls(quic)?),
             cipher_suites,
@@ -107,6 +111,7 @@ pub(super) struct HostSelector {
     hosts: Arc<QuicHostMap>,
     ip: Option<IpAddr>,
     without_certificate: Arc<QuicServerConfig>,
+    ech: Option<StoredEchKeys>,
 }
 
 impl HostSelector {
@@ -114,11 +119,13 @@ impl HostSelector {
         hosts: Arc<QuicHostMap>,
         ip: Option<IpAddr>,
         without_certificate: Arc<QuicServerConfig>,
+        ech: Option<StoredEchKeys>,
     ) -> Self {
         Self {
             hosts,
             ip,
             without_certificate,
+            ech,
         }
     }
 }
@@ -185,7 +192,7 @@ impl PendingHello {
     /// Starts the session of the host once the `ClientHello` is complete.
     fn receive(&mut self, bytes: &[u8]) -> Result<Option<ChosenHost>, TransportError> {
         self.received.extend_from_slice(bytes);
-        let Some(accepted) = read_client_hello(&self.received)? else {
+        let Some(accepted) = read_client_hello(&self.received, self.selector.ech.as_ref())? else {
             return Ok(None);
         };
         let client_hello = accepted.client_hello();
@@ -215,7 +222,10 @@ impl PendingHello {
 
 /// Reads the `ClientHello` at the start of `received` with the same rules as
 /// over TCP. Returns `None` while it is incomplete.
-fn read_client_hello(received: &[u8]) -> Result<Option<Accepted>, TransportError> {
+fn read_client_hello(
+    received: &[u8],
+    ech: Option<&StoredEchKeys>,
+) -> Result<Option<Accepted>, TransportError> {
     let Some((&[message_type, high, middle, low], _)) = received.split_first_chunk::<4>() else {
         return Ok(None);
     };
@@ -247,7 +257,7 @@ fn read_client_hello(received: &[u8]) -> Result<Option<Accepted>, TransportError
     ]
     .concat();
     let mut unread = record.as_slice();
-    let mut acceptor = Acceptor::default();
+    let mut acceptor = ferric_tls::ech::acceptor(ech);
     while !unread.is_empty() {
         acceptor.read_tls(&mut unread).map_err(|_| unreadable())?;
         match acceptor.accept() {
@@ -390,7 +400,7 @@ mod tests {
             }
         });
         let policy = PolicyReader::default().policy(client_auth, String::new);
-        Arc::new(QuicHost::new(&tls, config, policy).unwrap())
+        Arc::new(QuicHost::new(&tls, config, policy, None).unwrap())
     }
 
     fn transport_parameters() -> TransportParameters {
@@ -402,6 +412,7 @@ mod tests {
             Arc::new(hosts),
             Some(ip.parse().unwrap()),
             Arc::new(tls_without_certificate().unwrap()),
+            None,
         );
         Arc::new(selector).start_session(&transport_parameters())
     }

@@ -36,6 +36,8 @@ pub mod client_crl;
 pub mod config;
 /// TLS directive registration for the configuration system.
 pub mod directives;
+/// Keys for Encrypted Client Hello.
+pub mod ech;
 /// HTTP endpoints that TLS providers ask about a hostname.
 pub mod endpoint;
 mod key_file;

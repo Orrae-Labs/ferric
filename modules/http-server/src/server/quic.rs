@@ -10,6 +10,7 @@ use ferric_core::runtime::Runtime;
 use ferric_core::shutdown::{ClientWork, shutdown_requested};
 use ferric_observability::CompositeEventSink;
 use ferric_observability::sampler::TraceSampler;
+use ferric_tls::ech::StoredEchKeys;
 use quinn::Incoming;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -74,12 +75,16 @@ pub(super) struct QuicTlsResolver {
 
 impl QuicTlsResolver {
     /// Builds one QUIC configuration for each address that has entries, as
-    /// quinn needs the configuration before the SNI hostname is known.
+    /// quinn needs the configuration before the SNI hostname is known. `hosts` have to
+    /// use the keys `ech` too.
     ///
     /// # Errors
     ///
     /// Returns an error when the TLS configuration cannot be built.
-    pub(super) fn new(hosts: QuicHostMap) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(super) fn new(
+        hosts: QuicHostMap,
+        ech: Option<&StoredEchKeys>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let hosts = Arc::new(hosts);
         let without_certificate = Arc::new(tls_without_certificate()?);
         let config = |ip| {
@@ -87,6 +92,7 @@ impl QuicTlsResolver {
                 Arc::clone(&hosts),
                 ip,
                 Arc::clone(&without_certificate),
+                ech.cloned(),
             ))))
         };
         Ok(Self {
@@ -691,6 +697,7 @@ mod tests {
             &tls,
             &ferric_core::config::ServerConfigurationBlock::default(),
             Arc::default(),
+            None,
         );
         Arc::new(host.unwrap())
     }
@@ -719,7 +726,7 @@ mod tests {
         hosts.insert(Some(ip), Some("both.test"), host("ip and hostname"));
         hosts.insert(None, Some("host.test"), host("hostname"));
         hosts.insert(None, None, host("root"));
-        let quic_resolver = QuicTlsResolver::new(hosts).unwrap();
+        let quic_resolver = QuicTlsResolver::new(hosts, None).unwrap();
 
         let server = quinn::Endpoint::server(
             quic_server_config(Arc::new(tls_without_certificate().unwrap())),
@@ -835,7 +842,7 @@ mod tests {
             CertifiedKey::from_der(vec![cert_der.clone()], key.unwrap(), &provider).unwrap();
         let mut hosts = QuicHostMap::new();
         hosts.insert(None, None, host(Arc::new(OneCert(Arc::new(certified)))));
-        let quic_resolver = QuicTlsResolver::new(hosts).unwrap();
+        let quic_resolver = QuicTlsResolver::new(hosts, None).unwrap();
         let server = quinn::Endpoint::server(
             Arc::unwrap_or_clone(quic_resolver.fallback),
             "127.0.0.1:0".parse().unwrap(),

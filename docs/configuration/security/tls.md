@@ -57,7 +57,7 @@ Ferric verifies Merkle Tree Certificates ([draft-ietf-plants-merkle-tree-certs-0
 
 ## Post-quantum key exchange
 
-Ferric uses post-quantum key exchange on every TLS connection: connections that clients make to Ferric, and connections that Ferric makes to other servers (reverse proxy backends, ACME servers, OCSP responders, OpenTelemetry collectors, forward authentication, cache purge targets, health checks and the APIs of DNS providers). Each handshake uses ML-KEM, the key encapsulation mechanism standardized in [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), alone or combined with a classical curve. Classical-only key exchange (`x25519`, `secp256r1`, `secp384r1`) is never offered or accepted, and there is no directive that turns it back on.
+Ferric uses post-quantum key exchange on every TLS connection: connections that clients make to Ferric, and connections that Ferric makes to other servers (reverse proxy backends, ACME servers, OCSP responders, OpenTelemetry collectors, forward authentication, cache purge targets, health checks and the APIs of DNS providers). Each handshake uses ML-KEM, the key encapsulation mechanism standardized in [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), alone or combined with a classical curve. Classical-only key exchange (`x25519`, `secp256r1`, `secp384r1`) is never offered or accepted, and there is no directive that turns it back on. The one use of X25519 alone is the encryption of the host name in [Encrypted Client Hello](/docs/configuration/security/ech), which is off by default; the key exchange of those connections is post-quantum too.
 
 The ML-KEM groups exist only in TLS 1.3, so Ferric negotiates TLS 1.3 only.
 
@@ -315,6 +315,7 @@ The `system` trust store includes every OS-trusted root CA. Use it only when you
 
 - [ACME automatic TLS](/docs/configuration/security/acme)
 - [TLS session ticket keys](/docs/configuration/security/session-tickets)
+- [Encrypted Client Hello](/docs/configuration/security/ech)
 - [OCSP stapling](/docs/configuration/security/ocsp)
 
 ## Best practices

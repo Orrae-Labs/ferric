@@ -98,9 +98,33 @@ impl Ca {
         self.issue(cn, &PKCS_ECDSA_P256_SHA256, Validity::Current)
     }
 
+    /// A server certificate for the host `name` only.
+    #[cfg(not(feature = "fips"))]
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+    pub fn server_for(&self, name: &str) -> Identity {
+        let names = [SanType::DnsName(name.try_into().unwrap())];
+        self.issue_for(&names, name, &PKCS_ECDSA_P256_SHA256, Validity::Current)
+    }
+
     #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
     pub fn issue(
         &self,
+        cn: &str,
+        algorithm: &'static SignatureAlgorithm,
+        validity: Validity,
+    ) -> Identity {
+        let names = [
+            SanType::DnsName("localhost".try_into().unwrap()),
+            SanType::IpAddress("127.0.0.1".parse().unwrap()),
+            SanType::IpAddress("::1".parse().unwrap()),
+        ];
+        self.issue_for(&names, cn, algorithm, validity)
+    }
+
+    #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
+    fn issue_for(
+        &self,
+        names: &[SanType],
         cn: &str,
         algorithm: &'static SignatureAlgorithm,
         validity: Validity,
@@ -113,11 +137,7 @@ impl Ca {
             ExtendedKeyUsagePurpose::ServerAuth,
             ExtendedKeyUsagePurpose::ClientAuth,
         ];
-        params.subject_alt_names = vec![
-            SanType::DnsName("localhost".try_into().unwrap()),
-            SanType::IpAddress("127.0.0.1".parse().unwrap()),
-            SanType::IpAddress("::1".parse().unwrap()),
-        ];
+        params.subject_alt_names = names.to_vec();
         if validity == Validity::Expired {
             params.not_before = date_time_ymd(2020, 1, 1);
             params.not_after = date_time_ymd(2021, 1, 1);

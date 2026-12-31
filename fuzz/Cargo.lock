@@ -802,6 +802,7 @@ version = "3.0.0-rc.11"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
+ "base64 0.23.1",
  "ferric-core",
  "ferric-observability",
  "getrandom 0.4.3",

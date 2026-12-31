@@ -429,6 +429,12 @@
     "label": "TLS session ticket keys"
   },
   {
+    "href": "/docs/configuration/security/ech",
+    "target": "_self",
+    "sub": true,
+    "label": "Encrypted Client Hello"
+  },
+  {
     "href": "/docs/configuration/security/ocsp",
     "target": "_self",
     "sub": true,

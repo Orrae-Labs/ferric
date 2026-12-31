@@ -78,6 +78,10 @@ rustls treats every one of these groups as approved when AWS-LC runs in FIPS mod
 
 Session ticket encryption uses AES-256-CBC with HMAC-SHA256 authentication in Encrypt-then-MAC mode. Both are approved. Ticket keys come from the operating system random source. See [TLS session ticket keys](/docs/configuration/security/session-tickets).
 
+### Encrypted Client Hello
+
+FIPS builds refuse the `ech` directive. The standard requires X25519 for it, which is not approved there, and Ferric does not turn it off silently. See [Encrypted Client Hello](/docs/configuration/security/ech).
+
 ### OCSP stapling
 
 FIPS builds use SHA-256 or stronger for OCSP request and response hashing. SHA-1 requests, which non-FIPS builds use by default, are disabled. Older Firefox and some Android devices can fail with SHA-1 disabled. If that happens, disable OCSP stapling.

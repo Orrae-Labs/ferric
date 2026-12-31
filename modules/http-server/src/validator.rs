@@ -40,6 +40,7 @@ impl ferric_core::config::validator::ConfigurationValidator for HttpConfiguratio
         if is_global {
             validate_default_ports(config, ctx)?;
             crate::server::TcpSettings::from_global(config)?;
+            validate_ech(config, ctx)?;
             #[cfg(unix)]
             crate::server::UnixHttpModule::validate_listeners(config)
                 .map_err(|e| ConfigurationValidationError::from(e.to_string()))?;
@@ -93,6 +94,23 @@ impl ferric_core::config::validator::ConfigurationValidator for HttpConfiguratio
 
         Ok(())
     }
+}
+
+fn validate_ech(
+    config: &ServerConfigurationBlock,
+    ctx: &mut ConfigurationValidatorContext,
+) -> Result<(), ConfigurationValidationError> {
+    validate_directive!(config, ctx.used_directives, ech, args(1) => [
+        ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)
+    ], {
+        let mut used = std::collections::HashSet::new();
+        validate_nested!(ech, used(used), file, args(1) => [
+            ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)
+        ]);
+        check_unused_subdirectives!(ech, used, &mut ctx.diagnostics, ctx.scope.clone());
+    });
+    ferric_tls::ech::EchSettings::from_config(config)?;
+    Ok(())
 }
 
 /// Refuses `disable_symlinks` values that no request could apply.

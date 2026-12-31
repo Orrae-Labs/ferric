@@ -10,6 +10,8 @@ mod circuit_metrics;
 mod connection;
 mod cut_uploads;
 mod downloads;
+#[cfg(not(feature = "fips"))]
+mod encrypted_hello;
 mod framing;
 mod http1;
 mod http2;

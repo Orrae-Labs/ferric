@@ -88,6 +88,10 @@ pub(crate) fn create_key_file_once(
     create: impl FnOnce() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let path = link_target(Path::new(filename))?;
+    // The directory can be read-only then, so that the lock would fail.
+    if path.exists() {
+        return Ok(());
+    }
     let start = Instant::now();
     let _lock = loop {
         match lock_key_file(filename) {

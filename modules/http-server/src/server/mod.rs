@@ -42,6 +42,7 @@ use ferric_observability::sampler::TraceSamplingConfig;
 use ferric_observability::{ObservabilityConfigExtractor, ObservabilityContext};
 use ferric_tls::TlsContext;
 use ferric_tls::config::TlsClientAuthConfig;
+use ferric_tls::ech::StoredEchKeys;
 use parking_lot::Mutex;
 
 use crate::client_auth::{
@@ -108,6 +109,8 @@ struct HttpServerConfig {
     pub config_resolver: Arc<crate::config::ThreeStageResolver>,
     /// The TLS settings by host, or `None` for a listener without TLS.
     pub tls_resolver: Option<Arc<TlsHostMap>>,
+    /// The keys for Encrypted Client Hello, if it is on.
+    pub ech: Option<StoredEchKeys>,
     /// The stages that may answer for a host with `client_auth` on a connection
     /// without TLS.
     pub before_tls_pipeline: Arc<Pipeline<HttpContext>>,
@@ -1301,6 +1304,28 @@ fn overlaps_any(address: SocketAddr, others: &[SocketAddr]) -> bool {
     })
 }
 
+/// What all listeners of a configuration share.
+#[derive(Default)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) struct SharedSettings {
+    pub(crate) https_policies: Arc<HttpsPolicies>,
+    /// The keys for Encrypted Client Hello, if it is on.
+    pub(crate) ech: Option<StoredEchKeys>,
+}
+
+/// `None` if no host serves HTTP/3.
+fn quic_tls_resolver(
+    hosts: Option<QuicHostMap>,
+    shared: &SharedSettings,
+) -> Result<Option<Arc<QuicTlsResolver>>, Box<dyn std::error::Error>> {
+    hosts
+        .map(|hosts| QuicTlsResolver::new(hosts, shared.ech.as_ref()).map(Arc::new))
+        .transpose()
+}
+
 impl BasicHttpModule {
     /// Builds the configuration of a listener. When a host has several blocks,
     /// the later one takes precedence. `listener` tells how its port
@@ -1311,13 +1336,13 @@ impl BasicHttpModule {
         global_config: &Arc<ferric_core::config::ServerConfigurationBlock>,
         listener: Listener,
         explicit_hosts: &[ServerConfigurationHostFilters],
-        https_policies: &Arc<HttpsPolicies>,
+        shared: &SharedSettings,
     ) -> Result<HttpServerConfig, Box<dyn std::error::Error>> {
         let hosts = &merge_host_blocks(host_blocks);
         let mut http_connection_options_resolver = HostMap::new();
         let mut observability_resolver = HostMap::new();
         let mut trace_settings_resolver: HostMap<Arc<HttpTraceSettings>> = HostMap::new();
-        let mut https_redirects = HttpsRedirects::new(listener, https_policies);
+        let mut https_redirects = HttpsRedirects::new(listener, &shared.https_policies);
 
         // Global trace settings act as the fallback for every host. Each host
         // below re-resolves the settings with its own block layered on top, so
@@ -1381,8 +1406,13 @@ impl BasicHttpModule {
             explicit_hosts,
             &mut policy_reader,
         )?;
-        let tls_resolvers =
-            Self::tls_resolvers(registry, global_config, &applied, listener.tls_port())?;
+        let tls_resolvers = Self::tls_resolvers(
+            registry,
+            global_config,
+            &applied,
+            listener.tls_port(),
+            shared,
+        )?;
 
         let (pipeline, file_pipeline, error_pipeline) =
             build_pipelines(registry, global_config, hosts)?;
@@ -1404,16 +1434,14 @@ impl BasicHttpModule {
                     &applied,
                     listener,
                     explicit_hosts,
-                    https_policies,
+                    &shared.https_policies,
                     &mut policy_reader,
                 )?,
             )),
             tls_resolver: (!applied.is_empty()).then(|| Arc::new(tls_resolvers.tcp)),
+            ech: shared.ech.clone(),
             before_tls_pipeline: Arc::new(before_tls_pipeline),
-            quic_tls_resolver: tls_resolvers
-                .quic
-                .map(|hosts| QuicTlsResolver::new(hosts).map(Arc::new))
-                .transpose()?,
+            quic_tls_resolver: quic_tls_resolver(tls_resolvers.quic, shared)?,
             http_connection_options_resolver: Arc::new(http_connection_options_resolver),
             observability_resolver: Arc::new(observability_resolver),
             trace_settings_resolver: Arc::new(trace_settings_resolver),
@@ -1436,10 +1464,18 @@ impl BasicHttpModule {
         global_config: &ServerConfigurationBlock,
         applied: &[AppliedTls<'_>],
         port: u16,
+        shared: &SharedSettings,
     ) -> Result<TlsResolvers, Box<dyn std::error::Error>> {
         let mut tls_resolvers = TlsResolvers::new();
         for applied in applied {
-            Self::apply_tls(registry, global_config, applied, port, &mut tls_resolvers)?;
+            Self::apply_tls(
+                registry,
+                global_config,
+                applied,
+                port,
+                shared,
+                &mut tls_resolvers,
+            )?;
         }
         Ok(tls_resolvers)
     }
@@ -1449,6 +1485,7 @@ impl BasicHttpModule {
         global_config: &ServerConfigurationBlock,
         applied: &AppliedTls<'_>,
         port: u16,
+        shared: &SharedSettings,
         tls_resolvers: &mut TlsResolvers,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let AppliedTls {
@@ -1510,6 +1547,7 @@ impl BasicHttpModule {
                 &tls_resolver_sub.get_tls_config(),
                 &tls_resolver_ctx.config,
                 Arc::clone(client_auth),
+                shared.ech.as_ref(),
             )?;
             insert_by_host(
                 tls_resolvers.quic.get_or_insert_default(),
@@ -1543,7 +1581,7 @@ impl BasicHttpModule {
         global_config: &Arc<ferric_core::config::ServerConfigurationBlock>,
         port: TcpPort,
         explicit_hosts: &[ServerConfigurationHostFilters],
-        https_policies: &Arc<HttpsPolicies>,
+        shared: &SharedSettings,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let config = Self::build_server_config(
             registry,
@@ -1551,7 +1589,7 @@ impl BasicHttpModule {
             global_config,
             Listener::Tcp(port),
             explicit_hosts,
-            https_policies,
+            shared,
         )?;
         Ok(Self {
             config: Arc::new(ArcSwap::new(Arc::new(config))),
@@ -1626,7 +1664,7 @@ impl BasicHttpModule {
         global_config: &Arc<ferric_core::config::ServerConfigurationBlock>,
         port: TcpPort,
         explicit_hosts: &[ServerConfigurationHostFilters],
-        https_policies: &Arc<HttpsPolicies>,
+        shared: &SharedSettings,
     ) -> Result<PendingReload, Box<dyn std::error::Error>> {
         let new_config = Self::build_server_config(
             registry,
@@ -1634,7 +1672,7 @@ impl BasicHttpModule {
             global_config,
             Listener::Tcp(port),
             explicit_hosts,
-            https_policies,
+            shared,
         )?;
         let (options, port) = listener_options(&new_config)?;
         Ok(PendingReload {
@@ -1921,7 +1959,7 @@ impl UnixHttpModule {
         registry: &Arc<ferric_core::registry::Registry>,
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: &[HostBlock],
-        https_policies: &Arc<HttpsPolicies>,
+        shared: &SharedSettings,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let cfg = BasicHttpModule::build_server_config(
             registry,
@@ -1929,7 +1967,7 @@ impl UnixHttpModule {
             global_config,
             Listener::Unix,
             &[],
-            https_policies,
+            shared,
         )?;
         Ok(Self {
             config: Arc::new(ArcSwap::new(Arc::new(cfg))),
@@ -1993,7 +2031,7 @@ impl UnixHttpModule {
         registry: &Arc<ferric_core::registry::Registry>,
         global_config: &Arc<ServerConfigurationBlock>,
         all_hosts: &[HostBlock],
-        https_policies: &Arc<HttpsPolicies>,
+        shared: &SharedSettings,
     ) -> Result<PendingReload, Box<dyn std::error::Error>> {
         let new_cfg = BasicHttpModule::build_server_config(
             registry,
@@ -2001,7 +2039,7 @@ impl UnixHttpModule {
             global_config,
             Listener::Unix,
             &[],
-            https_policies,
+            shared,
         )?;
         Ok(PendingReload {
             running: Arc::clone(&self.config),
