@@ -46,6 +46,14 @@ const DATAGRAM_BUFFER: usize = 256 * 1024;
 /// but only takes memory for what has come.
 const MAX_UDP_PAYLOAD: u16 = 4096;
 
+/// The most data in bytes that waits on one stream to be sent. With much less, a response
+/// runs out of data before Ferric can write more.
+const STREAM_UNSENT_WINDOW: u64 = 256 * 1024;
+
+/// The most data in bytes that a connection keeps until the client has confirmed it. Most
+/// of it is for data on its way.
+const CONNECTION_SEND_WINDOW: u64 = 24 * 1024 * 1024;
+
 /// The most data in bytes that one stream can have waiting to be read. An
 /// upload gets at most this much through in one round trip.
 const STREAM_RECEIVE_WINDOW: u32 = 512 * 1024;
@@ -134,6 +142,10 @@ fn transport_config() -> quinn::TransportConfig {
         .stream_receive_window(STREAM_RECEIVE_WINDOW.into())
         .receive_window(CONNECTION_RECEIVE_WINDOW.into())
         .max_concurrent_uni_streams(MAX_UNI_STREAMS.into())
+        // Without these two, many less urgent responses fill the buffers of the connection,
+        // and an urgent one has to wait for them.
+        .stream_unsent_window(STREAM_UNSENT_WINDOW)
+        .send_window(CONNECTION_SEND_WINDOW)
         // The host that decides about WebTransport is only known later.
         .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
         .datagram_send_buffer_size(DATAGRAM_BUFFER);
