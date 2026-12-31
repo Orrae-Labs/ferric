@@ -477,8 +477,7 @@ impl EchState {
 
         // Check that first 8 digits of the derived secret match the last 8 digits of the original
         // server random. This match signals that the server accepted the ECH offer.
-        // Indexing safety: Random is [0; 32] by construction.
-
+        // The index is in bounds, since a `Random` has 32 bytes.
         match ConstantTimeEq::ct_eq(derived.as_ref(), server_hello.random.0[24..].as_ref()).into() {
             true => {
                 trace!("ECH accepted by server");
