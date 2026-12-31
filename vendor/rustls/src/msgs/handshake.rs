@@ -1335,7 +1335,7 @@ impl ClientHelloPayload {
 
 impl Codec<'_> for ClientHelloPayload {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        self.payload_encode(bytes, Encoding::Standard)
+        self.payload_encode(bytes, Encoding::Standard);
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
@@ -1470,7 +1470,7 @@ pub(crate) struct HelloRetryRequest {
 
 impl Codec<'_> for HelloRetryRequest {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        self.payload_encode(bytes, Encoding::Standard)
+        self.payload_encode(bytes, Encoding::Standard);
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
@@ -1543,7 +1543,7 @@ pub(crate) struct ServerHelloPayload {
 
 impl Codec<'_> for ServerHelloPayload {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        self.payload_encode(bytes, Encoding::Standard)
+        self.payload_encode(bytes, Encoding::Standard);
     }
 
     // minus version and random, which have already been read.
@@ -1618,7 +1618,7 @@ impl CertificateChain<'_> {
 
 impl<'a> Codec<'a> for CertificateChain<'a> {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        Vec::encode(&self.0, bytes)
+        Vec::encode(&self.0, bytes);
     }
 
     fn read(r: &mut Reader<'a>) -> Result<Self, InvalidMessage> {
@@ -2368,7 +2368,7 @@ impl<'a> HandshakeMessagePayload<'a> {
             // differently based on the purpose of the encoding.
             HandshakePayload::ServerHello(payload) => payload.payload_encode(nested.buf, encoding),
             HandshakePayload::HelloRetryRequest(payload) => {
-                payload.payload_encode(nested.buf, encoding)
+                payload.payload_encode(nested.buf, encoding);
             }
 
             // All other payload types are encoded the same regardless of purpose.

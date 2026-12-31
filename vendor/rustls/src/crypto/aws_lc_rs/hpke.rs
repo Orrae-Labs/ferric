@@ -903,7 +903,7 @@ struct AeadKey<const KEY_LEN: usize>([u8; KEY_LEN]);
 
 impl<const KEY_LEN: usize> Drop for AeadKey<KEY_LEN> {
     fn drop(&mut self) {
-        self.0.zeroize()
+        self.0.zeroize();
     }
 }
 

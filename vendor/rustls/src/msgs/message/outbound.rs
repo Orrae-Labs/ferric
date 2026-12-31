@@ -212,15 +212,15 @@ impl PrefixedPayload {
     }
 
     pub fn extend_from_slice(&mut self, slice: &[u8]) {
-        self.0.extend_from_slice(slice)
+        self.0.extend_from_slice(slice);
     }
 
     pub fn extend_from_chunks(&mut self, chunks: &OutboundChunks<'_>) {
-        chunks.copy_to_vec(&mut self.0)
+        chunks.copy_to_vec(&mut self.0);
     }
 
     pub fn truncate(&mut self, len: usize) {
-        self.0.truncate(len + HEADER_SIZE)
+        self.0.truncate(len + HEADER_SIZE);
     }
 
     fn len(&self) -> usize {
@@ -242,7 +242,7 @@ impl AsMut<[u8]> for PrefixedPayload {
 
 impl<'a> Extend<&'a u8> for PrefixedPayload {
     fn extend<T: IntoIterator<Item = &'a u8>>(&mut self, iter: T) {
-        self.0.extend(iter)
+        self.0.extend(iter);
     }
 }
 

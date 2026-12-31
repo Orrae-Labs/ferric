@@ -381,7 +381,7 @@ enum_builder! {
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(crate) mod tests {
     // These tests are intended to provide coverage and
     // check panic-safety of relatively unused values.
 
@@ -438,7 +438,7 @@ pub mod tests {
         }
     }
 
-    pub fn test_enum8<T: for<'a> Codec<'a>>(first: T, last: T) {
+    pub(crate) fn test_enum8<T: for<'a> Codec<'a>>(first: T, last: T) {
         let first_v = get8(&first);
         let last_v = get8(&last);
 
@@ -452,7 +452,7 @@ pub mod tests {
         }
     }
 
-    pub fn test_enum16<T: for<'a> Codec<'a>>(first: T, last: T) {
+    pub(crate) fn test_enum16<T: for<'a> Codec<'a>>(first: T, last: T) {
         let first_v = get16(&first);
         let last_v = get16(&last);
 

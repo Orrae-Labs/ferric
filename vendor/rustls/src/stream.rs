@@ -106,7 +106,7 @@ where
     }
 
     fn consume(&mut self, amt: usize) {
-        self.conn.reader().consume(amt)
+        self.conn.reader().consume(amt);
     }
 }
 
@@ -248,7 +248,7 @@ where
     }
 
     fn consume(&mut self, amt: usize) {
-        self.as_stream().consume(amt)
+        self.as_stream().consume(amt);
     }
 }
 

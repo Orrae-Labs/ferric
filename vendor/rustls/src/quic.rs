@@ -284,7 +284,7 @@ mod connection {
         ///
         /// Must be called while `is_handshaking` is true.
         pub fn reject_early_data(&mut self) {
-            self.inner.core.reject_early_data()
+            self.inner.core.reject_early_data();
         }
 
         /// Retrieves the server name, if any, used to select the certificate and

@@ -583,7 +583,7 @@ fn can_detect_truncation_of_all_tls13_handshake_payloads() {
 
         // outer truncation
         for l in 0..enc.len() {
-            assert!(HandshakeMessagePayload::read_bytes(&enc[..l]).is_err())
+            assert!(HandshakeMessagePayload::read_bytes(&enc[..l]).is_err());
         }
 
         // inner truncation

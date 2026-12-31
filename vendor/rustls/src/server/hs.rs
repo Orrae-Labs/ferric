@@ -61,7 +61,7 @@ impl ExtensionProcessing {
         match transport_parameters {
             Some(TransportParameters::Quic(v)) => extensions.transport_parameters = Some(v),
             Some(TransportParameters::QuicDraft(v)) => {
-                extensions.transport_parameters_draft = Some(v)
+                extensions.transport_parameters_draft = Some(v);
             }
             None => {}
         }
