@@ -437,7 +437,7 @@ impl EchState {
     /// Confirm whether an ECH offer was accepted based on examining the server hello.
     pub(crate) fn confirm_acceptance(
         self,
-        ks: &mut KeyScheduleHandshakeStart,
+        ks: &KeyScheduleHandshakeStart,
         server_hello: &ServerHelloPayload,
         server_hello_encoded: &Payload<'_>,
         hash: &'static dyn Hash,
@@ -973,7 +973,7 @@ mod tests {
             assert_eq!(
                 state
                     .confirm_acceptance(
-                        &mut handshake_key_schedule(suite),
+                        &handshake_key_schedule(suite),
                         &server_hello,
                         &encode(&server_hello),
                         hash,
@@ -989,17 +989,17 @@ mod tests {
         fn ech_acceptance_in_server_hello_after_rejection_in_hello_retry_request() {
             let suite = tls13_suite();
             let hash = suite.common.hash_provider;
-            let mut key_schedule = handshake_key_schedule(suite);
+            let key_schedule = handshake_key_schedule(suite);
 
             // without a hello retry request, a confirming server hello accepts ECH
             let mut state = ech_state();
             state.ech_hello(outer_hello(), None, None).unwrap();
-            let server_hello = confirming_server_hello(&state, &mut key_schedule, suite);
+            let server_hello = confirming_server_hello(&state, &key_schedule, suite);
             let mut server_name = inner_name();
             assert!(
                 state
                     .confirm_acceptance(
-                        &mut key_schedule,
+                        &key_schedule,
                         &server_hello,
                         &encode(&server_hello),
                         hash,
@@ -1021,12 +1021,12 @@ mod tests {
                     .unwrap()
             );
             state.transcript_hrr_update(hash, &hrr_message(&hrr));
-            let server_hello = confirming_server_hello(&state, &mut key_schedule, suite);
+            let server_hello = confirming_server_hello(&state, &key_schedule, suite);
             let mut server_name = inner_name();
             assert!(
                 state
                     .confirm_acceptance(
-                        &mut key_schedule,
+                        &key_schedule,
                         &server_hello,
                         &encode(&server_hello),
                         hash,
@@ -1148,7 +1148,7 @@ mod tests {
         /// A server hello accepting the offer in `state`, see RFC 9849 section 7.2.
         fn confirming_server_hello(
             state: &EchState,
-            key_schedule: &mut KeyScheduleHandshakeStart,
+            key_schedule: &KeyScheduleHandshakeStart,
             suite: &'static Tls13CipherSuite,
         ) -> ServerHelloPayload {
             let mut server_hello = server_hello(suite);

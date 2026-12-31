@@ -49,11 +49,6 @@ mod cache {
         }
     }
 
-    #[expect(
-        clippy::unwrap_used,
-        reason = "the lock is only poisoned after a panic inside the cache, which may have \
-                  left it inconsistent"
-    )]
     impl server::StoresServerSessions for ServerSessionMemoryCache {
         fn put(&self, key: Vec<u8>, value: Vec<u8>) -> bool {
             self.cache.lock().insert(key, value);

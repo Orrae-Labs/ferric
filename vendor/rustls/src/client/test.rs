@@ -20,6 +20,7 @@ mod tests {
 
     use crate::crypto::aws_lc_rs as provider;
 
+    use super::key_shares::fixed;
     use super::*;
     use crate::client::AlwaysResolvesClientRawPublicKeys;
     use crate::crypto::cipher::MessageEncrypter;
@@ -271,7 +272,7 @@ mod tests {
             .with_root_certificates(roots())
             .with_no_client_auth();
         client_config.enable_early_data = true;
-        client_config.kx_selector = &const { super::key_shares::fixed(&[0]) };
+        client_config.kx_selector = &const { fixed(&[0]) };
         let client_config = Arc::new(client_config);
         let name = ServerName::try_from("localhost").unwrap();
 
@@ -769,24 +770,15 @@ mod key_shares {
         const OTHER: NamedGroup = NamedGroup::secp256r1;
 
         for (selector, expected) in [
-            (&const { super::key_shares::fixed(&[]) }, &[][..]),
-            (&const { super::key_shares::fixed(&[2]) }, &[OTHER]),
-            (&const { super::key_shares::fixed(&[0]) }, &[HYBRID]),
+            (&const { fixed(&[]) }, &[][..]),
+            (&const { fixed(&[2]) }, &[OTHER]),
+            (&const { fixed(&[0]) }, &[HYBRID]),
+            (&const { fixed(&[2, 0]) }, &[HYBRID, OTHER]),
+            (&const { fixed(&[1, 2]) }, &[COMPONENT, OTHER]),
+            (&const { fixed(&[0, 1]) }, &[HYBRID, COMPONENT]),
+            (&const { fixed(&[3, 2]) }, &[OTHER]),
             (
-                &const { super::key_shares::fixed(&[2, 0]) },
-                &[HYBRID, OTHER],
-            ),
-            (
-                &const { super::key_shares::fixed(&[1, 2]) },
-                &[COMPONENT, OTHER],
-            ),
-            (
-                &const { super::key_shares::fixed(&[0, 1]) },
-                &[HYBRID, COMPONENT],
-            ),
-            (&const { super::key_shares::fixed(&[3, 2]) }, &[OTHER]),
-            (
-                &const { super::key_shares::fixed(&[KeyShareSelection::CAPACITY, 2]) },
+                &const { fixed(&[KeyShareSelection::CAPACITY, 2]) },
                 &[OTHER],
             ),
         ] {
@@ -809,7 +801,7 @@ mod key_shares {
         assert_eq!(
             key_shares_sent(
                 &[kx_group::X25519, kx_group::X25519MLKEM768],
-                &const { super::key_shares::fixed(&[0, 1]) }
+                &const { fixed(&[0, 1]) }
             ),
             &[NamedGroup::X25519, NamedGroup::X25519MLKEM768]
         );

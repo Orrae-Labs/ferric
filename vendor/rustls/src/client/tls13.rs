@@ -120,7 +120,7 @@ pub(super) fn handle_server_hello(
                 .send_fatal_alert(AlertDescription::IllegalParameter, err)
         })?;
 
-    let mut key_schedule = key_schedule_pre_handshake.into_handshake(shared_secret);
+    let key_schedule = key_schedule_pre_handshake.into_handshake(shared_secret);
 
     // If we have ECH state, check that the server accepted our offer.
     if let Some(ech_state) = ech_state {
@@ -138,7 +138,7 @@ pub(super) fn handle_server_hello(
             ));
         };
         cx.data.ech_status = match ech_state.confirm_acceptance(
-            &mut key_schedule,
+            &key_schedule,
             server_hello,
             server_hello_encoded,
             suite.common.hash_provider,
