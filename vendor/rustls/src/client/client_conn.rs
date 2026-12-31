@@ -651,17 +651,22 @@ impl EarlyData {
         self.state = EarlyDataState::Accepted;
     }
 
-    pub(super) fn finished(&mut self) {
+    pub(super) fn finished(&mut self) -> Result<(), Error> {
         trace!("EarlyData finished");
         self.state = match self.state {
             EarlyDataState::Accepted => EarlyDataState::AcceptedFinished,
-            _ => panic!("bad EarlyData state"),
-        }
+            EarlyDataState::Disabled
+            | EarlyDataState::Ready
+            | EarlyDataState::AcceptedFinished
+            | EarlyDataState::Rejected => {
+                return Err(Error::General("bad EarlyData state".into()));
+            }
+        };
+        Ok(())
     }
 
-    fn check_write_opt(&mut self, sz: usize) -> Option<usize> {
+    const fn check_write_opt(&mut self, sz: usize) -> Option<usize> {
         match self.state {
-            EarlyDataState::Disabled => unreachable!(),
             EarlyDataState::Ready | EarlyDataState::Accepted => {
                 let take = if self.left < sz {
                     mem::replace(&mut self.left, 0)
@@ -672,7 +677,9 @@ impl EarlyData {
 
                 Some(take)
             }
-            EarlyDataState::Rejected | EarlyDataState::AcceptedFinished => None,
+            EarlyDataState::Disabled
+            | EarlyDataState::Rejected
+            | EarlyDataState::AcceptedFinished => None,
         }
     }
 }
@@ -844,8 +851,11 @@ mod connection {
 
         fn write_early_data(&mut self, data: &[u8]) -> io::Result<usize> {
             let sz = self.inner.core.data.early_data.check_write(data.len())?;
+            let data = data
+                .get(..sz)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
             self.inner
-                .send_early_plaintext(&data[..sz])
+                .send_early_plaintext(data)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
         }
     }

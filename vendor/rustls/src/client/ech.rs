@@ -232,7 +232,8 @@ impl EchGreaseConfig {
                         symmetric_cipher_suites: vec![suite.sym],
                     },
                     maximum_name_length: 0,
-                    public_name: DnsName::try_from("filler").unwrap(),
+                    public_name: DnsName::try_from("filler")
+                        .map_err(|_| Error::General("invalid GREASE public name".into()))?,
                     extensions: Vec::default(),
                 }),
                 suite: self.suite,
@@ -244,17 +245,15 @@ impl EchGreaseConfig {
 
         // Construct an inner hello using the outer hello - this allows us to know the size of
         // dummy payload we should use for the GREASE extension.
-        let encoded_inner_hello = grease_state.encode_inner_hello(outer_hello, None, None);
+        let encoded_inner_hello = grease_state.encode_inner_hello(outer_hello, None, None)?;
 
         // Generate a payload of random data equivalent in length to a real inner hello.
-        let payload_len = encoded_inner_hello.len()
-            + suite
-                .sym
-                .aead_id
-                .tag_len()
-                // Safety: we have confirmed the AEAD is supported when building the config. All
-                //  supported AEADs have a tag length.
-                .unwrap();
+        #[expect(
+            clippy::unwrap_used,
+            reason = "every HPKE suite of the built-in provider has an AEAD with a tag length"
+        )]
+        let tag_len = suite.sym.aead_id.tag_len().unwrap();
+        let payload_len = encoded_inner_hello.len() + tag_len;
         let mut payload = vec![0; payload_len];
         secure_random.fill(&mut payload)?;
 
@@ -332,7 +331,7 @@ impl EchState {
         let EchConfigPayload::V18(config_contents) = &config.config else {
             // the public EchConfig::new() constructor ensures we only have supported
             // configurations.
-            unreachable!("ECH config version mismatch");
+            return Err(Error::General("ECH config version mismatch".into()));
         };
         let key_config = &config_contents.key_config;
 
@@ -384,19 +383,17 @@ impl EchState {
         );
 
         // Construct the encoded inner hello and update the transcript.
-        let encoded_inner_hello = self.encode_inner_hello(&outer_hello, retry_req, resuming);
+        let encoded_inner_hello = self.encode_inner_hello(&outer_hello, retry_req, resuming)?;
 
         // Complete the ClientHelloOuterAAD with an ech extension, the payload should be a placeholder
         // of size L, all zeroes. L == length of encrypting encoded client hello inner w/ the selected
         // HPKE AEAD. (sum of plaintext + tag length, typically).
-        let payload_len = encoded_inner_hello.len()
-            + self
-                .cipher_suite
-                .aead_id
-                .tag_len()
-                // Safety: we've already verified this AEAD is supported when loading the config
-                // that was used to create the ECH context. All supported AEADs have a tag length.
-                .unwrap();
+        #[expect(
+            clippy::unwrap_used,
+            reason = "`EchConfig::new` selects only AEADs with a tag length"
+        )]
+        let tag_len = self.cipher_suite.aead_id.tag_len().unwrap();
+        let payload_len = encoded_inner_hello.len() + tag_len;
 
         // Outer hello's created in response to a hello retry request omit the enc value.
         let enc = if retry_req.is_some() {
@@ -464,8 +461,10 @@ impl EchState {
 
         // Add the server hello confirmation - this is computed by altering the received
         // encoding rather than reencoding it.
-        confirmation_transcript
-            .add_message(&Self::server_hello_conf(server_hello, server_hello_encoded));
+        confirmation_transcript.add_message(&Self::server_hello_conf(
+            server_hello,
+            server_hello_encoded,
+        )?);
 
         // Derive a confirmation secret from the inner hello random and the confirmation transcript.
         let derived = ks.server_ech_confirmation_secret(
@@ -577,7 +576,7 @@ impl EchState {
         outer_hello: &ClientHelloPayload,
         retryreq: Option<&HelloRetryRequest>,
         resuming: Option<&Retrieved<&persist::Tls13ClientSessionValue>>,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>, Error> {
         // Start building an inner hello using the outer_hello as a template.
         let mut inner_hello = ClientHelloPayload {
             // Some information is copied over as-is.
@@ -672,11 +671,10 @@ impl EchState {
 
             // fill_in_psk_binder works on an owned HandshakeMessagePayload, so we need to
             // extract our inner hello back out of it to retain ownership.
-            inner_hello = match chp.0 {
-                HandshakePayload::ClientHello(chp) => chp,
-                // Safety: we construct the HMP above and know its type unconditionally.
-                _ => unreachable!(),
+            let HandshakePayload::ClientHello(chp) = chp.0 else {
+                return Err(Error::General("inner ClientHello was replaced".into()));
             };
+            inner_hello = chp;
         }
 
         trace!("ECH Inner Hello: {inner_hello:#?}");
@@ -730,7 +728,7 @@ impl EchState {
         // Update the inner transcript buffer with the inner hello message.
         self.inner_hello_transcript.add_message(&inner_hello_msg);
 
-        encoded_hello
+        Ok(encoded_hello)
     }
 
     // See https://datatracker.ietf.org/doc/html/draft-ietf-tls-esni-18#name-grease-psk
@@ -765,7 +763,7 @@ impl EchState {
     fn server_hello_conf(
         server_hello: &ServerHelloPayload,
         server_hello_encoded: &Payload<'_>,
-    ) -> Message<'static> {
+    ) -> Result<Message<'static>, Error> {
         // The confirmation is computed over the server hello, which has had
         // its `random` field altered to zero the final 8 bytes.
         //
@@ -774,9 +772,12 @@ impl EchState {
         // we operate here on the received encoding, as the confirmation needs
         // to be computed on that.
         let mut encoded = server_hello_encoded.clone().into_vec();
-        encoded[SERVER_HELLO_ECH_CONFIRMATION_SPAN].fill(0x00);
+        encoded
+            .get_mut(SERVER_HELLO_ECH_CONFIRMATION_SPAN)
+            .ok_or_else(|| Error::General("ServerHello is too short".into()))?
+            .fill(0x00);
 
-        Message {
+        Ok(Message {
             version: ProtocolVersion::TLSv1_3,
             payload: MessagePayload::Handshake {
                 encoded: Payload::Owned(encoded),
@@ -784,7 +785,7 @@ impl EchState {
                     server_hello.clone(),
                 )),
             },
-        }
+        })
     }
 
     fn hello_retry_request_conf(retry_req: &HelloRetryRequest) -> Message<'_> {
@@ -871,7 +872,8 @@ mod tests {
             unreachable!("ServerHello is a handshake message");
         };
 
-        let message = EchState::server_hello_conf(&server_hello, server_hello_encoded_before);
+        let message =
+            EchState::server_hello_conf(&server_hello, server_hello_encoded_before).unwrap();
 
         let Message {
             payload:
@@ -1154,10 +1156,9 @@ mod tests {
                 .inner_hello_transcript
                 .clone()
                 .start_hash(suite.common.hash_provider);
-            transcript.add_message(&EchState::server_hello_conf(
-                &server_hello,
-                &encode(&server_hello),
-            ));
+            transcript.add_message(
+                &EchState::server_hello_conf(&server_hello, &encode(&server_hello)).unwrap(),
+            );
             let confirmation = key_schedule.server_ech_confirmation_secret(
                 &state.inner_hello_random.0,
                 &transcript.current_hash(),
@@ -1216,6 +1217,7 @@ mod tests {
             None,
             None,
         )
+        .unwrap()
     }
 
     fn dns_name_of_len(mut len: usize) -> DnsName<'static> {

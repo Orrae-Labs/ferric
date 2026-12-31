@@ -27,6 +27,7 @@ impl client::ClientSessionStore for NoClientSessionStorage {
 mod cache {
     use core::fmt;
     use std::collections::VecDeque;
+    use std::sync::MutexGuard;
 
     use pki_types::ServerName;
 
@@ -57,8 +58,10 @@ mod cache {
     ///
     /// It enforces a limit on the number of entries to bound memory usage.
     pub struct ClientSessionMemoryCache {
-        servers: Mutex<limited_cache::LimitedCache<ServerName<'static>, ServerData>>,
+        servers: Mutex<Servers>,
     }
+
+    type Servers = limited_cache::LimitedCache<ServerName<'static>, ServerData>;
 
     impl ClientSessionMemoryCache {
         /// Make a new `ClientSessionMemoryCache`.
@@ -80,22 +83,24 @@ mod cache {
                 servers: Mutex::new(limited_cache::LimitedCache::new(max_servers)),
             }
         }
+
+        #[expect(
+            clippy::unwrap_used,
+            reason = "poisoned only after a panic under the lock, and no caller can report it"
+        )]
+        fn servers(&self) -> MutexGuard<'_, Servers> {
+            self.servers.lock().unwrap()
+        }
     }
 
     impl super::client::ClientSessionStore for ClientSessionMemoryCache {
         fn set_kx_hint(&self, server_name: ServerName<'static>, group: NamedGroup) {
-            self.servers
-                .lock()
-                .unwrap()
+            self.servers()
                 .get_or_insert_default_and_edit(server_name, |data| data.kx_hint = Some(group));
         }
 
         fn kx_hint(&self, server_name: &ServerName<'_>) -> Option<NamedGroup> {
-            self.servers
-                .lock()
-                .unwrap()
-                .get(server_name)
-                .and_then(|sd| sd.kx_hint)
+            self.servers().get(server_name).and_then(|sd| sd.kx_hint)
         }
 
         fn insert_tls13_ticket(
@@ -103,24 +108,20 @@ mod cache {
             server_name: ServerName<'static>,
             value: persist::Tls13ClientSessionValue,
         ) {
-            self.servers.lock().unwrap().get_or_insert_default_and_edit(
-                server_name.clone(),
-                |data| {
+            self.servers()
+                .get_or_insert_default_and_edit(server_name.clone(), |data| {
                     if data.tls13.len() == data.tls13.capacity() {
                         data.tls13.pop_front();
                     }
                     data.tls13.push_back(value);
-                },
-            );
+                });
         }
 
         fn take_tls13_ticket(
             &self,
             server_name: &ServerName<'static>,
         ) -> Option<persist::Tls13ClientSessionValue> {
-            self.servers
-                .lock()
-                .unwrap()
+            self.servers()
                 .get_mut(server_name)
                 .and_then(|data| data.tls13.pop_back())
         }

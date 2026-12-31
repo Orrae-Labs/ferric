@@ -172,7 +172,9 @@ pub(super) fn handle_server_hello(
             ..
         } = &server_hello_msg
         else {
-            unreachable!("ServerHello is a handshake message");
+            return Err(Error::General(
+                "ServerHello is not a handshake message".into(),
+            ));
         };
         cx.data.ech_status = match ech_state.confirm_acceptance(
             &mut key_schedule,
@@ -413,8 +415,13 @@ pub(super) fn fill_in_psk_binder(
         // See `prepare_resumption()`.
         debug_assert_eq!(identities.len(), 1);
         debug_assert_eq!(binders.len(), 1);
-        debug_assert_eq!(binders[0].as_ref().len(), real_binder.as_ref().len());
-        binders[0] = PresharedKeyBinder::from(real_binder.as_ref().to_vec());
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`prepare_resumption` offers one identity with one binder"
+        )]
+        let binder = &mut binders[0];
+        debug_assert_eq!(binder.as_ref().len(), real_binder.as_ref().len());
+        *binder = PresharedKeyBinder::from(real_binder.as_ref().to_vec());
     }
 
     key_schedule
@@ -1417,7 +1424,7 @@ impl State<ClientConnectionData> for ExpectFinished {
         if cx.common.early_traffic {
             emit_end_of_early_data_tls13(&mut st.transcript, cx.common);
             cx.common.early_traffic = false;
-            cx.data.early_data.finished();
+            cx.data.early_data.finished()?;
             st.key_schedule.set_handshake_encrypter(cx.common);
         }
 

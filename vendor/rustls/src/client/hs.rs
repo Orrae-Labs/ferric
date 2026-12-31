@@ -872,9 +872,10 @@ fn process_cert_type_extension(
             AlertDescription::HandshakeFailure,
             Error::PeerIncompatible(PeerIncompatible::IncorrectCertificateTypeExtension),
         )),
-        (_, Some(CertificateType::RawPublicKey)) => {
-            unreachable!("Caught by `PeerMisbehaved::UnsolicitedEncryptedExtension`")
-        }
+        // `PeerMisbehaved::UnsolicitedEncryptedExtension` catches this first.
+        (_, Some(CertificateType::RawPublicKey)) => Err(Error::General(
+            "server chose a certificate type that was not offered".into(),
+        )),
         (_, _) => Ok(None),
     }
 }
