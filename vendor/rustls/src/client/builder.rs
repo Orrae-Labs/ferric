@@ -61,6 +61,7 @@ impl ConfigBuilder<ClientConfig, WantsVerifier> {
     ///
     /// See [`webpki::WebPkiServerVerifier::builder`] and
     /// [`webpki::WebPkiServerVerifier::builder_with_provider`] for more information.
+    #[must_use]
     pub fn with_webpki_verifier(
         self,
         verifier: Arc<WebPkiServerVerifier>,
@@ -78,6 +79,7 @@ impl ConfigBuilder<ClientConfig, WantsVerifier> {
 
     /// Access configuration options whose use is dangerous and requires
     /// extra care.
+    #[must_use]
     pub const fn dangerous(self) -> danger::DangerousClientConfigBuilder {
         danger::DangerousClientConfigBuilder { cfg: self }
     }
@@ -147,6 +149,7 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
     }
 
     /// Do not support client auth.
+    #[must_use]
     pub fn with_no_client_auth(self) -> ClientConfig {
         self.with_client_cert_resolver(Arc::new(handy::FailResolveClientCert {}))
     }

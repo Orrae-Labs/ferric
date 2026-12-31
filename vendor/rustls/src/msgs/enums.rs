@@ -253,6 +253,7 @@ impl NamedGroup {
     }
 
     /// Whether this `NamedGroup` is believed to be secure against a quantum computer.
+    #[must_use]
     pub const fn post_quantum_secure(&self) -> bool {
         matches!(
             *self,

@@ -47,6 +47,7 @@ mod connection {
         /// Return the TLS-encoded transport parameters for the session's peer.
         ///
         /// See [`ConnectionCommon::quic_transport_parameters()`] for more details.
+        #[must_use]
         pub fn quic_transport_parameters(&self) -> Option<&[u8]> {
             match self {
                 Self::Client(conn) => conn.quic_transport_parameters(),
@@ -55,6 +56,7 @@ mod connection {
         }
 
         /// Compute the keys for encrypting/decrypting 0-RTT packets, if available
+        #[must_use]
         pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
             match self {
                 Self::Client(conn) => conn.zero_rtt_keys(),
@@ -100,6 +102,7 @@ mod connection {
         /// Emit the TLS description code of a fatal alert, if one has arisen.
         ///
         /// Check after `read_hs` returns `Err(_)`.
+        #[must_use]
         pub fn alert(&self) -> Option<AlertDescription> {
             match self {
                 Self::Client(conn) => conn.alert(),
@@ -212,11 +215,13 @@ mod connection {
         /// If you sent early data and this returns false at the end of the
         /// handshake then the server will not process the data.  This
         /// is not an error, but you may wish to resend the data.
+        #[must_use]
         pub const fn is_early_data_accepted(&self) -> bool {
             self.inner.core.is_early_data_accepted()
         }
 
         /// Returns the number of TLS1.3 tickets that have been received.
+        #[must_use]
         pub fn tls13_tickets_received(&self) -> u32 {
             self.inner.tls13_tickets_received
         }
@@ -302,6 +307,7 @@ mod connection {
         /// when the client provides the SNI extension.
         ///
         /// The server name is also used to match sessions during session resumption.
+        #[must_use]
         pub fn server_name(&self) -> Option<&str> {
             self.inner.core.get_sni_str()
         }
@@ -889,6 +895,7 @@ pub struct Suite {
 
 impl Suite {
     /// Produce a set of initial keys given the connection ID, side and version
+    #[must_use]
     pub fn keys(&self, client_dst_connection_id: &[u8], side: Side, version: Version) -> Keys {
         Keys::initial(
             version,

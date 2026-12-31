@@ -193,6 +193,7 @@ impl<'a> ClientHello<'a> {
     /// Get the compatible signature schemes.
     ///
     /// Returns standard-specified default if the client omitted this extension.
+    #[must_use]
     pub const fn signature_schemes(&self) -> &[SignatureScheme] {
         self.signature_schemes
     }
@@ -214,12 +215,14 @@ impl<'a> ClientHello<'a> {
     ///
     /// The server can specify supported ALPN protocols by setting [`ServerConfig::alpn_protocols`].
     /// During the handshake, the server will select the first protocol configured that the client supports.
+    #[must_use]
     pub fn alpn(&self) -> Option<impl Iterator<Item = &'a [u8]> + use<'a>> {
         self.alpn
             .map(|protocols| protocols.iter().map(|proto| proto.as_ref()))
     }
 
     /// Get cipher suites.
+    #[must_use]
     pub const fn cipher_suites(&self) -> &[CipherSuite] {
         self.cipher_suites
     }
@@ -227,6 +230,7 @@ impl<'a> ClientHello<'a> {
     /// Get the server certificate types offered in the `ClientHello`.
     ///
     /// Returns `None` if the client did not include a certificate type extension.
+    #[must_use]
     pub const fn server_cert_types(&self) -> Option<&'a [CertificateType]> {
         self.server_cert_types
     }
@@ -234,6 +238,7 @@ impl<'a> ClientHello<'a> {
     /// Get the client certificate types offered in the `ClientHello`.
     ///
     /// Returns `None` if the client did not include a certificate type extension.
+    #[must_use]
     pub const fn client_cert_types(&self) -> Option<&'a [CertificateType]> {
         self.client_cert_types
     }
@@ -243,6 +248,7 @@ impl<'a> ClientHello<'a> {
     /// Returns `None` if the client did not send this extension.
     ///
     /// [certificate_authorities]: https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.4
+    #[must_use]
     pub const fn certificate_authorities(&self) -> Option<&'a [DistinguishedName]> {
         self.certificate_authorities
     }
@@ -252,6 +258,7 @@ impl<'a> ClientHello<'a> {
     /// Returns `None` if the client did not send this extension.
     ///
     /// [trust_anchors]: https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/
+    #[must_use]
     pub const fn trust_anchors(&self) -> Option<&'a [TrustAnchorId]> {
         self.trust_anchors
     }
@@ -273,6 +280,7 @@ impl<'a> ClientHello<'a> {
     /// [`elliptic_curves`]: https://datatracker.ietf.org/doc/html/rfc4492#section-5.1.1
     /// [RFC7919]: https://datatracker.ietf.org/doc/html/rfc7919#section-2
     /// [`named_groups`]:https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.7
+    #[must_use]
     pub const fn named_groups(&self) -> Option<&'a [NamedGroup]> {
         self.named_groups
     }
@@ -468,6 +476,7 @@ impl ServerConfig {
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
+    #[must_use]
     pub fn builder() -> ConfigBuilder<Self, WantsVerifier> {
         #[allow(deprecated)]
         Self::builder_with_protocol_versions(versions::DEFAULT_VERSIONS)
@@ -486,6 +495,7 @@ impl ServerConfig {
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
+    #[must_use]
     pub fn builder_with_protocol_versions(
         versions: &[&'static versions::SupportedProtocolVersion],
     ) -> ConfigBuilder<Self, WantsVerifier> {
@@ -505,6 +515,7 @@ impl ServerConfig {
     /// version is not supported by the provider's ciphersuites.
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
+    #[must_use]
     pub fn builder_with_provider(
         provider: Arc<CryptoProvider>,
     ) -> ConfigBuilder<Self, WantsVersions> {
@@ -571,11 +582,13 @@ impl ServerConfig {
     /// This is different from [`CryptoProvider::fips()`]: [`CryptoProvider::fips()`]
     /// is concerned only with cryptography, whereas this _also_ covers TLS-level
     /// configuration that NIST recommends.
+    #[must_use]
     pub fn fips(&self) -> bool {
         self.provider.fips()
     }
 
     /// Return the crypto provider used to construct this client configuration.
+    #[must_use]
     pub const fn crypto_provider(&self) -> &Arc<CryptoProvider> {
         &self.provider
     }
@@ -660,6 +673,7 @@ mod connection {
         /// when the client provides the SNI extension.
         ///
         /// The server name is also used to match sessions during session resumption.
+        #[must_use]
         pub fn server_name(&self) -> Option<&str> {
             self.inner.core.get_sni_str()
         }
@@ -669,6 +683,7 @@ mod connection {
         /// Recovered from the prior session's `set_resumption_data`. Integrity is guaranteed by rustls.
         ///
         /// Returns `Some` if and only if a valid resumption ticket has been received from the client.
+        #[must_use]
         pub fn received_resumption_data(&self) -> Option<&[u8]> {
             self.inner
                 .core
@@ -724,6 +739,7 @@ mod connection {
         /// This is different from [`crate::crypto::CryptoProvider::fips()`]:
         /// it is concerned only with cryptography, whereas this _also_ covers TLS-level
         /// configuration that NIST recommends, as well as ECH HPKE suites if applicable.
+        #[must_use]
         pub const fn fips(&self) -> bool {
             self.inner.core.common_state.fips
         }
@@ -936,6 +952,7 @@ pub struct Accepted {
 
 impl Accepted {
     /// Get the [`ClientHello`] for this connection.
+    #[must_use]
     pub fn client_hello(&self) -> ClientHello<'_> {
         let payload = Self::client_hello_payload(&self.message);
         let ch = ClientHello {

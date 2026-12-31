@@ -17,6 +17,7 @@ pub struct RootCertStore {
 
 impl RootCertStore {
     /// Make a new, empty `RootCertStore`.
+    #[must_use]
     pub const fn empty() -> Self {
         Self { roots: Vec::new() }
     }
@@ -81,6 +82,7 @@ impl RootCertStore {
     /// [RFC 5280 A.1], including the outer `SEQUENCE`.
     ///
     /// [RFC 5280 A.1]: https://www.rfc-editor.org/rfc/rfc5280#appendix-A.1
+    #[must_use]
     pub fn subjects(&self) -> Vec<DistinguishedName> {
         self.roots
             .iter()
@@ -89,11 +91,13 @@ impl RootCertStore {
     }
 
     /// Return true if there are no certificates.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Say how many certificates are in the container.
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.roots.len()
     }

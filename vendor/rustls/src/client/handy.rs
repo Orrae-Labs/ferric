@@ -71,6 +71,7 @@ mod cache {
         /// For example, `new(100)` remembers up to 13 servers. Any `size`
         /// from 1 to 8 remembers one server, and a `size` of 0 remembers
         /// none.
+        #[must_use]
         pub fn new(size: usize) -> Self {
             // Round up so that any non-zero size holds at least one server.
             let max_servers = size.saturating_add(MAX_TLS13_TICKETS_PER_SERVER - 1)
@@ -156,6 +157,7 @@ impl client::ResolvesClientCert for FailResolveClientCert {
 pub struct AlwaysResolvesClientRawPublicKeys(Arc<sign::CertifiedKey>);
 impl AlwaysResolvesClientRawPublicKeys {
     /// Create a new `AlwaysResolvesClientRawPublicKeys` instance.
+    #[must_use]
     pub const fn new(certified_key: Arc<sign::CertifiedKey>) -> Self {
         Self(certified_key)
     }

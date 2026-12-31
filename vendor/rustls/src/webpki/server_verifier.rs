@@ -64,6 +64,7 @@ impl ServerCertVerifierBuilder {
     ///
     /// If no CRLs are provided then this setting has no effect. Neither the end entity certificate
     /// or any intermediates will have revocation status checked.
+    #[must_use]
     pub const fn only_check_end_entity_revocation(mut self) -> Self {
         self.revocation_check_depth = RevocationCheckDepth::EndEntity;
         self
@@ -77,6 +78,7 @@ impl ServerCertVerifierBuilder {
     ///
     /// If no CRLs are provided then this setting has no effect as revocation status checks
     /// are not performed.
+    #[must_use]
     pub const fn allow_unknown_revocation_status(mut self) -> Self {
         self.unknown_revocation_policy = UnknownStatusPolicy::Allow;
         self
@@ -90,6 +92,7 @@ impl ServerCertVerifierBuilder {
     ///
     /// If no CRLs are provided then this setting has no effect as revocation status checks
     /// are not performed.
+    #[must_use]
     pub const fn enforce_revocation_expiration(mut self) -> Self {
         self.revocation_expiration_policy = ExpirationPolicy::Enforce;
         self
@@ -152,6 +155,7 @@ impl WebPkiServerVerifier {
         since = "0.23.49",
         note = "use `builder_with_provider()` to specify an explicit CryptoProvider"
     )]
+    #[must_use]
     pub fn builder(roots: Arc<RootCertStore>) -> ServerCertVerifierBuilder {
         Self::builder_with_provider(roots, CryptoProvider::get_default_or_install().clone())
     }
@@ -164,6 +168,7 @@ impl WebPkiServerVerifier {
     /// The cryptography used comes from the specified [`CryptoProvider`].
     ///
     /// For more information, see the [`ServerCertVerifierBuilder`] documentation.
+    #[must_use]
     pub fn builder_with_provider(
         roots: Arc<RootCertStore>,
         provider: Arc<CryptoProvider>,

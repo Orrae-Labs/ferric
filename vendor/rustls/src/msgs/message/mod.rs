@@ -40,6 +40,7 @@ impl<'a> MessagePayload<'a> {
         }
     }
 
+    #[must_use]
     pub fn handshake(parsed: HandshakeMessagePayload<'a>) -> Self {
         Self::Handshake {
             encoded: Payload::new(parsed.get_encoding()),
@@ -69,6 +70,7 @@ impl<'a> MessagePayload<'a> {
         }
     }
 
+    #[must_use]
     pub const fn content_type(&self) -> ContentType {
         match self {
             Self::Alert(_) => ContentType::Alert,
@@ -126,6 +128,7 @@ pub struct PlainMessage {
 }
 
 impl PlainMessage {
+    #[must_use]
     pub fn into_unencrypted_opaque(self) -> OutboundOpaqueMessage {
         OutboundOpaqueMessage {
             version: self.version,
@@ -134,6 +137,7 @@ impl PlainMessage {
         }
     }
 
+    #[must_use]
     pub fn borrow_inbound(&self) -> InboundPlainMessage<'_> {
         InboundPlainMessage {
             version: self.version,
@@ -142,6 +146,7 @@ impl PlainMessage {
         }
     }
 
+    #[must_use]
     pub fn borrow_outbound(&self) -> OutboundPlainMessage<'_> {
         OutboundPlainMessage {
             version: self.version,
@@ -159,6 +164,7 @@ pub struct Message<'a> {
 }
 
 impl Message<'_> {
+    #[must_use]
     pub const fn build_alert(level: AlertLevel, desc: AlertDescription) -> Self {
         Self {
             version: ProtocolVersion::TLSv1_2,
@@ -169,6 +175,7 @@ impl Message<'_> {
         }
     }
 
+    #[must_use]
     pub fn build_key_update_notify() -> Self {
         Self {
             version: ProtocolVersion::TLSv1_3,
@@ -178,6 +185,7 @@ impl Message<'_> {
         }
     }
 
+    #[must_use]
     pub fn build_key_update_request() -> Self {
         Self {
             version: ProtocolVersion::TLSv1_3,

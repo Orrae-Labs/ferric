@@ -268,6 +268,7 @@ impl ClientConfig {
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
+    #[must_use]
     pub fn builder() -> ConfigBuilder<Self, WantsVerifier> {
         #[allow(deprecated)]
         Self::builder_with_protocol_versions(versions::DEFAULT_VERSIONS)
@@ -286,6 +287,7 @@ impl ClientConfig {
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
+    #[must_use]
     pub fn builder_with_protocol_versions(
         versions: &[&'static versions::SupportedProtocolVersion],
     ) -> ConfigBuilder<Self, WantsVerifier> {
@@ -305,6 +307,7 @@ impl ClientConfig {
     /// version is not supported by the provider's ciphersuites.
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
+    #[must_use]
     pub fn builder_with_provider(
         provider: Arc<CryptoProvider>,
     ) -> ConfigBuilder<Self, WantsVersions> {
@@ -346,6 +349,7 @@ impl ClientConfig {
     /// This is different from [`CryptoProvider::fips()`]: [`CryptoProvider::fips()`]
     /// is concerned only with cryptography, whereas this _also_ covers TLS-level
     /// configuration that NIST recommends, as well as ECH HPKE suites if applicable.
+    #[must_use]
     pub fn fips(&self) -> bool {
         let mut is_fips = self.provider.fips();
 
@@ -357,6 +361,7 @@ impl ClientConfig {
     }
 
     /// Return the crypto provider used to construct this client configuration.
+    #[must_use]
     pub const fn crypto_provider(&self) -> &Arc<CryptoProvider> {
         &self.provider
     }
@@ -443,6 +448,7 @@ impl KeyShareSelection {
     /// An empty selection.
     ///
     /// No key shares are sent.
+    #[must_use]
     pub const fn new() -> Self {
         Self(0)
     }
@@ -534,6 +540,7 @@ impl Resumption {
     /// Create a new `Resumption` that stores data for the given number of sessions in memory.
     ///
     /// This is the default `Resumption` choice.
+    #[must_use]
     pub fn in_memory_sessions(num: usize) -> Self {
         Self {
             store: Arc::new(super::handy::ClientSessionMemoryCache::new(num)),
@@ -546,6 +553,7 @@ impl Resumption {
     }
 
     /// Disable all use of session resumption.
+    #[must_use]
     pub fn disabled() -> Self {
         Self {
             store: Arc::new(NoClientSessionStorage),
@@ -686,6 +694,7 @@ mod connection {
 
         /// How many bytes you may send.  Writes will become short
         /// once this reaches zero.
+        #[must_use]
         pub const fn bytes_left(&self) -> usize {
             self.sess.inner.core.data.early_data.bytes_left()
         }
@@ -777,11 +786,13 @@ mod connection {
         /// If you sent early data and this returns false at the end of the
         /// handshake then the server will not process the data.  This
         /// is not an error, but you may wish to resend the data.
+        #[must_use]
         pub const fn is_early_data_accepted(&self) -> bool {
             self.inner.core.is_early_data_accepted()
         }
 
         /// Return the connection's Encrypted Client Hello (ECH) status.
+        #[must_use]
         pub const fn ech_status(&self) -> EchStatus {
             self.inner.core.data.ech_status
         }
@@ -790,11 +801,13 @@ mod connection {
         ///
         /// This is also there after a failed handshake, so that the client can try again with
         /// one of the available trust anchors.
+        #[must_use]
         pub const fn server_trust_anchors(&self) -> &ServerTrustAnchors {
             &self.inner.core.data.server_trust_anchors
         }
 
         /// Returns the number of TLS1.3 tickets that have been received.
+        #[must_use]
         pub fn tls13_tickets_received(&self) -> u32 {
             self.inner.tls13_tickets_received
         }
@@ -804,6 +817,7 @@ mod connection {
         /// This is different from [`crate::crypto::CryptoProvider::fips()`]:
         /// it is concerned only with cryptography, whereas this _also_ covers TLS-level
         /// configuration that NIST recommends, as well as ECH HPKE suites if applicable.
+        #[must_use]
         pub const fn fips(&self) -> bool {
             self.inner.core.common_state.fips
         }

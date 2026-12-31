@@ -48,6 +48,7 @@ impl CipherSuiteCommon {
     /// Return `true` if this is backed by a FIPS-approved implementation.
     ///
     /// This means all the constituent parts that do cryptography return `true` for `fips()`.
+    #[must_use]
     pub fn fips(&self) -> bool {
         self.hash_provider.fips()
     }
@@ -65,6 +66,7 @@ pub enum SupportedCipherSuite {
 
 impl SupportedCipherSuite {
     /// The cipher suite's identifier
+    #[must_use]
     pub const fn suite(&self) -> CipherSuite {
         self.common().suite
     }
@@ -81,6 +83,7 @@ impl SupportedCipherSuite {
     }
 
     /// Return the inner `Tls13CipherSuite` for this suite, if it is a TLS1.3 suite.
+    #[must_use]
     pub const fn tls13(&self) -> Option<&'static Tls13CipherSuite> {
         match self {
             Self::Tls13(inner) => Some(inner),
@@ -88,6 +91,7 @@ impl SupportedCipherSuite {
     }
 
     /// Return supported protocol version for the cipher suite.
+    #[must_use]
     pub fn version(&self) -> &'static SupportedProtocolVersion {
         match self {
             Self::Tls13(_) => &TLS13,
@@ -106,6 +110,7 @@ impl SupportedCipherSuite {
     }
 
     /// Return `true` if this is backed by a FIPS-approved implementation.
+    #[must_use]
     pub fn fips(&self) -> bool {
         match self {
             Self::Tls13(cs) => cs.fips(),

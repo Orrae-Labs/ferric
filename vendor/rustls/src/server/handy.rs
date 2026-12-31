@@ -41,6 +41,7 @@ mod cache {
         /// Make a new `ServerSessionMemoryCache`.  `size` is the maximum
         /// number of stored sessions, and may be rounded-up for
         /// efficiency.
+        #[must_use]
         pub fn new(size: usize) -> Arc<Self> {
             Arc::new(Self {
                 cache: Mutex::new(limited_cache::LimitedCache::new(size)),
@@ -164,6 +165,7 @@ pub struct AlwaysResolvesServerRawPublicKeys(Arc<sign::CertifiedKey>);
 
 impl AlwaysResolvesServerRawPublicKeys {
     /// Create a new `AlwaysResolvesServerRawPublicKeys` instance.
+    #[must_use]
     pub const fn new(certified_key: Arc<sign::CertifiedKey>) -> Self {
         Self(certified_key)
     }
@@ -200,6 +202,7 @@ mod sni_resolver {
 
     impl ResolvesServerCertUsingSni {
         /// Create a new and empty (i.e., knows no certificates) resolver.
+        #[must_use]
         pub fn new() -> Self {
             Self {
                 by_name: HashMap::new(),

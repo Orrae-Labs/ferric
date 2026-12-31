@@ -1857,6 +1857,7 @@ impl DistinguishedName {
     /// use x509_parser::prelude::FromDer;
     /// println!("{}", x509_parser::x509::X509Name::from_der(dn.as_ref())?.1);
     /// ```
+    #[must_use]
     pub fn in_sequence(bytes: &[u8]) -> Self {
         Self(PayloadU16::new(wrap_in_sequence(bytes)))
     }
@@ -1882,6 +1883,7 @@ impl TrustAnchorId {
     /// Returns `None` if `id` is empty or longer than [`Self::MAX_LEN`].
     ///
     /// The object identifier in it is not checked.
+    #[must_use]
     pub fn new(id: Vec<u8>) -> Option<Self> {
         (1..=Self::MAX_LEN).contains(&id.len()).then_some(Self(id))
     }

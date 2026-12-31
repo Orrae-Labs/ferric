@@ -44,6 +44,7 @@ use crate::msgs::handshake::{CertificatePayloadTls13, CompressedCertificatePaylo
 
 /// Returns the supported `CertDecompressor` implementations enabled
 /// by crate features.
+#[must_use]
 pub fn default_cert_decompressors() -> &'static [&'static dyn CertDecompressor] {
     &[
         #[cfg(feature = "brotli")]
@@ -69,6 +70,7 @@ pub trait CertDecompressor: Debug + Send + Sync {
 
 /// Returns the supported `CertCompressor` implementations enabled
 /// by crate features.
+#[must_use]
 pub fn default_cert_compressors() -> &'static [&'static dyn CertCompressor] {
     &[
         #[cfg(feature = "brotli")]
@@ -319,6 +321,7 @@ pub struct CompressionCacheInner {
 impl CompressionCache {
     /// Make a `CompressionCache` that stores up to `size` compressed
     /// certificate messages.
+    #[must_use]
     pub fn new(size: usize) -> Self {
         if size == 0 {
             return Self::Disabled;

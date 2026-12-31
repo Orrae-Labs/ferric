@@ -93,6 +93,7 @@ impl CommonState {
     /// Returns true if the caller should call [`Connection::write_tls`] as soon as possible.
     ///
     /// [`Connection::write_tls`]: crate::Connection::write_tls
+    #[must_use]
     pub fn wants_write(&self) -> bool {
         !self.sendable_tls.is_empty()
     }
@@ -104,6 +105,7 @@ impl CommonState {
     /// while the final handshake packets still need to be extracted from the connection's buffers.
     ///
     /// [`Connection::process_new_packets()`]: crate::Connection::process_new_packets
+    #[must_use]
     pub const fn is_handshaking(&self) -> bool {
         !(self.may_send_application_data && self.may_receive_application_data)
     }
@@ -129,6 +131,7 @@ impl CommonState {
     /// Note: the return type of the 'certificate', when using raw public keys is `CertificateDer<'static>`
     /// even though this should technically be a `SubjectPublicKeyInfoDer<'static>`.
     /// This choice simplifies the API and ensures backwards compatibility.
+    #[must_use]
     pub fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
         self.peer_certificates.as_deref()
     }
@@ -138,6 +141,7 @@ impl CommonState {
     /// A return value of `None` after handshake completion
     /// means no protocol was agreed (because no protocols
     /// were offered or accepted by the peer).
+    #[must_use]
     pub fn alpn_protocol(&self) -> Option<&[u8]> {
         self.get_alpn_protocol()
     }
@@ -145,6 +149,7 @@ impl CommonState {
     /// Retrieves the ciphersuite agreed with the peer.
     ///
     /// This returns None until the ciphersuite is agreed.
+    #[must_use]
     pub const fn negotiated_cipher_suite(&self) -> Option<SupportedCipherSuite> {
         self.suite
     }
@@ -154,6 +159,7 @@ impl CommonState {
     /// This function may return `None` depending on the state of the connection.
     ///
     /// If [`CommonState::is_handshaking()`] is true this function will return `None`.
+    #[must_use]
     pub fn negotiated_key_exchange_group(&self) -> Option<&'static dyn SupportedKxGroup> {
         match self.kx_state {
             KxState::Complete(group) => Some(group),
@@ -164,6 +170,7 @@ impl CommonState {
     /// Retrieves the protocol version agreed with the peer.
     ///
     /// This returns `None` until the version is agreed.
+    #[must_use]
     pub const fn protocol_version(&self) -> Option<ProtocolVersion> {
         self.negotiated_version
     }
@@ -174,6 +181,7 @@ impl CommonState {
     ///
     /// This will return `None` before it is known which sort of
     /// handshake occurred.
+    #[must_use]
     pub const fn handshake_kind(&self) -> Option<HandshakeKind> {
         self.handshake_kind
     }
@@ -546,6 +554,7 @@ impl CommonState {
     ///
     /// [`Connection::reader`]: crate::Connection::reader
     /// [`Connection::read_tls`]: crate::Connection::read_tls
+    #[must_use]
     pub fn wants_read(&self) -> bool {
         // We want to read more data all the time, except when we have unprocessed plaintext.
         // This provides back-pressure to the TCP buffers. We also don't want to read more after
@@ -692,12 +701,14 @@ impl IoState {
     /// right now.  A non-zero value implies [`CommonState::wants_write`].
     ///
     /// [`Connection::write_tls`]: crate::Connection::write_tls
+    #[must_use]
     pub const fn tls_bytes_to_write(&self) -> usize {
         self.tls_bytes_to_write
     }
 
     /// How many plaintext bytes could be obtained via [`std::io::Read`]
     /// without further I/O.
+    #[must_use]
     pub const fn plaintext_bytes_to_read(&self) -> usize {
         self.plaintext_bytes_to_read
     }
@@ -710,6 +721,7 @@ impl IoState {
     /// This is also signalled via returning `Ok(0)` from
     /// [`std::io::Read`], after all the received bytes have been
     /// retrieved.
+    #[must_use]
     pub const fn peer_has_closed(&self) -> bool {
         self.peer_has_closed
     }

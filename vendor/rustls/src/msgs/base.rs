@@ -26,6 +26,7 @@ impl<'a> Codec<'a> for Payload<'a> {
 }
 
 impl<'a> Payload<'a> {
+    #[must_use]
     pub fn bytes(&self) -> &[u8] {
         match self {
             Self::Borrowed(bytes) => bytes,
@@ -33,10 +34,12 @@ impl<'a> Payload<'a> {
         }
     }
 
+    #[must_use]
     pub fn into_owned(self) -> Payload<'static> {
         Payload::Owned(self.into_vec())
     }
 
+    #[must_use]
     pub fn into_vec(self) -> Vec<u8> {
         match self {
             Self::Borrowed(bytes) => bytes.to_vec(),
@@ -54,6 +57,7 @@ impl Payload<'static> {
         Self::Owned(bytes.into())
     }
 
+    #[must_use]
     pub const fn empty() -> Self {
         Self::Borrowed(&[])
     }
@@ -137,6 +141,7 @@ impl<C: Cardinality> fmt::Debug for PayloadU24<'_, C> {
 pub struct PayloadU16<C: Cardinality = MaybeEmpty>(pub(crate) Vec<u8>, PhantomData<C>);
 
 impl<C: Cardinality> PayloadU16<C> {
+    #[must_use]
     pub fn new(bytes: Vec<u8>) -> Self {
         debug_assert!(bytes.len() >= C::MIN);
         Self(bytes, PhantomData)

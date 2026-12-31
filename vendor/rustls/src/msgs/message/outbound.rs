@@ -47,6 +47,7 @@ pub enum OutboundChunks<'a> {
 impl<'a> OutboundChunks<'a> {
     /// Create a payload from a slice of byte slices.
     /// If fragmented the cursors are added by default: start = 0, end = length
+    #[must_use]
     pub fn new(chunks: &'a [&'a [u8]]) -> Self {
         if chunks.len() == 1 {
             Self::Single(chunks[0])
@@ -60,11 +61,13 @@ impl<'a> OutboundChunks<'a> {
     }
 
     /// Create a payload with a single empty slice
+    #[must_use]
     pub const fn new_empty() -> Self {
         Self::Single(&[])
     }
 
     /// Flatten the slice of byte slices to an owned vector of bytes
+    #[must_use]
     pub fn to_vec(&self) -> Vec<u8> {
         let mut vec = Vec::with_capacity(self.len());
         self.copy_to_vec(&mut vec);
@@ -94,6 +97,7 @@ impl<'a> OutboundChunks<'a> {
 
     /// Split self in two, around an index
     /// Works similarly to `split_at` in the core library, except it doesn't panic if out of bound
+    #[must_use]
     pub fn split_at(&self, mid: usize) -> (Self, Self) {
         match *self {
             Self::Single(chunk) => {
@@ -119,11 +123,13 @@ impl<'a> OutboundChunks<'a> {
     }
 
     /// Returns true if the payload is empty
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Returns the cumulative length of all chunks
+    #[must_use]
     pub fn len(&self) -> usize {
         match self {
             Self::Single(chunk) => chunk.len(),
@@ -153,6 +159,7 @@ impl OutboundOpaqueMessage {
     /// Construct a new `OpaqueMessage` from constituent fields.
     ///
     /// `body` is moved into the `payload` field.
+    #[must_use]
     pub const fn new(typ: ContentType, version: ProtocolVersion, payload: PrefixedPayload) -> Self {
         Self {
             typ,
@@ -179,6 +186,7 @@ impl OutboundOpaqueMessage {
         })
     }
 
+    #[must_use]
     pub fn encode(self) -> Vec<u8> {
         let length = self.payload.len() as u16;
         let mut encoded_payload = self.payload.0;
@@ -192,6 +200,7 @@ impl OutboundOpaqueMessage {
     ///
     /// This should only be used for messages that are known to be in plaintext. Otherwise, the
     /// `OutboundOpaqueMessage` should be decrypted into a `PlainMessage` using a `MessageDecrypter`.
+    #[must_use]
     pub fn into_plain_message(self) -> PlainMessage {
         PlainMessage {
             version: self.version,
@@ -205,6 +214,7 @@ impl OutboundOpaqueMessage {
 pub struct PrefixedPayload(Vec<u8>);
 
 impl PrefixedPayload {
+    #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         let mut prefixed_payload = Vec::with_capacity(HEADER_SIZE + capacity);
         prefixed_payload.resize(HEADER_SIZE, 0);

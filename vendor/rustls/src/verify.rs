@@ -24,6 +24,7 @@ pub struct HandshakeSignatureValid(());
 
 impl HandshakeSignatureValid {
     /// Make a `HandshakeSignatureValid`
+    #[must_use]
     pub const fn assertion() -> Self {
         Self(())
     }
@@ -46,6 +47,7 @@ pub struct ServerCertVerified(());
 #[allow(unreachable_pub)]
 impl ServerCertVerified {
     /// Make a `ServerCertVerified`
+    #[must_use]
     pub const fn assertion() -> Self {
         Self(())
     }
@@ -57,6 +59,7 @@ pub struct ClientCertVerified(());
 
 impl ClientCertVerified {
     /// Make a `ClientCertVerified`
+    #[must_use]
     pub const fn assertion() -> Self {
         Self(())
     }
@@ -319,6 +322,7 @@ impl DigitallySignedStruct {
     }
 
     /// Get the signature.
+    #[must_use]
     pub fn signature(&self) -> &[u8] {
         &self.sig.0
     }

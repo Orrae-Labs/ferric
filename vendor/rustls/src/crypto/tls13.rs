@@ -209,6 +209,7 @@ impl OkmBlock {
     /// Build a single OKM block by copying a byte slice.
     ///
     /// The slice can be up to [`OkmBlock::MAX_LEN`] bytes in length.
+    #[must_use]
     pub fn new(bytes: &[u8]) -> Self {
         let mut tag = Self {
             buf: [0u8; Self::MAX_LEN],

@@ -37,6 +37,7 @@ pub struct Tls13CipherSuite {
 
 impl Tls13CipherSuite {
     /// Can a session using suite self resume from suite prev?
+    #[must_use]
     pub fn can_resume_from(&self, prev: &'static Self) -> Option<&'static Self> {
         (prev.common.hash_provider.algorithm() == self.common.hash_provider.algorithm())
             .then_some(prev)
@@ -45,6 +46,7 @@ impl Tls13CipherSuite {
     /// Return `true` if this is backed by a FIPS-approved implementation.
     ///
     /// This means all the constituent parts that do cryptography return `true` for `fips()`.
+    #[must_use]
     pub fn fips(&self) -> bool {
         let Self {
             common,
@@ -59,6 +61,7 @@ impl Tls13CipherSuite {
     }
 
     /// Returns a `quic::Suite` for the ciphersuite, if supported.
+    #[must_use]
     pub fn quic_suite(&'static self) -> Option<crate::quic::Suite> {
         self.quic
             .map(|quic| crate::quic::Suite { quic, suite: self })

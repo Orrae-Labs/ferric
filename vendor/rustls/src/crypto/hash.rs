@@ -31,6 +31,7 @@ pub struct Output {
 
 impl Output {
     /// Build a `hash::Output` from a slice of no more than `Output::MAX_LEN` bytes.
+    #[must_use]
     pub fn new(bytes: &[u8]) -> Self {
         let mut output = Self {
             buf: [0u8; Self::MAX_LEN],

@@ -27,6 +27,7 @@ impl ConfigBuilder<ServerConfig, WantsVerifier> {
     }
 
     /// Disable client authentication.
+    #[must_use]
     pub fn with_no_client_auth(self) -> ConfigBuilder<ServerConfig, WantsServerCert> {
         self.with_client_cert_verifier(Arc::new(NoClientAuth))
     }

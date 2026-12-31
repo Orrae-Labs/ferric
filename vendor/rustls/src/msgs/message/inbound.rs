@@ -30,6 +30,7 @@ impl<'a> InboundOpaqueMessage<'a> {
     ///
     /// This should only be used for messages that are known to be in plaintext. Otherwise, the
     /// `InboundOpaqueMessage` should be decrypted into a `PlainMessage` using a `MessageDecrypter`.
+    #[must_use]
     pub const fn into_plain_message(self) -> InboundPlainMessage<'a> {
         InboundPlainMessage {
             typ: self.typ,
@@ -45,6 +46,7 @@ impl<'a> InboundOpaqueMessage<'a> {
     ///
     /// This should only be used for messages that are known to be in plaintext. Otherwise, the
     /// `InboundOpaqueMessage` should be decrypted into a `PlainMessage` using a `MessageDecrypter`.
+    #[must_use]
     pub fn into_plain_message_range(self, range: Range<usize>) -> InboundPlainMessage<'a> {
         InboundPlainMessage {
             typ: self.typ,

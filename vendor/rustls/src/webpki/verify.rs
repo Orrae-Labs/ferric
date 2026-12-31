@@ -82,6 +82,7 @@ pub struct WebPkiSupportedAlgorithms {
 
 impl WebPkiSupportedAlgorithms {
     /// Return all the `scheme` items in `mapping`, maintaining order.
+    #[must_use]
     pub fn supported_schemes(&self) -> Vec<SignatureScheme> {
         self.mapping.iter().map(|item| item.0).collect()
     }
@@ -99,6 +100,7 @@ impl WebPkiSupportedAlgorithms {
     }
 
     /// Return `true` if all cryptography is FIPS-approved.
+    #[must_use]
     pub fn fips(&self) -> bool {
         self.all.iter().all(|alg| alg.fips())
             && self
@@ -125,6 +127,7 @@ pub struct ParsedCertificate<'a>(pub(crate) webpki::EndEntityCert<'a>);
 
 impl ParsedCertificate<'_> {
     /// Get the parsed certificate's `SubjectPublicKeyInfo` (SPKI)
+    #[must_use]
     pub fn subject_public_key_info(&self) -> SubjectPublicKeyInfoDer<'static> {
         self.0.subject_public_key_info()
     }

@@ -60,6 +60,7 @@ impl ClientCertVerifierBuilder {
     ///
     /// See [`ClientCertVerifier::root_hint_subjects`] for more information on
     /// circumstances where you may want to clear the default hint subjects.
+    #[must_use]
     pub fn clear_root_hint_subjects(mut self) -> Self {
         self.root_hint_subjects = Vec::default();
         self
@@ -112,6 +113,7 @@ impl ClientCertVerifierBuilder {
     ///
     /// If no CRLs are provided then this setting has no effect. Neither the end entity certificate
     /// or any intermediates will have revocation status checked.
+    #[must_use]
     pub const fn only_check_end_entity_revocation(mut self) -> Self {
         self.revocation_check_depth = RevocationCheckDepth::EndEntity;
         self
@@ -121,6 +123,7 @@ impl ClientCertVerifierBuilder {
     ///
     /// Clients that offer a client certificate issued by a trusted root, and clients that offer no
     /// client certificate will be allowed to connect.
+    #[must_use]
     pub const fn allow_unauthenticated(mut self) -> Self {
         self.anon_policy = AnonymousClientPolicy::Allow;
         self
@@ -134,6 +137,7 @@ impl ClientCertVerifierBuilder {
     ///
     /// If no CRLs are provided then this setting has no effect as revocation status checks
     /// are not performed.
+    #[must_use]
     pub const fn allow_unknown_revocation_status(mut self) -> Self {
         self.unknown_revocation_policy = UnknownStatusPolicy::Allow;
         self
@@ -147,6 +151,7 @@ impl ClientCertVerifierBuilder {
     ///
     /// If no CRLs are provided then this setting has no effect as revocation status checks
     /// are not performed.
+    #[must_use]
     pub const fn enforce_revocation_expiration(mut self) -> Self {
         self.revocation_expiration_policy = ExpirationPolicy::Enforce;
         self
@@ -268,6 +273,7 @@ impl WebPkiClientVerifier {
         since = "0.23.49",
         note = "use `builder_with_provider()` to specify an explicit CryptoProvider"
     )]
+    #[must_use]
     pub fn builder(roots: Arc<RootCertStore>) -> ClientCertVerifierBuilder {
         Self::builder_with_provider(roots, CryptoProvider::get_default_or_install().clone())
     }
@@ -282,6 +288,7 @@ impl WebPkiClientVerifier {
     /// The cryptography used comes from the specified [`CryptoProvider`].
     ///
     /// For more information, see the [`ClientCertVerifierBuilder`] documentation.
+    #[must_use]
     pub fn builder_with_provider(
         roots: Arc<RootCertStore>,
         provider: Arc<CryptoProvider>,
@@ -294,6 +301,7 @@ impl WebPkiClientVerifier {
     ///
     /// This is in contrast to using `WebPkiClientVerifier::builder().allow_unauthenticated().build()`,
     /// which will produce a verifier that will offer client authentication, but not require it.
+    #[must_use]
     pub fn no_client_auth() -> Arc<dyn ClientCertVerifier> {
         Arc::new(NoClientAuth {})
     }
@@ -458,7 +466,7 @@ mod tests {
     #[test]
     fn test_client_verifier_no_auth() {
         // We should be able to build a verifier that turns off client authentication.
-        WebPkiClientVerifier::no_client_auth();
+        let _verifier = WebPkiClientVerifier::no_client_auth();
     }
 
     #[test]

@@ -87,6 +87,7 @@ impl Nonce {
     ///
     /// This is `iv ^ seq` where `seq` is encoded as a 96-bit big-endian integer.
     #[inline]
+    #[must_use]
     pub fn new(iv: &Iv, seq: u64) -> Self {
         let mut seq_bytes = [0u8; NONCE_LEN];
         codec::put_u64(seq, &mut seq_bytes[4..]);
@@ -97,6 +98,7 @@ impl Nonce {
     ///
     /// The nonce is computed as the XOR between the `iv` and the 96-bit big-ending integer formed
     /// by concatenating `path_id` and `pn`.
+    #[must_use]
     pub fn for_path(path_id: u32, iv: &Iv, pn: u64) -> Self {
         let mut seq_bytes = [0u8; NONCE_LEN];
         seq_bytes[0..4].copy_from_slice(&path_id.to_be_bytes());
@@ -123,6 +125,7 @@ pub const NONCE_LEN: usize = 12;
 ///
 /// See RFC8446 s5.2 for the `additional_data` definition.
 #[inline]
+#[must_use]
 pub fn make_tls13_aad(payload_len: usize) -> [u8; 5] {
     let version = ProtocolVersion::TLSv1_2.to_array();
     [

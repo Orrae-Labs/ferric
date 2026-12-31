@@ -27,6 +27,7 @@ pub(crate) mod ticketer;
 pub(crate) mod tls13;
 
 /// A `CryptoProvider` backed by aws-lc-rs.
+#[must_use]
 pub fn default_provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: DEFAULT_CIPHER_SUITES.to_vec(),

@@ -103,10 +103,12 @@ impl Tls13ClientSessionValue {
         }
     }
 
+    #[must_use]
     pub const fn max_early_data_size(&self) -> u32 {
         self.max_early_data_size
     }
 
+    #[must_use]
     pub const fn suite(&self) -> &'static Tls13CipherSuite {
         self.suite
     }
@@ -127,6 +129,7 @@ impl Tls13ClientSessionValue {
         self.quic_params = PayloadU16::new(quic_params.to_vec());
     }
 
+    #[must_use]
     pub fn quic_params(&self) -> Vec<u8> {
         self.quic_params.0.clone()
     }

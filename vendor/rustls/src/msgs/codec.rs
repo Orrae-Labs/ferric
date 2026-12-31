@@ -19,6 +19,7 @@ pub struct Reader<'a> {
 impl<'a> Reader<'a> {
     /// Creates a new Reader of the provided `bytes` slice with
     /// the initial cursor position of zero.
+    #[must_use]
     pub const fn init(bytes: &'a [u8]) -> Self {
         Reader {
             buffer: bytes,
@@ -61,6 +62,7 @@ impl<'a> Reader<'a> {
 
     /// Used to check whether the reader has any content left
     /// after the cursor (cursor has not reached end of buffer)
+    #[must_use]
     pub const fn any_left(&self) -> bool {
         self.cursor < self.buffer.len()
     }
@@ -75,12 +77,14 @@ impl<'a> Reader<'a> {
 
     /// Returns the cursor position which is also the number
     /// of bytes that have been read from the buffer.
+    #[must_use]
     pub const fn used(&self) -> usize {
         self.cursor
     }
 
     /// Returns the number of bytes that are still able to be
     /// read (The number of remaining takes)
+    #[must_use]
     pub const fn left(&self) -> usize {
         self.buffer.len() - self.cursor
     }

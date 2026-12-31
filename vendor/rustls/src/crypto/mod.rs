@@ -182,6 +182,7 @@ impl CryptoProvider {
     /// Returns the default `CryptoProvider` for this process.
     ///
     /// This will be `None` if no default has been set yet.
+    #[must_use]
     pub fn get_default() -> Option<&'static Arc<Self>> {
         static_default::get_default()
     }
@@ -203,6 +204,7 @@ impl CryptoProvider {
     /// also TLS protocol-level recommendations made by NIST.  You should
     /// prefer to call [`ClientConfig::fips()`] or [`ServerConfig::fips()`]
     /// which take these into account.
+    #[must_use]
     pub fn fips(&self) -> bool {
         let Self {
             cipher_suites,
@@ -475,6 +477,7 @@ pub struct SharedSecret {
 
 impl SharedSecret {
     /// Returns the shared secret as a slice of bytes.
+    #[must_use]
     pub fn secret_bytes(&self) -> &[u8] {
         &self.buf
     }
