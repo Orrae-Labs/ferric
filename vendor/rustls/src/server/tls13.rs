@@ -303,8 +303,7 @@ mod client_hello {
             if client_hello
                 .preshared_key_modes
                 .as_ref()
-                .map(|offer| offer.psk_dhe)
-                .unwrap_or_default()
+                .is_some_and(|offer| offer.psk_dhe)
             {
                 // RFC 9149: if the client sent a ticket_request extension and the
                 // server has configured a max, honor the client's request.

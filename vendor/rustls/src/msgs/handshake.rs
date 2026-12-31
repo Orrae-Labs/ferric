@@ -1313,12 +1313,9 @@ impl ClientHelloPayload {
     }
 
     pub(crate) fn has_keyshare_extension_with_duplicates(&self) -> bool {
-        self.key_shares
-            .as_ref()
-            .map(|entries| {
-                has_duplicates::<_, _, u16>(entries.iter().map(|kse| u16::from(kse.group)))
-            })
-            .unwrap_or_default()
+        self.key_shares.as_ref().is_some_and(|entries| {
+            has_duplicates::<_, _, u16>(entries.iter().map(|kse| u16::from(kse.group)))
+        })
     }
 
     pub(crate) fn has_certificate_compression_extension_with_duplicates(&self) -> bool {
@@ -1951,12 +1948,7 @@ impl Codec<'_> for CertificateRequestExtensions {
             out.read_one(&mut sub, |unknown| checker.check(unknown))?;
         }
 
-        if out
-            .signature_algorithms
-            .as_ref()
-            .map(Vec::is_empty)
-            .unwrap_or_default()
-        {
+        if out.signature_algorithms.as_ref().is_some_and(Vec::is_empty) {
             return Err(InvalidMessage::NoSignatureSchemes);
         }
 
