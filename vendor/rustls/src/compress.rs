@@ -63,6 +63,9 @@ pub trait CertDecompressor: Debug + Send + Sync {
     ///
     /// `Err(DecompressionFailed)` should be returned if decompression produces more, or fewer
     /// bytes than fit in `output`, or if the `input` is in any way malformed.
+    ///
+    /// # Errors
+    /// [`DecompressionFailed`] if `input` is malformed or does not fill `output` exactly.
     fn decompress(&self, input: &[u8], output: &mut [u8]) -> Result<(), DecompressionFailed>;
 
     /// Which algorithm this decompressor handles.
@@ -91,6 +94,9 @@ pub trait CertCompressor: Debug + Send + Sync {
     /// `level` is a hint as to how much effort to expend on the compression.
     ///
     /// `Err(CompressionFailed)` may be returned for any reason.
+    ///
+    /// # Errors
+    /// [`CompressionFailed`] if the implementation cannot compress `input`.
     fn compress(
         &self,
         input: Vec<u8>,

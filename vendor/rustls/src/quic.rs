@@ -67,6 +67,9 @@ mod connection {
         /// Consume unencrypted TLS handshake data received in the given packet number `space`.
         ///
         /// See [`ConnectionCommon::read_hs_in_space()`] for more details.
+        ///
+        /// # Errors
+        /// As [`ConnectionCommon::read_hs_in_space()`].
         pub fn read_hs_in_space(&mut self, plaintext: &[u8], space: Space) -> Result<(), Error> {
             match self {
                 Self::Client(conn) => conn.read_hs_in_space(plaintext, space),
@@ -77,6 +80,9 @@ mod connection {
         /// Consume unencrypted TLS handshake data.
         ///
         /// Handshake data obtained from separate encryption levels should be supplied in separate calls.
+        ///
+        /// # Errors
+        /// Returns the error that ended the handshake.
         #[deprecated(
             since = "0.23.47",
             note = "replaced by `read_hs_in_space()` which checks handshake message alignment"
@@ -128,6 +134,10 @@ mod connection {
         ///
         /// This function fails if called prior to the handshake completing;
         /// check with [`CommonState::is_handshaking`] first.
+        ///
+        /// # Errors
+        /// Returns an error if `output` is empty or too long for the key derivation, if the
+        /// handshake is not complete, or if the connection has already failed.
         #[inline]
         pub fn export_keying_material<T: AsMut<[u8]>>(
             &self,
@@ -172,6 +182,9 @@ mod connection {
         ///
         /// This differs from `ClientConnection::new()` in that it takes an extra `params` argument,
         /// which contains the TLS-encoded transport parameters to send.
+        ///
+        /// # Errors
+        /// As [`Self::new_with_alpn`].
         pub fn new(
             config: Arc<ClientConfig>,
             quic_version: Version,
@@ -188,6 +201,9 @@ mod connection {
         }
 
         /// Make a new QUIC `ClientConnection` with custom ALPN protocols.
+        ///
+        /// # Errors
+        /// Returns an error if `config` cannot be used with QUIC or cannot start a handshake.
         pub fn new_with_alpn(
             config: Arc<ClientConfig>,
             quic_version: Version,
@@ -266,6 +282,10 @@ mod connection {
         ///
         /// This differs from `ServerConnection::new()` in that it takes an extra `params` argument,
         /// which contains the TLS-encoded transport parameters to send.
+        ///
+        /// # Errors
+        /// Returns an error if `config` cannot be used with QUIC, see
+        /// [`ServerConfig::quic_initial_suite`], or if its `max_fragment_size` is not valid.
         pub fn new(
             config: Arc<ServerConfig>,
             quic_version: Version,
@@ -388,6 +408,10 @@ mod connection {
         /// with `space` set to the packet number space the data was received in. A handshake message
         /// must not span packet number spaces, so supplying data for a different `space` while a
         /// previously supplied handshake message is incomplete is an error.
+        ///
+        /// # Errors
+        /// Returns [`PeerMisbehaved::KeyEpochWithPendingFragment`] if `space` changes within a
+        /// handshake message. Otherwise returns the error that ended the handshake.
         pub fn read_hs_in_space(&mut self, plaintext: &[u8], space: Space) -> Result<(), Error> {
             if space != self.space {
                 // Changing the packet number space must not split a handshake message.
@@ -416,6 +440,9 @@ mod connection {
         /// Consume unencrypted TLS handshake data.
         ///
         /// Handshake data obtained from separate encryption levels should be supplied in separate calls.
+        ///
+        /// # Errors
+        /// Returns the error that ended the handshake.
         #[deprecated(
             since = "0.23.47",
             note = "replaced by `read_hs_in_space()` which checks handshake message alignment"
@@ -690,6 +717,9 @@ pub trait HeaderProtectionKey: Send + Sync {
     /// [Header Protection Application]: https://datatracker.ietf.org/doc/html/rfc9001#section-5.4.1
     /// [Header Protection Sample]: https://datatracker.ietf.org/doc/html/rfc9001#section-5.4.2
     /// [Packet Number Encoding and Decoding]: https://datatracker.ietf.org/doc/html/rfc9000#section-17.1
+    ///
+    /// # Errors
+    /// Returns an error if `sample` or `packet_number` has the wrong length, as described above.
     fn encrypt_in_place(
         &self,
         sample: &[u8],
@@ -718,6 +748,9 @@ pub trait HeaderProtectionKey: Send + Sync {
     /// [Header Protection Application]: https://datatracker.ietf.org/doc/html/rfc9001#section-5.4.1
     /// [Header Protection Sample]: https://datatracker.ietf.org/doc/html/rfc9001#section-5.4.2
     /// [Packet Number Encoding and Decoding]: https://datatracker.ietf.org/doc/html/rfc9000#section-17.1
+    ///
+    /// # Errors
+    /// Returns an error if `sample` or `packet_number` has the wrong length, as described above.
     fn decrypt_in_place(
         &self,
         sample: &[u8],
@@ -738,6 +771,9 @@ pub trait PacketKey: Send + Sync {
     /// encryption succeeds.
     ///
     /// Fails if and only if the payload is longer than allowed by the cipher suite's AEAD algorithm.
+    ///
+    /// # Errors
+    /// Returns [`Error::EncryptError`] if the payload cannot be encrypted.
     fn encrypt_in_place(
         &self,
         packet_number: u64,
@@ -754,6 +790,10 @@ pub trait PacketKey: Send + Sync {
     /// Fails if and only if the payload is longer than allowed by the cipher suite's AEAD algorithm.
     ///
     /// See <https://www.ietf.org/archive/id/draft-ietf-quic-multipath-11.html#name-nonce-calculation>.
+    ///
+    /// # Errors
+    /// Returns [`Error::EncryptError`] if the payload cannot be encrypted, or if the key does
+    /// not support multipath.
     fn encrypt_in_place_for_path(
         &self,
         _path_id: u32,
@@ -771,6 +811,9 @@ pub trait PacketKey: Send + Sync {
     ///
     /// If the return value is `Ok`, the decrypted payload can be found in `payload`, up to the
     /// length found in the return value.
+    ///
+    /// # Errors
+    /// Returns [`Error::DecryptError`] if the payload does not authenticate.
     fn decrypt_in_place<'a>(
         &self,
         packet_number: u64,
@@ -788,6 +831,10 @@ pub trait PacketKey: Send + Sync {
     /// length found in the return value.
     ///
     /// See <https://www.ietf.org/archive/id/draft-ietf-quic-multipath-11.html#name-nonce-calculation>.
+    ///
+    /// # Errors
+    /// Returns [`Error::DecryptError`] if the payload does not authenticate, or if the key does
+    /// not support multipath.
     fn decrypt_in_place_for_path<'a>(
         &self,
         _path_id: u32,

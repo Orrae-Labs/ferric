@@ -170,6 +170,9 @@ pub struct WantsVersions {}
 
 impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
     /// Accept the default protocol versions: only TLS1.3.
+    ///
+    /// # Errors
+    /// As [`Self::with_protocol_versions`].
     pub fn with_safe_default_protocol_versions(
         self,
     ) -> Result<ConfigBuilder<S, WantsVerifier>, Error> {
@@ -177,6 +180,10 @@ impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
     }
 
     /// Use a specific set of protocol versions.
+    ///
+    /// # Errors
+    /// Returns [`Error::General`] if the provider has no cipher suite for `versions`, or no
+    /// key exchange group.
     pub fn with_protocol_versions(
         self,
         versions: &[&'static versions::SupportedProtocolVersion],

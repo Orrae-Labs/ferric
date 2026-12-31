@@ -66,6 +66,9 @@ impl RootCertStore {
     /// this should not be a cause for concern. Use [`RootCertStore::add_parsable_certificates`]
     /// in order to add as many valid roots as possible and to understand how many certificates
     /// have been diagnosed as malformed.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidCertificate`] if `der` cannot be used as a trust anchor.
     pub fn add(&mut self, der: CertificateDer<'_>) -> Result<(), Error> {
         self.roots.push(
             anchor_from_trusted_cert(&der)

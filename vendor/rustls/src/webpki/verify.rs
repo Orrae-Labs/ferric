@@ -21,6 +21,10 @@ use crate::verify::{DigitallySignedStruct, HandshakeSignatureValid};
 /// `intermediates` contains all certificates other than `end_entity` that
 /// were sent as part of the server's `Certificate` message. It is in the
 /// same order that the server sent them and may be empty.
+///
+/// # Errors
+/// Returns [`Error::InvalidCertificate`] or [`Error::InvalidCertRevocationList`] if no chain
+/// from `cert` to a trust anchor in `roots` can be verified.
 pub fn verify_server_cert_signed_by_trust_anchor(
     cert: &ParsedCertificate<'_>,
     roots: &RootCertStore,
@@ -42,6 +46,9 @@ pub fn verify_server_cert_signed_by_trust_anchor(
 ///
 /// Note: this only verifies the name and should be used in conjunction with more verification
 /// like [`verify_server_cert_signed_by_trust_anchor`]
+///
+/// # Errors
+/// Returns [`Error::InvalidCertificate`] if the certificate is not valid for `server_name`.
 pub fn verify_server_name(
     cert: &ParsedCertificate<'_>,
     server_name: &ServerName<'_>,
@@ -150,6 +157,10 @@ impl<'a> TryFrom<&'a CertificateDer<'a>> for ParsedCertificate<'a> {
 /// See [`WebPkiSupportedAlgorithms::mapping`] for more information.
 ///
 /// This crate does not use it: `rustls-platform-verifier` does.
+///
+/// # Errors
+/// Returns an error if `dss.scheme` is not in `supported_schemes`, `cert` cannot be parsed,
+/// or the signature does not verify.
 pub fn verify_tls12_signature(
     message: &[u8],
     cert: &CertificateDer<'_>,
@@ -190,6 +201,10 @@ pub fn verify_tls12_signature(
 /// This function verifies the `dss` signature over `message` using the subject public key from
 /// `cert`. Unlike [`verify_tls12_signature`], this function only tries the first matching scheme. See
 /// [`WebPkiSupportedAlgorithms::mapping`] for more information.
+///
+/// # Errors
+/// Returns an error if `dss.scheme` cannot be used in TLS 1.3 or is not in
+/// `supported_schemes`, `cert` cannot be parsed, or the signature does not verify.
 pub fn verify_tls13_signature(
     msg: &[u8],
     cert: &CertificateDer<'_>,
@@ -211,6 +226,10 @@ pub fn verify_tls13_signature(
 
 /// Verify a message signature using a raw public key and the first TLS 1.3 compatible
 /// supported scheme.
+///
+/// # Errors
+/// Returns an error if `dss.scheme` cannot be used in TLS 1.3 or is not in
+/// `supported_schemes`, `spki` cannot be parsed, or the signature does not verify.
 pub fn verify_tls13_signature_with_raw_key(
     msg: &[u8],
     spki: &SubjectPublicKeyInfoDer<'_>,

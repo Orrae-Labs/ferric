@@ -30,6 +30,9 @@ impl TicketRotator {
     /// is used to generate new tickets.  Tickets are accepted for no
     /// longer than twice this duration.  `generator` produces a new
     /// `ProducesTickets` implementation.
+    ///
+    /// # Errors
+    /// Returns [`Error::FailedToGetRandomBytes`] if `generator` fails.
     pub fn new(
         lifetime: u32,
         generator: fn() -> Result<Box<dyn ProducesTickets>, rand::GetRandomFailed>,

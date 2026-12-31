@@ -79,6 +79,9 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
     ///
     /// [Certificate]: https://datatracker.ietf.org/doc/html/rfc8446#section-4.4.2
     /// [`CertificateError::BadEncoding`]: crate::error::CertificateError::BadEncoding
+    ///
+    /// # Errors
+    /// Returns the reason the certificate chain or the server name is not accepted.
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -92,6 +95,9 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
     ///
     /// This is not called: TLS1.2 is not supported.  The default implementation
     /// refuses the signature.  `rustls-platform-verifier` implements this method.
+    ///
+    /// # Errors
+    /// The default returns [`PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig`].
     fn verify_tls12_signature(
         &self,
         _message: &[u8],
@@ -116,6 +122,9 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
     /// Note the ECDSA `SignatureScheme` semantics -- e.g. `SignatureScheme::ECDSA_NISTP256_SHA256`
     /// must only validate signatures using public keys on the right curve --
     /// rustls does not enforce this requirement for you.
+    ///
+    /// # Errors
+    /// Returns an error if the signature is not valid for `message` and `cert`.
     fn verify_tls13_signature(
         &self,
         message: &[u8],
@@ -205,6 +214,9 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
     ///
     /// [InvalidCertificate]: Error#variant.InvalidCertificate
     /// [BadEncoding]: crate::CertificateError#variant.BadEncoding
+    ///
+    /// # Errors
+    /// Returns the reason the client certificate chain is not accepted.
     fn verify_client_cert(
         &self,
         end_entity: &CertificateDer<'_>,
@@ -216,6 +228,9 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
     ///
     /// This is not called: TLS1.2 is not supported.  The default implementation
     /// refuses the signature.  `rustls-platform-verifier` implements this method.
+    ///
+    /// # Errors
+    /// The default returns [`PeerIncompatible::Tls12NotOfferedOrEnabled`].
     fn verify_tls12_signature(
         &self,
         _message: &[u8],
@@ -240,6 +255,9 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
     /// Note the ECDSA `SignatureScheme` semantics -- e.g. `SignatureScheme::ECDSA_NISTP256_SHA256`
     /// must only validate signatures using public keys on the right curve --
     /// rustls does not enforce this requirement for you.
+    ///
+    /// # Errors
+    /// Returns an error if the signature is not valid for `message` and `cert`.
     fn verify_tls13_signature(
         &self,
         message: &[u8],
