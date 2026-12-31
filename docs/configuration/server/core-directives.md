@@ -94,9 +94,13 @@ include "sites/*.ferric"
 
 ## Runtime
 
-`io_uring <bool>` enables `io_uring` when the system supports it. It can improve static file serving for large files and reverse proxying under very high concurrency. If initialization fails, Ferric falls back to `epoll` and logs a warning.
+`io_uring <bool>` sets whether Ferric uses `io_uring` when the system supports it. That takes Linux 6.1 or later. Compared with `epoll`, the main gain is less CPU time for reverse proxying. In our measurements on Linux 6.18, static files and HTTP/3 cost about the same with both.
 
-Default: disabled.
+Without `io_uring`, Ferric uses `epoll`. This is also so where the system forbids `io_uring`, as the default seccomp profile of Docker does. `GET /runtime` of the [admin API](#admin-api) shows what is in use. If the system supports `io_uring`, but it fails to start, Ferric logs a warning.
+
+If Ferric is killed with `SIGKILL` while it uses `io_uring`, Linux can keep its ports open for some milliseconds after the end of the process, and resets connections that arrive in that time. A normal stop closes the ports first.
+
+Default: enabled.
 
 `cpu_affinity <core_id> [<core_id> ...]` pins Ferric's primary (data plane) threads to the listed CPU cores, using 0-based IDs. This helps with asymmetric CPU cores (ASMP) and NUMA, where some cores are symmetric with each other or share a NUMA node. The thread count becomes the number of listed cores.
 
@@ -105,7 +109,7 @@ Default: all available CPU cores.
 ```ferric
 {
     runtime {
-        io_uring
+        io_uring false # use epoll
         cpu_affinity 0 1 2 3 # first 4 CPU cores
     }
 }

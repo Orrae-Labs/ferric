@@ -1035,7 +1035,11 @@ fn runtime_settings(config: &ferric_core::config::ServerConfiguration) -> Runtim
         .and_then(|d| d.children.as_ref());
 
     let mut settings = RuntimeSettings::default();
-    settings.io_uring_enabled = runtime_block.is_some_and(|c| c.get_flag("io_uring"));
+    if let Some(runtime_block) = runtime_block
+        && runtime_block.directives.contains_key("io_uring")
+    {
+        settings.io_uring_enabled = runtime_block.get_flag("io_uring");
+    }
     settings.cpu_affinity = runtime_block
         .and_then(|c| c.directives.get("cpu_affinity"))
         .and_then(|e| e.last())
@@ -1332,6 +1336,46 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    // Requirement: docs/configuration/server/core-directives.md, `io_uring`: enabled unless the
+    // configuration says otherwise.
+    #[test]
+    fn io_uring_is_enabled_unless_it_is_turned_off() {
+        use ferric_core::config::{
+            ServerConfiguration, ServerConfigurationBlock, ServerConfigurationDirectiveEntry,
+            ServerConfigurationValue,
+        };
+
+        let entry = |args, children| ServerConfigurationDirectiveEntry {
+            args,
+            children,
+            span: None,
+        };
+        let block = |name: &str, entry| ServerConfigurationBlock {
+            directives: Arc::new(std::iter::once((name.to_owned(), vec![entry])).collect()),
+            ..ServerConfigurationBlock::default()
+        };
+        let is_enabled = |global_config| {
+            let config = ServerConfiguration {
+                global_config: Arc::new(global_config),
+                ..ServerConfiguration::default()
+            };
+            runtime_settings(&config).io_uring_enabled
+        };
+        assert!(is_enabled(ServerConfigurationBlock::default()));
+        let runtime = |name, args| {
+            block(
+                "runtime",
+                entry(vec![], Some(block(name, entry(args, None)))),
+            )
+        };
+        assert!(is_enabled(runtime("cpu_affinity", vec![])));
+        assert!(is_enabled(runtime("io_uring", vec![])));
+        for value in [true, false] {
+            let args = vec![ServerConfigurationValue::Boolean(value, None)];
+            assert_eq!(is_enabled(runtime("io_uring", args)), value);
+        }
     }
 
     fn source(path: Option<&str>, params: Option<&str>, adapter: Option<&str>) -> ConfigSource {

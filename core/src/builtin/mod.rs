@@ -94,7 +94,7 @@ fn register_runtime_directives(registry: &mut crate::directives::DirectiveRegist
                 usage: "io_uring [bool]",
                 description: "This directive specifies whether `io_uring` is enabled for the \
                 primary runtime when available. If initialization fails, Ferric falls back to \
-                epoll and logs a warning. Default: disabled",
+                epoll and logs a warning. Default: enabled",
                 applicable_protocols: None,
                 global_only: true,
                 subblock_link: None,

@@ -241,7 +241,7 @@ impl Runtime {
             && primary_threads.iter().all(|thread| thread.runs_on_io_uring);
         if driver == PrimaryDriver::IoUring && !io_uring_enabled {
             log_warn!(
-                "io_uring is enabled in configuration and supported on this system, but failed \
+                "io_uring is supported on this system, but failed \
                  to initialize; at least one primary thread falls back to epoll"
             );
         }
@@ -385,16 +385,24 @@ impl PrimaryThread<'_> {
 }
 
 /// Settings for the Ferric runtime.
-#[derive(Default)]
 #[non_exhaustive]
 pub struct RuntimeSettings {
     /// Whether to enable `io_uring` on primary threads (if the kernel
     /// supports it). If initialization fails, Ferric falls back to `epoll`
-    /// and logs a warning. Default: disabled.
+    /// and logs a warning. Default: enabled.
     pub io_uring_enabled: bool,
     /// Optional CPU core identifiers to pin primary threads to.
     /// If not set, Ferric uses all available cores. Default: not set.
     pub cpu_affinity: Option<Vec<usize>>,
+}
+
+impl Default for RuntimeSettings {
+    fn default() -> Self {
+        Self {
+            io_uring_enabled: true,
+            cpu_affinity: None,
+        }
+    }
 }
 
 // FIXME: Runtime owns every primary zincio runtime, so it should own this

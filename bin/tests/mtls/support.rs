@@ -405,8 +405,21 @@ impl Drop for Ferric {
     fn drop(&mut self) {
         let _already_ended = self.child.kill();
         let _status = self.child.wait();
+        let log = self.log();
+        // With io_uring, the system closes the ports of a killed process a little later. Until
+        // then, they can take connections away from the next server.
+        let ports = log
+            .lines()
+            .filter(|line| line.contains("server listening on") && !line.contains("HTTP/3"))
+            .filter_map(|line| line.rsplit(':').next()?.trim().parse::<u16>().ok());
+        for port in ports {
+            let deadline = Instant::now() + DEADLINE;
+            while connect(port).is_ok() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
         if std::thread::panicking() {
-            eprintln!("--- {} ---\n{}", self.log.display(), self.log());
+            eprintln!("--- {} ---\n{log}", self.log.display());
         }
     }
 }
