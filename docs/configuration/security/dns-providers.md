@@ -43,7 +43,7 @@ All directives in this table are required strings with no default. All string di
 
 For Cloudflare, use a scoped API token.
 
-Ferric connects to the APIs of these providers with TLS 1.3 only.
+Ferric connects to the APIs of these providers with TLS 1.3 and [post-quantum key exchange](/docs/configuration/security/tls#post-quantum-key-exchange) only. When an API does not support both, the order of the certificate fails.
 
 Ferric finds the DNS zone of a hostname with SOA lookups through the name servers of the system, such as those in `/etc/resolv.conf`. When these lookups fail, the order fails. Bunny.net, DigitalOcean, DNSimple, OVH, Porkbun, RFC 2136 and Spaceship need this. The APIs of Cloudflare, deSEC, Google Cloud DNS and Route 53 find the zone themselves, so a private zone also works when Ferric cannot resolve it.
 

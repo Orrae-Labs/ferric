@@ -202,15 +202,18 @@ pub mod kx_group {
     };
 }
 
-/// A list of the default key exchange groups supported by this provider.
+/// The default key exchange groups of this provider, in preference order.
 ///
-/// This does not contain MLKEM768; by default MLKEM768 is only offered
-/// in hybrid with X25519.
+/// Every group uses ML-KEM (FIPS 203). `X25519MLKEM768` comes first because
+/// browsers and most TLS libraries offer it; a client sends its key share in
+/// the first `ClientHello`. Classical groups are left out, so a peer without
+/// ML-KEM fails the handshake, also for a dependency that takes the defaults.
 pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     kx_group::X25519MLKEM768,
-    kx_group::SECP384R1,
-    kx_group::X25519,
-    kx_group::SECP256R1,
+    kx_group::SECP256R1MLKEM768,
+    kx_group::SECP384R1MLKEM1024,
+    kx_group::MLKEM1024,
+    kx_group::MLKEM768,
 ];
 
 /// A list of all the key exchange groups supported by this provider.
@@ -239,6 +242,30 @@ pub(super) fn unspecified_err(e: aws_lc_rs::error::Unspecified) -> Error {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+
+    use crate::NamedGroup;
+
+    // Requirement: no TLS client or server of Ferric uses a classical key exchange, also when a
+    // dependency builds its configuration with the defaults.
+    #[test]
+    fn the_default_groups_use_ml_kem() {
+        let groups = super::default_provider().kx_groups;
+        assert!(!groups.is_empty());
+        for group in groups {
+            assert!(
+                matches!(
+                    group.name(),
+                    NamedGroup::X25519MLKEM768
+                        | NamedGroup::secp256r1MLKEM768
+                        | NamedGroup::secp384r1MLKEM1024
+                        | NamedGroup::MLKEM1024
+                        | NamedGroup::MLKEM768
+                ),
+                "{:?}",
+                group.name()
+            );
+        }
+    }
 
     #[cfg(feature = "fips")]
     #[test]

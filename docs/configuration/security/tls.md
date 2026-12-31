@@ -57,7 +57,7 @@ Ferric verifies Merkle Tree Certificates ([draft-ietf-plants-merkle-tree-certs-0
 
 ## Post-quantum key exchange
 
-Ferric uses post-quantum key exchange on every TLS connection: connections that clients make to Ferric, and connections that Ferric makes to other servers (reverse proxy backends, ACME servers, OCSP responders, OpenTelemetry collectors, forward authentication, cache purge targets and health checks). Each handshake uses ML-KEM, the key encapsulation mechanism standardized in [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), alone or combined with a classical curve. Classical-only key exchange (`x25519`, `secp256r1`, `secp384r1`) is never offered or accepted, and there is no directive that turns it back on.
+Ferric uses post-quantum key exchange on every TLS connection: connections that clients make to Ferric, and connections that Ferric makes to other servers (reverse proxy backends, ACME servers, OCSP responders, OpenTelemetry collectors, forward authentication, cache purge targets, health checks and the APIs of DNS providers). Each handshake uses ML-KEM, the key encapsulation mechanism standardized in [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), alone or combined with a classical curve. Classical-only key exchange (`x25519`, `secp256r1`, `secp384r1`) is never offered or accepted, and there is no directive that turns it back on.
 
 The ML-KEM groups exist only in TLS 1.3, so Ferric negotiates TLS 1.3 only.
 

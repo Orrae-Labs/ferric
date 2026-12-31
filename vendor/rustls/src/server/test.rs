@@ -262,6 +262,7 @@ mod tests {
                 provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
                 TLS13_AES_128_GCM_SHA256_ALT,
             ],
+            kx_groups: vec![provider::kx_group::X25519],
             ..provider::default_provider()
         };
         let config = ServerConfig::builder_with_provider(provider.into())

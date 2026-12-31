@@ -134,10 +134,11 @@ impl ServerCertVerifier for NoServerVerifier {
 #[cfg(test)]
 mod tests {
     use rustls::HandshakeKind;
+    use rustls::crypto::aws_lc_rs::DEFAULT_KX_GROUPS;
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 
     use super::*;
-    use crate::builder::{POST_QUANTUM_KX_GROUPS, PROTOCOL_VERSIONS, server_config_builder};
+    use crate::builder::{PROTOCOL_VERSIONS, server_config_builder};
 
     fn client_and_server() -> (ResumingClient, Arc<rustls::ServerConfig>) {
         client_and_server_with(&rcgen::PKCS_ECDSA_P256_SHA256)
@@ -260,7 +261,7 @@ mod tests {
         };
         assert_eq!(
             groups(&builder.crypto_provider().kx_groups),
-            groups(POST_QUANTUM_KX_GROUPS)
+            groups(DEFAULT_KX_GROUPS)
         );
         assert_eq!(PROTOCOL_VERSIONS, [&rustls::version::TLS13]);
     }

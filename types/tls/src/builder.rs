@@ -22,6 +22,7 @@ use crate::tickets::{
     load_ticket_keys, validate_ticket_keys, validate_ticket_keys_file,
 };
 
+use rustls::crypto::CryptoProvider;
 use rustls::crypto::aws_lc_rs::cipher_suite::{
     TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,
 };
@@ -29,7 +30,6 @@ use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::crypto::aws_lc_rs::kx_group::{
     MLKEM768, MLKEM1024, SECP256R1MLKEM768, SECP384R1MLKEM1024, X25519MLKEM768,
 };
-use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::server::danger::ClientCertVerifier;
 use rustls::server::{
     NoServerSessionStorage, ProducesTickets, VerifierBuilderError, WebPkiClientVerifier,
@@ -41,32 +41,15 @@ use rustls::version::TLS13;
 /// TLS 1.3 only: the ML-KEM key exchange groups exist only in TLS 1.3.
 pub static PROTOCOL_VERSIONS: &[&rustls::SupportedProtocolVersion] = &[&TLS13];
 
-/// The key exchange groups Ferric offers and accepts, in preference order.
-///
-/// Every group uses ML-KEM (FIPS 203). `X25519MLKEM768` comes first because
-/// browsers and most TLS libraries offer it; as a client, Ferric sends its key
-/// share in the first `ClientHello`. Classical-only groups are left out, so a
-/// peer without ML-KEM support fails the handshake instead of falling back.
-pub static POST_QUANTUM_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
-    X25519MLKEM768,
-    SECP256R1MLKEM768,
-    SECP384R1MLKEM1024,
-    MLKEM1024,
-    MLKEM768,
-];
-
-/// The aws-lc-rs crypto provider restricted to post-quantum key exchange.
+/// The aws-lc-rs crypto provider, whose key exchange groups all use ML-KEM.
 ///
 /// Every TLS client and server in Ferric starts from this provider. Under the
-/// `fips` feature, groups and suites that are not FIPS-approved are removed.
+/// `fips` feature, groups and suites that are not FIPS-approved are left out.
 #[must_use]
 pub fn post_quantum_provider() -> CryptoProvider {
     let mut provider = default_provider();
-    provider.kx_groups = POST_QUANTUM_KX_GROUPS.to_vec();
     provider.signature_verification_algorithms =
         with_merkle_tree_proofs(provider.signature_verification_algorithms);
-    #[cfg(feature = "fips")]
-    provider.kx_groups.retain(|group| group.fips());
     provider
 }
 
@@ -436,6 +419,7 @@ pub fn quic_server_config(
 mod tests {
     use super::*;
     use crate::config::{TlsClientAuthCaSource, UnusableCaFile};
+    use rustls::crypto::SupportedKxGroup;
     use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, X25519};
     use rustls::pki_types::pem;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};

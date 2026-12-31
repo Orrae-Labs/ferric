@@ -13,8 +13,11 @@ use std::{
 use bytes::BytesMut;
 use parking_lot::Mutex;
 use rustls::{
-    KeyLogFile, NamedGroup,
-    crypto::{CryptoProvider, aws_lc_rs::default_provider},
+    KeyLogFile,
+    crypto::{
+        CryptoProvider,
+        aws_lc_rs::{default_provider, kx_group::X25519},
+    },
     pki_types::{CertificateDer, PrivateKeyDer},
 };
 use std::assert_matches;
@@ -605,7 +608,10 @@ fn server_crypto_inner(
         )
     });
 
-    let mut config = rustls::ServerConfig::builder_with_provider(configured_provider())
+    // X25519 is for `client_config_with_small_hello`
+    let mut provider = default_provider();
+    provider.kx_groups.push(X25519);
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
         .with_no_client_auth()
@@ -641,10 +647,8 @@ pub(super) fn client_config_with_certs(certs: Vec<CertificateDer<'static>>) -> C
 pub(super) fn client_config_with_small_hello(
     cert: Option<CertificateDer<'static>>,
 ) -> ClientConfig {
-    let mut provider = (*configured_provider()).clone();
-    provider
-        .kx_groups
-        .retain(|group| group.name() == NamedGroup::X25519);
+    let mut provider = default_provider();
+    provider.kx_groups = vec![X25519];
     ClientConfig::new(Arc::new(client_crypto_with_provider(
         Arc::new(provider),
         cert.map(|cert| vec![cert]),

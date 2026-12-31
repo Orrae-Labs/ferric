@@ -399,9 +399,7 @@ fn alpn_after_hello_retry() {
     // A server without the group the client sent a key share for asks for a new
     // ClientHello, and picks the protocol only from that one
     let mut provider = default_provider();
-    provider
-        .kx_groups
-        .retain(|group| group.name() == rustls::NamedGroup::secp256r1);
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::SECP256R1MLKEM768];
     let key = PrivatePkcs8KeyDer::from(CERTIFIED_KEY.signing_key.serialize_der());
     let cert = CERTIFIED_KEY.cert.der().clone();
     let mut crypto = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
