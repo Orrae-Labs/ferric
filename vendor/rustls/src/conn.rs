@@ -740,7 +740,7 @@ impl<Data> ConnectionCommon<Data> {
                 self.deframer_buffer.discard(buffer_progress.take_discard());
                 Ok(Some(msg))
             }
-            Some(Err(err)) => Err(self.send_fatal_alert(AlertDescription::DecodeError, err)),
+            Some(Err(err)) => Err(self.send_fatal_alert(AlertDescription::from(err), err)),
             None => Ok(None),
         }
     }

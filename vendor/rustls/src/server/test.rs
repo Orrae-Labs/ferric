@@ -8,7 +8,9 @@ use crate::msgs::handshake::{
     Random, ServerNamePayload, SessionId, SupportedProtocolVersions,
 };
 use crate::msgs::message::{Message, MessagePayload};
-use crate::{CommonState, Error, PeerIncompatible, PeerMisbehaved, ProtocolVersion, Side};
+use crate::{
+    CommonState, Error, InvalidMessage, PeerIncompatible, PeerMisbehaved, ProtocolVersion, Side,
+};
 
 #[test]
 fn null_compression_required() {
@@ -75,7 +77,9 @@ mod tests {
     use crate::msgs::persist;
     use crate::pki_types::pem::PemObject;
     use crate::pki_types::{CertificateDer, PrivateKeyDer};
-    use crate::server::{AlwaysResolvesServerRawPublicKeys, ServerConfig, ServerConnection};
+    use crate::server::{
+        Acceptor, AlwaysResolvesServerRawPublicKeys, ServerConfig, ServerConnection,
+    };
     use crate::sign::CertifiedKey;
     use crate::tls13::key_schedule::KeyScheduleEarly;
     use crate::{CipherSuiteCommon, SupportedCipherSuite, Tls13CipherSuite, version};
@@ -114,6 +118,44 @@ mod tests {
             hello.extensions.supported_versions = None;
             assert_refused_for_version(&encode(hello), reason);
         }
+    }
+
+    /// RFC 8446 section 4.2: "There MUST NOT be more than one extension of the same type". The
+    /// alert is the same with and without an `Acceptor`.
+    #[test]
+    fn repeated_extensions_are_refused_with_illegal_parameter() {
+        const UNKNOWN: &[u8] = &[0x70, 0x01, 0, 0];
+        let mut message = encode(minimal_client_hello());
+        message.extend([UNKNOWN, UNKNOWN].concat());
+        // the lengths of the record, of the message, and of the extensions, which are last
+        let extensions_len = 5 + 4 + 2 + 32 + 1 + 2 + 2 * 2 + 1 + 1;
+        for position in [3, 7, extensions_len] {
+            let length = message.get_mut(position..position + 2).unwrap();
+            let longer = u16::from_be_bytes([length[0], length[1]]) + 8;
+            length.copy_from_slice(&longer.to_be_bytes());
+        }
+
+        let error = Error::from(InvalidMessage::DuplicateExtension(0x7001));
+        let alert = [
+            u8::from(ContentType::Alert),
+            0x03,
+            0x03,
+            0x00,
+            0x02,
+            u8::from(AlertLevel::Fatal),
+            u8::from(AlertDescription::IllegalParameter),
+        ];
+        let (result, sent) = answer_to_client_hello(&message);
+        assert_eq!(result.unwrap_err(), error);
+        assert_eq!(sent, alert);
+
+        let mut acceptor = Acceptor::default();
+        acceptor.read_tls(&mut message.as_slice()).unwrap();
+        let (actual, mut accepted_alert) = acceptor.accept().unwrap_err();
+        assert_eq!(actual, error);
+        let mut sent = Vec::new();
+        accepted_alert.write_all(&mut sent).unwrap();
+        assert_eq!(sent, alert);
     }
 
     fn assert_refused_for_version(hello: &[u8], reason: PeerIncompatible) {
