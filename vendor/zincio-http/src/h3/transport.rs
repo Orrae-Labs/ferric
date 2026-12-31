@@ -23,6 +23,7 @@
 //! boxing adds no meaningful cost.
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -77,6 +78,16 @@ pub trait SendStream: Unpin + Send {
     /// error `code` (RFC 9114 error codes), discarding buffered data.
     fn poll_reset(&mut self, cx: &mut Context<'_>, code: u64) -> Poll<Result<(), TransportError>>;
 
+    /// Polls to reset the sending side like [`poll_reset`](Self::poll_reset), but
+    /// still delivers the first `reliable_size` bytes of the stream if the transport
+    /// can (`RESET_STREAM_AT`).
+    fn poll_reset_at(
+        &mut self,
+        cx: &mut Context<'_>,
+        code: u64,
+        reliable_size: u64,
+    ) -> Poll<Result<(), TransportError>>;
+
     /// Polls to stop the peer from sending on the stream (`STOP_SENDING`)
     /// with an application error `code`.
     fn poll_stop_sending(
@@ -116,6 +127,34 @@ pub trait OpenRequests: Send + Sync {
 pub type OpeningRequest =
     Pin<Box<dyn Future<Output = Result<Box<dyn BidiStream>, TransportError>> + Send>>;
 
+/// An operation of a [`WebTransport`] connection.
+type Operation<T> = Pin<Box<dyn Future<Output = Result<T, TransportError>> + Send>>;
+
+/// A datagram that [`WebTransport::read_datagram`] waits for.
+pub type ReadingDatagram = Pin<Box<dyn Future<Output = Result<Bytes, TransportError>> + Send>>;
+
+/// What WebTransport needs of a QUIC connection besides HTTP/3
+/// (draft-ietf-webtrans-http3-17 Section 3.1).
+pub trait WebTransport: Send + Sync {
+    /// Whether both sides support datagrams.
+    fn has_datagrams(&self) -> bool;
+
+    /// Whether both sides support `RESET_STREAM_AT`.
+    fn has_reliable_resets(&self) -> bool;
+
+    /// Opens a bidirectional stream as soon as the peer allows one.
+    fn open_bidi(&self) -> Operation<Box<dyn BidiStream>>;
+
+    /// Opens a unidirectional stream as soon as the peer allows one.
+    fn open_uni(&self) -> Operation<Box<dyn UniStream>>;
+
+    /// Sends a datagram, which can get lost.
+    fn send_datagram(&self, datagram: Bytes);
+
+    /// Waits for the next datagram of the peer.
+    fn read_datagram(&self) -> ReadingDatagram;
+}
+
 /// Accepts inbound streams.
 ///
 /// Inbound streams must not be accepted out of order: the HTTP/3 layer
@@ -154,6 +193,11 @@ pub trait Connection: OpenStreams + Accept {
     /// against this: a connection must not be timed out before its
     /// handshake completes.
     fn is_handshake_complete(&self) -> bool;
+
+    /// What WebTransport needs of this connection, if the adapter has it.
+    fn webtransport(&self) -> Option<Arc<dyn WebTransport>> {
+        None
+    }
 
     /// Polls to shut down the connection gracefully with an application
     /// error `code`, allowing in-flight streams to drain.
@@ -228,6 +272,15 @@ mod tests {
         }
 
         #[inline]
+        fn poll_reset_at(
+            &mut self,
+            cx: &mut std::task::Context<'_>,
+            code: u64,
+            _reliable_size: u64,
+        ) -> std::task::Poll<Result<(), crate::h3::error::TransportError>> {
+            self.poll_reset(cx, code)
+        }
+
         fn poll_stop_sending(
             &mut self,
             _cx: &mut Context<'_>,

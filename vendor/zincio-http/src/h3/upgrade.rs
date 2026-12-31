@@ -52,6 +52,8 @@ pub(super) struct Tunnel {
     closed: oneshot::AsyncReceiver<()>,
     /// Final once the application has let go of the tunnel.
     is_aborted: Arc<AtomicBool>,
+    /// Final then as well. The reset then says so.
+    is_malformed: Arc<AtomicBool>,
     /// How the stream is reset if the application aborts the tunnel.
     abort_error: H3Error,
     /// Cancelled once the client has cancelled the tunnel, or is gone.
@@ -68,6 +70,7 @@ pub(super) fn pair(
     let (writer, output) = upgrade_channel();
     let (open, closed) = oneshot::async_channel();
     let is_aborted = Arc::new(AtomicBool::new(false));
+    let is_malformed = Arc::new(AtomicBool::new(false));
     let client_left = CancellationToken::new();
     let upgraded = H3Upgraded {
         stream,
@@ -79,11 +82,17 @@ pub(super) fn pair(
         _open: open,
     };
     (
-        Upgraded::of_http3_stream(upgraded, Arc::clone(&is_aborted), client_left.clone()),
+        Upgraded::of_http3_stream(
+            upgraded,
+            Arc::clone(&is_aborted),
+            Arc::clone(&is_malformed),
+            client_left.clone(),
+        ),
         Tunnel {
             output,
             closed,
             is_aborted,
+            is_malformed,
             abort_error,
             client_left,
         },
@@ -132,6 +141,7 @@ impl Tunnel {
             mut output,
             closed,
             is_aborted,
+            is_malformed,
             abort_error,
             client_left,
         } = self;
@@ -181,10 +191,12 @@ impl Tunnel {
 
         let is_cancelled = client_left.is_cancelled();
         let is_aborted = is_aborted.load(Ordering::Acquire);
-        let error = if is_aborted && !is_cancelled {
-            abort_error
-        } else {
+        let error = if !is_aborted || is_cancelled {
             H3Error::RequestCancelled
+        } else if is_malformed.load(Ordering::Acquire) {
+            H3Error::Message
+        } else {
+            abort_error
         };
         if is_aborted || is_cancelled {
             reset(stream, error).await;

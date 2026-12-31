@@ -104,6 +104,15 @@ impl crate::h3::transport::SendStream for MockBidi {
     }
 
     #[inline]
+    fn poll_reset_at(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        code: u64,
+        _reliable_size: u64,
+    ) -> std::task::Poll<Result<(), crate::h3::error::TransportError>> {
+        self.poll_reset(cx, code)
+    }
+
     fn poll_stop_sending(
         &mut self,
         _cx: &mut Context<'_>,

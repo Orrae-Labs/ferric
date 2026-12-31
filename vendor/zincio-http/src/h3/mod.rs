@@ -22,6 +22,7 @@ mod settings;
 mod stream;
 pub mod transport;
 mod upgrade;
+mod webtransport;
 
 pub use client::{
     Http3Client, Http3ClientDriver, Http3ClientError, Http3ClientOptions, Http3Readiness,
@@ -33,8 +34,13 @@ pub use frame::{
     Settings,
 };
 pub use options::*;
+pub use webtransport::{
+    WEBTRANSPORT_PROTOCOL, WebTransport, WebTransportOffer, WebTransportStream,
+    WebTransportStreamKind, is_webtransport,
+};
 
 use std::{
+    ops::ControlFlow,
     pin::Pin,
     rc::Rc,
     sync::{
@@ -62,6 +68,7 @@ use crate::{
         control::{ControlEvent, ControlStreams},
         date::DateCache,
         stream::{RequestStream, SharedCodecs, StreamError},
+        webtransport::{Refusal, Sessions, StartedStream, Version},
     },
 };
 
@@ -529,6 +536,8 @@ struct RequestContext<F> {
     send_date_header: bool,
     header_read_timeout: Option<std::time::Duration>,
     write_timeout: Option<std::time::Duration>,
+    /// The WebTransport sessions, if they are allowed.
+    sessions: Option<Arc<Sessions>>,
 }
 
 /// One accepted request stream, driven to its end by its own task.
@@ -597,6 +606,21 @@ enum HandlerEvent<R> {
 }
 
 impl<F> Exchange<F> {
+    fn new(
+        stream: Box<dyn transport::BidiStream>,
+        shared: Arc<SharedCodecs>,
+        enable_connect: bool,
+        context: Rc<RequestContext<F>>,
+    ) -> Self {
+        let stream_id = stream.id();
+        let stream = RequestStream::new(stream, shared, enable_connect);
+        Self {
+            stream: Arc::new(parking_lot::Mutex::new(stream)),
+            stream_id,
+            context,
+        }
+    }
+
     /// Tells the application about a failure of the stream.
     #[inline]
     fn report(&self, error: impl std::fmt::Display) {
@@ -642,6 +666,57 @@ impl<F> Exchange<F> {
             Err(error) => {
                 self.end_unread_request(&error).await;
                 None
+            }
+        }
+    }
+
+    /// Begins the session that the request asks for, which goes into its extensions. Breaks
+    /// off if the request was rejected.
+    #[expect(
+        clippy::future_not_send,
+        reason = "a connection stays on the thread that accepted it, so its stream and handler need not be `Send`"
+    )]
+    async fn begin_session(
+        &self,
+        request: &mut Request<()>,
+        cancellation: &mut Cancellation<'_>,
+    ) -> ControlFlow<(), Option<Version>> {
+        let Some(sessions) = &self.context.sessions else {
+            return ControlFlow::Continue(None);
+        };
+        let protocol = request.extensions().get::<Protocol>();
+        let version = protocol.and_then(|protocol| Version::from_protocol(protocol.as_str()));
+        let Some(version) = version else {
+            return ControlFlow::Continue(None);
+        };
+        // The request can overtake the settings of the client.
+        let mut settings = std::pin::pin!(sessions.wait_for_settings());
+        let settings = std::future::poll_fn(|cx| {
+            if cancellation.poll(cx).is_ready() {
+                return Poll::Ready(());
+            }
+            settings.as_mut().poll(cx)
+        });
+        if let Some(timeout) = self.context.header_read_timeout {
+            let _too_late = zincio::time::timeout(timeout, settings).await;
+        } else {
+            settings.await;
+        }
+        match sessions.begin(self.stream_id, version) {
+            Ok(session) => {
+                request
+                    .extensions_mut()
+                    .insert(WebTransportOffer::new(session));
+                ControlFlow::Continue(Some(version))
+            }
+            Err(refusal) => {
+                self.report(refusal);
+                let code = match refusal {
+                    Refusal::Busy => H3_REQUEST_REJECTED,
+                    Refusal::Unsupported => H3Error::Message.code(),
+                };
+                self.reject(code).await;
+                ControlFlow::Break(())
             }
         }
     }
@@ -820,13 +895,17 @@ where
     /// Drives the stream to its end.
     async fn run(self) {
         let mut cancellation = Cancellation::new(&self.stream);
-        let Some(request) = self.read_request(&mut cancellation).await else {
+        let Some(mut request) = self.read_request(&mut cancellation).await else {
+            return;
+        };
+        let session = self.begin_session(&mut request, &mut cancellation).await;
+        let ControlFlow::Continue(session) = session else {
             return;
         };
 
         let mut write_limit = WriteLimit::new(self.context.write_timeout);
         let served = {
-            let mut serving = std::pin::pin!(self.serve(request));
+            let mut serving = std::pin::pin!(self.serve(request, session));
             std::future::poll_fn(|cx| {
                 // The cancellation goes first, so that the handler does not make an
                 // answer of the end of the request body that comes with it.
@@ -876,8 +955,8 @@ where
 
     /// Runs the request handler and writes its response. Dropping the future
     /// cancels both.
-    async fn serve(&self, request: Request<()>) -> Served {
-        match self.respond(request).await {
+    async fn serve(&self, request: Request<()>, session: Option<Version>) -> Served {
+        match self.respond(request, session).await {
             Ok(Some(tunnel)) => return Served::Tunnel(tunnel),
             Ok(None) => {}
             Err(error) => {
@@ -898,6 +977,7 @@ where
     async fn respond(
         &self,
         request: Request<()>,
+        session: Option<Version>,
     ) -> Result<Option<upgrade::Tunnel>, ResponseError> {
         let is_head = request.method() == http::Method::HEAD;
         let (request, mut continue_response, mut interim, tunnel_offer) = self.prepare(request);
@@ -924,7 +1004,12 @@ where
         };
         let has_content =
             !is_head && !is_without_content(status) && !response.body().is_end_stream();
-        let (head, body) = response.into_parts();
+        let (mut head, body) = response.into_parts();
+        if let Some(version) = session
+            && status.is_success()
+        {
+            version.select(&mut head.headers);
+        }
         send_response(&self.stream, status, &head.headers)
             .await
             .map_err(ResponseError::Write)?;
@@ -1144,9 +1229,10 @@ where
         conn: C,
         options: &Http3Options,
         cancel_token: Option<CancellationToken>,
-        context: RequestContext<F>,
+        mut context: RequestContext<F>,
     ) -> Self {
-        let controls = ControlStreams::new(Role::Server, options.local_settings.clone());
+        let mut controls = ControlStreams::new(Role::Server, options.local_settings.clone());
+        context.sessions = controls.allow_sessions(&conn, &context.conn_state);
         Self {
             ongoing: FuturesUnordered::new(),
             accept_timeout: options.accept_timeout,
@@ -1349,12 +1435,19 @@ where
             {
                 timer.reset(Instant::now() + timeout);
             }
-            if self.shutdown
+            let is_too_late = self.shutdown
                 && self
                     .controls
                     .goaway_sent()
-                    .is_none_or(|goaway| id >= goaway)
-            {
+                    .is_none_or(|goaway| id >= goaway);
+            if let Some(sessions) = &self.context.sessions {
+                self.classify(stream, Arc::clone(sessions), is_too_late);
+                if !is_too_late {
+                    self.next_request_id = self.next_request_id.max(id.saturating_add(4));
+                }
+                continue;
+            }
+            if is_too_late {
                 self.reject_request(stream, cx);
                 continue;
             }
@@ -1363,20 +1456,58 @@ where
             self.next_request_id = self.next_request_id.max(id.saturating_add(4));
             let (end_tx, end_rx) = oneshot::async_channel();
             self.ongoing.push(end_rx);
-            let exchange = Exchange {
-                stream: Arc::new(parking_lot::Mutex::new(RequestStream::new(
-                    stream,
-                    self.shared.clone(),
-                    self.enable_connect,
-                ))),
-                stream_id: id,
-                context: Rc::clone(&self.context),
-            };
+            let exchange = Exchange::new(
+                stream,
+                Arc::clone(&self.shared),
+                self.enable_connect,
+                Rc::clone(&self.context),
+            );
             zincio::spawn(async move {
                 let _end = end_tx;
                 exchange.run().await;
             });
         }
+    }
+
+    /// Serves the stream if it is a request, or gives it to its WebTransport session.
+    /// A request that comes too late is rejected, but the streams of an open session are
+    /// welcome after a GOAWAY, too (draft-ietf-webtrans-http3-17 Section 4.7).
+    fn classify(
+        &self,
+        stream: Box<dyn transport::BidiStream>,
+        sessions: Arc<Sessions>,
+        is_too_late: bool,
+    ) {
+        let (end_tx, end_rx) = oneshot::async_channel();
+        self.ongoing.push(end_rx);
+        let context = Rc::clone(&self.context);
+        let shared = Arc::clone(&self.shared);
+        let enable_connect = self.enable_connect;
+        zincio::spawn(async move {
+            let _end = end_tx;
+            let mut stream = StartedStream::new(stream);
+            let is_request = if let Some(timeout) = context.header_read_timeout {
+                zincio::time::timeout(timeout, stream.is_request())
+                    .await
+                    .ok()
+            } else {
+                Some(stream.is_request().await)
+            };
+            if is_request == Some(false) {
+                let (stream, unread) = stream.into_parts();
+                sessions.add_bidi(stream, unread, false);
+                return;
+            }
+            let exchange = Exchange::new(Box::new(stream), shared, enable_connect, context);
+            if is_too_late {
+                exchange.reject(H3_REQUEST_REJECTED).await;
+            } else if is_request.is_none() {
+                exchange.report("stream header read timeout");
+                exchange.reject(H3_REQUEST_REJECTED).await;
+            } else {
+                exchange.run().await;
+            }
+        });
     }
 
     /// Drives the connection to its end.
@@ -1495,6 +1626,7 @@ where
             send_date_header: options.send_date_header,
             header_read_timeout: options.header_read_timeout,
             write_timeout: options.write_timeout,
+            sessions: None,
         };
         let mut driver = Driver::new(conn, &options, cancel_token, context);
         match std::future::poll_fn(|cx| driver.poll_start(cx)).await {

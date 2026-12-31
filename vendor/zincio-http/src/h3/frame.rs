@@ -36,6 +36,8 @@ use std::collections::VecDeque;
 use bytes::{BufMut, Bytes, BytesMut};
 use rustc_hash::FxHashMap;
 
+use crate::h3::webtransport::WEBTRANSPORT_SIGNAL;
+
 /// The largest value a QUIC variable-length integer can carry.
 pub(super) const MAX_VARINT: u64 = (1 << 62) - 1;
 
@@ -96,6 +98,12 @@ pub(super) const SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x7;
 ///
 /// Consumed by the control-stream driver when interpreting peer SETTINGS.
 pub(super) const SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x8;
+/// `SETTINGS_H3_DATAGRAM` (RFC 9297 Section 2.1.1).
+pub(super) const SETTINGS_H3_DATAGRAM: u64 = 0x33;
+/// `SETTINGS_WT_ENABLED` (draft-ietf-webtrans-http3-17 Section 9.2).
+pub(super) const SETTINGS_WT_ENABLED: u64 = 0x20b8_933b;
+/// `SETTINGS_ENABLE_WEBTRANSPORT` (draft-ietf-webtrans-http3-02 Section 8.2).
+pub(super) const SETTINGS_ENABLE_WEBTRANSPORT: u64 = 0x2b60_3742;
 
 /// A single SETTINGS parameter: `(identifier, value)`.
 pub(super) type Setting = (u64, u64);
@@ -339,6 +347,8 @@ pub struct FrameDecoder {
     /// `SETTINGS_MAX_FIELD_SECTION_SIZE` (an encoded field section is not
     /// larger than the decoded one it counts). `None`: [`MAX_FRAME_PAYLOAD`].
     max_field_section: Option<u64>,
+    /// Whether the type of [`WEBTRANSPORT_SIGNAL`] is an error.
+    refuses_webtransport_signal: bool,
 }
 
 impl FrameDecoder {
@@ -358,6 +368,12 @@ impl FrameDecoder {
             max_field_section: max,
             ..Self::default()
         }
+    }
+
+    /// Refuses the signal of a WebTransport stream, which is no frame and can only be
+    /// the start of a stream (draft-ietf-webtrans-http3-17 Section 4.3).
+    pub(super) const fn refuse_webtransport_signal(&mut self) {
+        self.refuses_webtransport_signal = true;
     }
 
     /// Appends received bytes to the input buffer.
@@ -455,7 +471,8 @@ impl FrameDecoder {
             let Some((ty, type_len)) = self.parse_varint_at(0) else {
                 return Ok(None);
             };
-            if matches!(ty, 0x02 | 0x06 | 0x08 | 0x09) {
+            let is_misplaced_signal = self.refuses_webtransport_signal && ty == WEBTRANSPORT_SIGNAL;
+            if is_misplaced_signal || matches!(ty, 0x02 | 0x06 | 0x08 | 0x09) {
                 return Err(FrameError::Unexpected(ty));
             }
             if let Some(known) = FrameType::from_code(ty) {

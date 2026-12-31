@@ -12,8 +12,9 @@
 //! which identifiers the peer sent.
 
 use crate::h3::frame::{
-    SETTINGS_ENABLE_CONNECT_PROTOCOL, SETTINGS_MAX_FIELD_SECTION_SIZE,
-    SETTINGS_QPACK_BLOCKED_STREAMS, SETTINGS_QPACK_MAX_TABLE_CAPACITY, Settings as FrameSettings,
+    SETTINGS_ENABLE_CONNECT_PROTOCOL, SETTINGS_ENABLE_WEBTRANSPORT, SETTINGS_H3_DATAGRAM,
+    SETTINGS_MAX_FIELD_SECTION_SIZE, SETTINGS_QPACK_BLOCKED_STREAMS,
+    SETTINGS_QPACK_MAX_TABLE_CAPACITY, SETTINGS_WT_ENABLED, Settings as FrameSettings,
 };
 
 /// The peer's settings as negotiated by its SETTINGS frame, with the
@@ -27,6 +28,17 @@ pub(super) struct PeerSettings {
     max_field_section_size: Option<u64>,
     qpack_blocked_streams: u64,
     enable_connect_protocol: bool,
+    datagrams: bool,
+    webtransport: WebTransportVersions,
+}
+
+/// Versions of WebTransport that a side supports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) struct WebTransportVersions {
+    /// draft-ietf-webtrans-http3-17
+    pub draft17: bool,
+    /// draft-ietf-webtrans-http3-02
+    pub draft02: bool,
 }
 
 impl PeerSettings {
@@ -58,6 +70,26 @@ impl PeerSettings {
         self.enable_connect_protocol
     }
 
+    /// Whether the peer takes HTTP datagrams (RFC 9297 Section 2.1.1).
+    pub(super) const fn datagrams(&self) -> bool {
+        self.datagrams
+    }
+
+    /// What the peer supports of WebTransport (Section 3.1 of each draft).
+    pub(super) const fn webtransport(&self) -> WebTransportVersions {
+        self.webtransport
+    }
+
+    /// Whether a switch has a value that it cannot have (RFC 9297 Section 2.1.1, and
+    /// Section 3.1 of draft-ietf-webtrans-http3-17 and draft-ietf-webtrans-http3-02).
+    /// Without WebTransport, its settings are unknown ones, whose value does not matter.
+    pub(super) fn has_invalid_switch(settings: &FrameSettings, webtransport: bool) -> bool {
+        let is_invalid = |id| settings.get(id).is_some_and(|value| value > 1);
+        is_invalid(SETTINGS_H3_DATAGRAM)
+            || webtransport
+                && (is_invalid(SETTINGS_WT_ENABLED) || is_invalid(SETTINGS_ENABLE_WEBTRANSPORT))
+    }
+
     /// Overlays the values of a received SETTINGS frame onto these
     /// settings. Unknown identifiers are ignored (their grease handling is
     /// the frame codec's); known ones replace the previous values.
@@ -69,6 +101,9 @@ impl PeerSettings {
                 SETTINGS_MAX_FIELD_SECTION_SIZE => self.max_field_section_size = Some(value),
                 SETTINGS_QPACK_BLOCKED_STREAMS => self.qpack_blocked_streams = value,
                 SETTINGS_ENABLE_CONNECT_PROTOCOL => self.enable_connect_protocol = value != 0,
+                SETTINGS_H3_DATAGRAM => self.datagrams = value == 1,
+                SETTINGS_WT_ENABLED => self.webtransport.draft17 = value == 1,
+                SETTINGS_ENABLE_WEBTRANSPORT => self.webtransport.draft02 = value == 1,
                 _ => {}
             }
         }
@@ -94,6 +129,9 @@ pub(super) struct LocalSettings {
     pub max_field_section_size: Option<u64>,
     /// `SETTINGS_ENABLE_CONNECT_PROTOCOL`.
     pub enable_connect_protocol: bool,
+    /// `SETTINGS_WT_ENABLED`, `SETTINGS_ENABLE_WEBTRANSPORT` and `SETTINGS_H3_DATAGRAM`. While WebTransport is a draft,
+    /// clients send the former, too (draft-ietf-webtrans-http3-17 Section 7.1).
+    pub webtransport: bool,
 }
 
 impl Default for LocalSettings {
@@ -104,6 +142,7 @@ impl Default for LocalSettings {
             qpack_blocked_streams: 0,
             max_field_section_size: Some(65_536),
             enable_connect_protocol: false,
+            webtransport: false,
         }
     }
 }
@@ -131,6 +170,11 @@ impl LocalSettings {
         }
         if self.enable_connect_protocol {
             frame.insert(SETTINGS_ENABLE_CONNECT_PROTOCOL, 1);
+        }
+        if self.webtransport {
+            frame.insert(SETTINGS_H3_DATAGRAM, 1);
+            frame.insert(SETTINGS_WT_ENABLED, 1);
+            frame.insert(SETTINGS_ENABLE_WEBTRANSPORT, 1);
         }
         frame.insert(0x21, 0); // reserved identifier (0x1f * 0 + 0x21)
         frame
@@ -174,6 +218,22 @@ mod tests {
         assert_eq!(peer.qpack_blocked_streams(), 16);
     }
 
+    // Requirement: a switch other than 0 or 1 is an error (RFC 9297 Section 2.1.1), but unknown
+    // settings are ignored (RFC 9114 Section 7.2.4), such as those of a feature that is off.
+    #[test]
+    fn webtransport_settings_only_matter_with_webtransport() {
+        for (id, without) in [
+            (SETTINGS_H3_DATAGRAM, true),
+            (SETTINGS_WT_ENABLED, false),
+            (SETTINGS_ENABLE_WEBTRANSPORT, false),
+        ] {
+            let mut frame = FrameSettings::new();
+            frame.insert(id, 2);
+            assert!(PeerSettings::has_invalid_switch(&frame, true));
+            assert_eq!(PeerSettings::has_invalid_switch(&frame, false), without);
+        }
+    }
+
     #[test]
     fn local_settings_round_trip_through_frame() {
         let local = LocalSettings {
@@ -181,6 +241,7 @@ mod tests {
             qpack_blocked_streams: 16,
             max_field_section_size: Some(100),
             enable_connect_protocol: true,
+            webtransport: true,
         };
         let mut peer = PeerSettings::default();
         peer.apply(&local.to_frame());
@@ -189,6 +250,12 @@ mod tests {
         assert_eq!(peer.qpack_blocked_streams(), 16);
         assert_eq!(peer.max_field_section_size(), Some(100));
         assert!(peer.enable_connect_protocol);
+        assert!(peer.datagrams);
+        let both = WebTransportVersions {
+            draft17: true,
+            draft02: true,
+        };
+        assert_eq!(peer.webtransport, both);
     }
 
     #[test]

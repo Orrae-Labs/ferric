@@ -40,6 +40,7 @@ use std::task::{Context, Poll};
 
 use bytes::{Bytes, BytesMut};
 use futures_util::ready;
+use parking_lot::Mutex;
 
 use crate::h3::error::{H3Error, TransportError};
 use crate::h3::frame::{self, Frame, FrameDecoder, FrameError, FrameType, WholeFrame};
@@ -47,7 +48,8 @@ use crate::h3::qpack::{Encoder, QpackError};
 use crate::h3::settings::{LocalSettings, PeerSettings};
 use crate::h3::stream::SharedCodecs;
 use crate::h3::transport::{Connection, UniStream};
-use crate::h3::{Role, is_request_stream};
+use crate::h3::webtransport::{STREAM_TYPE_WEBTRANSPORT, Sessions};
+use crate::h3::{ConnResetState, Role, is_request_stream};
 
 /// Uni stream type: control stream (RFC 9114 Section 6.2.1).
 pub(super) const STREAM_TYPE_CONTROL: u64 = 0x0;
@@ -245,6 +247,9 @@ pub(super) struct ControlStreams {
     // replaced when the peer's SETTINGS bound its table.
     shared: Arc<SharedCodecs>,
 
+    /// Where the streams of WebTransport sessions go, if they are allowed.
+    sessions: Option<Arc<Sessions>>,
+
     settings_received: bool,
     max_push_id: Option<u64>,
     goaway_sent: Option<u64>,
@@ -275,12 +280,33 @@ impl ControlStreams {
             in_decoder: None,
             pending_uni: None,
             shared,
+            sessions: None,
             settings_received: false,
             max_push_id: None,
             goaway_sent: None,
             goaway_received: None,
             events: VecDeque::new(),
         }
+    }
+
+    /// Allows WebTransport sessions, if the settings offer them and the connection can
+    /// have them.
+    pub(super) fn allow_sessions(
+        &mut self,
+        conn: &dyn Connection,
+        conn_state: &Arc<Mutex<ConnResetState>>,
+    ) -> Option<Arc<Sessions>> {
+        if self.local.webtransport {
+            self.sessions = conn.webtransport().map(|transport| {
+                Sessions::new(
+                    transport,
+                    Arc::clone(conn_state),
+                    Arc::clone(&self.shared),
+                    self.role,
+                )
+            });
+        }
+        self.sessions.clone()
     }
 
     /// The QPACK codecs shared with the connection's request streams.
@@ -684,12 +710,18 @@ impl ControlStreams {
         };
         let leftover = pending.buf.split_off(used);
         let stream = pending.stream;
+        if ty == STREAM_TYPE_WEBTRANSPORT
+            && let Some(sessions) = &self.sessions
+        {
+            sessions.add_uni(stream, leftover);
+            return Poll::Ready(Ok(()));
+        }
         match ty {
             STREAM_TYPE_CONTROL => {
                 if self.in_control.is_some() {
                     return Poll::Ready(Err(ControlError::StreamCreation));
                 }
-                let mut decoder = FrameDecoder::new();
+                let mut decoder = self.shared.frame_decoder();
                 decoder.extend(leftover.freeze());
                 self.in_control = Some(PeerControl { stream, decoder });
             }
@@ -742,7 +774,13 @@ impl ControlStreams {
                     return Err(ControlError::FrameUnexpected);
                 }
                 self.settings_received = true;
+                if PeerSettings::has_invalid_switch(&settings, self.local.webtransport) {
+                    return Err(ControlError::Settings);
+                }
                 self.peer.apply(&settings);
+                if let Some(sessions) = &self.sessions {
+                    sessions.apply_settings(&self.peer);
+                }
                 {
                     *self.shared.encoder.lock() = Encoder::with_max_blocked(
                         self.peer.qpack_max_table_capacity(),

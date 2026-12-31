@@ -28,6 +28,7 @@
 use std::{
     future::Future,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -126,6 +127,39 @@ impl OpenRequests for RequestOpener {
     }
 }
 
+impl transport::WebTransport for RequestOpener {
+    fn has_datagrams(&self) -> bool {
+        self.0.max_datagram_size().is_some()
+    }
+
+    fn has_reliable_resets(&self) -> bool {
+        self.0.peer_supports_reset_at()
+    }
+
+    fn open_bidi(&self) -> OpeningRequest {
+        self.open()
+    }
+
+    fn open_uni(&self) -> BoxFuture<Result<Box<dyn UniStreamTrait>, TransportError>> {
+        let conn = self.0.clone();
+        Box::pin(async move {
+            let stream = conn.open_uni().await.map_err(map_connection_error)?;
+            let stream: Box<dyn UniStreamTrait> = Box::new(UniStream::Send(Send::new(stream)));
+            Ok(stream)
+        })
+    }
+
+    fn send_datagram(&self, datagram: Bytes) {
+        // A datagram that does not fit, or comes after the end, is lost like any other.
+        let _lost = self.0.send_datagram(datagram);
+    }
+
+    fn read_datagram(&self) -> transport::ReadingDatagram {
+        let conn = self.0.clone();
+        Box::pin(async move { conn.read_datagram().await.map_err(map_connection_error) })
+    }
+}
+
 impl OpenStreams for Connection {
     #[inline]
     fn poll_open_uni(
@@ -179,6 +213,10 @@ impl transport::Connection for Connection {
     #[inline]
     fn is_handshake_complete(&self) -> bool {
         self.conn.handshake_data().is_some()
+    }
+
+    fn webtransport(&self) -> Option<Arc<dyn transport::WebTransport>> {
+        Some(Arc::new(RequestOpener::new(self.conn.clone())))
     }
 
     #[inline]
@@ -279,6 +317,24 @@ impl Send {
     }
 }
 
+impl Send {
+    /// Without the extension on the side of the peer, the reset delivers nothing.
+    fn poll_reset_at(
+        &mut self,
+        cx: &mut Context<'_>,
+        code: u64,
+        reliable_size: u64,
+    ) -> Poll<Result<(), TransportError>> {
+        let Ok(wire_code) = quinn::VarInt::from_u64(code) else {
+            return Poll::Ready(Err(TransportError::Other));
+        };
+        match self.stream.reset_at(wire_code, reliable_size) {
+            Ok(()) => Poll::Ready(Ok(())),
+            Err(_) => self.poll_reset(cx, code),
+        }
+    }
+}
+
 /// The receive half of a QUIC stream, adapted to [`RecvStreamTrait`].
 pub(super) struct Recv(quinn::RecvStream);
 
@@ -353,6 +409,16 @@ impl SendStreamTrait for BidiStream {
     #[inline]
     fn poll_reset(&mut self, cx: &mut Context<'_>, code: u64) -> Poll<Result<(), TransportError>> {
         self.send.poll_reset(cx, code)
+    }
+
+    #[inline]
+    fn poll_reset_at(
+        &mut self,
+        cx: &mut Context<'_>,
+        code: u64,
+        reliable_size: u64,
+    ) -> Poll<Result<(), TransportError>> {
+        self.send.poll_reset_at(cx, code, reliable_size)
     }
 
     #[inline]
@@ -440,6 +506,19 @@ impl SendStreamTrait for UniStream {
     fn poll_reset(&mut self, cx: &mut Context<'_>, code: u64) -> Poll<Result<(), TransportError>> {
         match self {
             Self::Send(send) => send.poll_reset(cx, code),
+            Self::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
+        }
+    }
+
+    #[inline]
+    fn poll_reset_at(
+        &mut self,
+        cx: &mut Context<'_>,
+        code: u64,
+        reliable_size: u64,
+    ) -> Poll<Result<(), TransportError>> {
+        match self {
+            Self::Send(send) => send.poll_reset_at(cx, code, reliable_size),
             Self::Recv(_) => Poll::Ready(Err(TransportError::Transport)),
         }
     }

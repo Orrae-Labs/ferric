@@ -33,6 +33,9 @@ pub struct Upgraded {
     has_ended: bool,
     /// Tells the task of an HTTP/2 or HTTP/3 stream to reset it once this is dropped.
     is_aborted: Option<Arc<AtomicBool>>,
+    /// Whether that is because of what the peer sent.
+    #[cfg(feature = "h3")]
+    is_malformed: Option<Arc<AtomicBool>>,
     #[cfg(feature = "h3")]
     client_left: Option<tokio_util::sync::CancellationToken>,
 }
@@ -68,6 +71,8 @@ impl Upgraded {
             has_ended: false,
             is_aborted: None,
             #[cfg(feature = "h3")]
+            is_malformed: None,
+            #[cfg(feature = "h3")]
             client_left: None,
         }
     }
@@ -89,10 +94,12 @@ impl Upgraded {
     pub(super) fn of_http3_stream(
         io: impl AsyncRead + AsyncWrite + Unpin + 'static,
         is_aborted: Arc<AtomicBool>,
+        is_malformed: Arc<AtomicBool>,
         client_left: tokio_util::sync::CancellationToken,
     ) -> Self {
         Self {
             is_aborted: Some(is_aborted),
+            is_malformed: Some(is_malformed),
             client_left: Some(client_left),
             ..Self::new(io, None)
         }
@@ -129,6 +136,18 @@ impl Upgraded {
         if let Some(is_aborted) = &self.is_aborted {
             is_aborted.store(true, Ordering::Release);
         }
+    }
+
+    /// Ends a tunnel like [`abort`](Self::abort), but because of what the peer sent, such as a
+    /// capsule that is not valid (RFC 9297 section 3.3).
+    ///
+    /// Over HTTP/3, the stream is reset with `H3_MESSAGE_ERROR`.
+    #[cfg(feature = "h3")]
+    pub fn abort_malformed(self) {
+        if let Some(is_malformed) = &self.is_malformed {
+            is_malformed.store(true, Ordering::Release);
+        }
+        self.abort();
     }
 
     /// The I/O the connection was served on, when it is a `T`, with the bytes

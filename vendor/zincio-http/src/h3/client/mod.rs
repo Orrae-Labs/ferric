@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt as _, StreamExt as _};
 use http::header::CONTENT_LENGTH;
@@ -34,6 +34,7 @@ use super::error::{H3Error, TransportError};
 use super::settings::LocalSettings;
 use super::stream::{RequestStream, SharedCodecs, StreamError};
 use super::transport::{BidiStream, Connection, OpenRequests};
+use super::webtransport::{Refusal, Sessions, Version, WebTransportOffer, is_webtransport};
 use super::{
     ConnResetState, H3_NO_ERROR, H3_REQUEST_REJECTED, H3Body, Role, SharedRequest,
     h3_connection_error, remove_invalid_http3_headers, reset, upgrade,
@@ -58,6 +59,14 @@ impl Http3ClientOptions {
     #[must_use]
     pub const fn max_field_section_size(mut self, max: Option<u64>) -> Self {
         self.local_settings.max_field_section_size = max;
+        self
+    }
+
+    /// Allows WebTransport sessions (draft-ietf-webtrans-http3-17). See
+    /// [`Http3Client::does_webtransport`].
+    #[must_use]
+    pub const fn webtransport(mut self, enable: bool) -> Self {
+        self.local_settings.webtransport = enable;
         self
     }
 
@@ -93,6 +102,10 @@ enum Cause {
     /// The body of the request had an error, so the request was cancelled.
     RequestBody(UploadError),
     TooManyInterimResponses,
+    /// The connection has a WebTransport session, and there can only be one.
+    SecondSession,
+    /// The server does not support WebTransport.
+    NoSessions,
 }
 
 impl Http3ClientError {
@@ -137,7 +150,9 @@ impl Http3ClientError {
             Cause::NoStream
             | Cause::GoingAway
             | Cause::RequestBody(_)
-            | Cause::TooManyInterimResponses => false,
+            | Cause::TooManyInterimResponses
+            | Cause::SecondSession
+            | Cause::NoSessions => false,
         }
     }
 }
@@ -187,6 +202,8 @@ impl fmt::Display for Http3ClientError {
             Cause::TooManyInterimResponses => {
                 f.write_str("the server sent too many interim responses")
             }
+            Cause::SecondSession => f.write_str("the connection already has a session"),
+            Cause::NoSessions => f.write_str("the server does not support WebTransport"),
         }
     }
 }
@@ -196,9 +213,12 @@ impl Error for Http3ClientError {
         match &self.cause {
             Cause::Stream(error) => Some(error),
             Cause::RequestBody(error) => Some(&**error),
-            Cause::Ended | Cause::NoStream | Cause::GoingAway | Cause::TooManyInterimResponses => {
-                None
-            }
+            Cause::Ended
+            | Cause::NoStream
+            | Cause::GoingAway
+            | Cause::TooManyInterimResponses
+            | Cause::SecondSession
+            | Cause::NoSessions => None,
         }
     }
 }
@@ -243,6 +263,8 @@ struct Shared {
     /// How many requests are open, tunnels included.
     exchanges: AtomicUsize,
     was_used: AtomicBool,
+    /// The WebTransport sessions, if they are allowed.
+    sessions: Option<Arc<Sessions>>,
 }
 
 impl Shared {
@@ -416,6 +438,22 @@ impl<B> Http3Client<B> {
             .ok()?;
         known.extended_connect
     }
+
+    /// Whether a WebTransport session is possible, once the settings of the server have
+    /// come. A `CONNECT` request with the [`Protocol`] [`WEBTRANSPORT_PROTOCOL`] may
+    /// only be sent then. It asks for the newest version that the server supports, whatever
+    /// version its headers and `Protocol` are of. A successful response to it has a
+    /// [`WebTransportOffer`] in its extensions.
+    ///
+    /// [`WEBTRANSPORT_PROTOCOL`]: crate::WEBTRANSPORT_PROTOCOL
+    pub async fn does_webtransport(&self) -> bool {
+        self.does_extended_connect().await.is_some()
+            && self
+                .shared
+                .sessions
+                .as_ref()
+                .is_some_and(|sessions| sessions.newest_version().is_some())
+    }
 }
 
 impl<B> Http3Client<B>
@@ -449,15 +487,31 @@ where
         if self.is_closed() {
             return not_sent(Cause::Ended);
         }
+        let (mut head, body) = request.into_parts();
+        remove_invalid_http3_headers(&mut head.headers);
+        let is_connect = head.method == Method::CONNECT;
+        let asks_for_session = is_connect
+            && head
+                .extensions
+                .get::<Protocol>()
+                .is_some_and(|protocol| is_webtransport(protocol.as_str()));
+        let session = match &self.shared.sessions {
+            Some(sessions) if asks_for_session => {
+                let Some(version) = sessions.newest_version() else {
+                    return not_sent(Cause::NoSessions);
+                };
+                head.extensions.insert(version.protocol());
+                version.offer(&mut head.headers);
+                Some((sessions, version))
+            }
+            Some(_) | None => None,
+        };
         let stream = match self.shared.try_open() {
             Ok(Some(stream)) => stream,
             Ok(None) => return not_sent(Cause::NoStream),
             Err(error) => return not_sent(Cause::Stream(error.into())),
         };
         let mut exchange = Exchange::begin(stream, &self.shared);
-        let (mut head, body) = request.into_parts();
-        remove_invalid_http3_headers(&mut head.headers);
-        let is_connect = head.method == Method::CONNECT;
         let has_body = !is_connect && !body.is_end_stream();
         if has_body && let Some(length) = body.size_hint().exact() {
             head.headers
@@ -485,11 +539,23 @@ where
         }
         let mut upload_error = has_body.then(|| exchange.start_upload(body, &self.uploads));
 
-        let response = exchange
+        let mut response = exchange
             .final_response(&head.method, &mut upload_error, on_interim)
             .await?;
 
         let is_tunnel = is_connect && response.status().is_success();
+        if is_tunnel && let Some((sessions, version)) = session {
+            Version::remove_selected(response.headers_mut());
+            let id = exchange.stream.lock().stream_id();
+            let session = sessions
+                .begin(id, version)
+                .map_err(|refusal| match refusal {
+                    Refusal::Busy => Cause::SecondSession,
+                    Refusal::Unsupported => Cause::NoSessions,
+                });
+            let offer = WebTransportOffer::new(session.map_err(Http3ClientError::new)?);
+            response.extensions_mut().insert(offer);
+        }
         if is_connect && !is_tunnel {
             // There is nothing more to send.
             let _connection_gone = poll_fn(|cx| exchange.stream.lock().poll_finish(cx)).await;
@@ -707,15 +773,17 @@ pub fn client<C, B>(
 where
     C: Connection,
 {
-    let controls = ControlStreams::new(Role::Client, options.local_settings);
+    let mut controls = ControlStreams::new(Role::Client, options.local_settings);
     let conn_state = ConnResetState {
         local_resets: None,
         unanswered_resets: None,
         close_code: None,
     };
+    let conn_state = Arc::new(Mutex::new(conn_state));
     let shared = Arc::new(Shared {
         codecs: Arc::clone(controls.shared()),
-        conn_state: Arc::new(Mutex::new(conn_state)),
+        sessions: controls.allow_sessions(&conn, &conn_state),
+        conn_state,
         opener: Box::new(opener),
         spare: Mutex::new(None),
         peer: watch::Sender::default(),
@@ -889,19 +957,21 @@ where
         if let Poll::Ready(ending) = self.poll_controls(cx) {
             return Poll::Ready(ending);
         }
-        match self.conn.poll_accept(cx) {
-            // RFC 9114 Section 6.1: a server opens no such stream.
-            Poll::Ready(Ok(_)) => {
-                return Poll::Ready(Ending::Violation {
-                    code: H3Error::StreamCreation.code(),
-                    detail: None,
-                });
+        while let Poll::Ready(accepted) = self.conn.poll_accept(cx) {
+            match (accepted, &self.shared.sessions) {
+                (Ok(stream), Some(sessions)) => sessions.add_bidi(stream, BytesMut::new(), true),
+                // RFC 9114 Section 6.1: a server opens no such stream.
+                (Ok(_), None) => {
+                    return Poll::Ready(Ending::Violation {
+                        code: H3Error::StreamCreation.code(),
+                        detail: None,
+                    });
+                }
+                (Err(error), _) if error.is_orderly_close() => {
+                    return Poll::Ready(Ending::Gone(Ok(())));
+                }
+                (Err(error), _) => return Poll::Ready(Ending::Gone(Err(error))),
             }
-            Poll::Ready(Err(error)) if error.is_orderly_close() => {
-                return Poll::Ready(Ending::Gone(Ok(())));
-            }
-            Poll::Ready(Err(error)) => return Poll::Ready(Ending::Gone(Err(error))),
-            Poll::Pending => {}
         }
         while let Poll::Ready(Some(upload)) = self.new_uploads.poll_recv(cx) {
             self.uploads

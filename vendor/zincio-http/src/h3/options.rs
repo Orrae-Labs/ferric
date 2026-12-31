@@ -121,6 +121,25 @@ impl Http3Options {
         self
     }
 
+    /// Offers WebTransport (draft-ietf-webtrans-http3-17, and draft-ietf-webtrans-http3-02,
+    /// which browsers use), which extended CONNECT is a part of. A `CONNECT` request that
+    /// [`is_webtransport`] then has a [`WebTransportOffer`] in its extensions. A client can
+    /// have one session at a time.
+    ///
+    /// Defaults to **`false`**.
+    ///
+    /// [`is_webtransport`]: crate::is_webtransport
+    /// [`WebTransportOffer`]: crate::WebTransportOffer
+    #[inline]
+    #[must_use]
+    pub const fn webtransport(mut self, enable: bool) -> Self {
+        self.local_settings.webtransport = enable;
+        if enable {
+            self.local_settings.enable_connect_protocol = true;
+        }
+        self
+    }
+
     /// Sets the timeout for waiting on the next accepted HTTP/3 request
     /// resolver.
     ///

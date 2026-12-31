@@ -211,6 +211,8 @@ pub(super) struct SharedCodecs {
     /// This endpoint's advertised limit, which request streams' frame
     /// decoders enforce before buffering.
     pub(super) local_max_field_section_size: Option<u64>,
+    /// Whether this endpoint has offered WebTransport.
+    webtransport: bool,
     /// Wakers of request-stream tasks parked on blocked QPACK sections.
     /// Keyed by stream ID; the control plane wakes only the streams whose
     /// sections were unblocked.
@@ -245,6 +247,7 @@ impl SharedCodecs {
             unblocked: Mutex::new(FxHashMap::default()),
             peer_max_field_section_size: Mutex::new(None),
             local_max_field_section_size: local.max_field_section_size,
+            webtransport: local.webtransport,
             waiters: Mutex::new(FxHashMap::default()),
             ignored_frames: Mutex::new(RateBudget::for_ignored_frames(Instant::now())),
             driver_waiter: Mutex::new(None),
@@ -269,6 +272,15 @@ impl SharedCodecs {
         if let Some(driver) = driver {
             driver.wake();
         }
+    }
+
+    /// A decoder for the frames of the peer on one stream.
+    pub(super) fn frame_decoder(&self) -> FrameDecoder {
+        let mut decoder = FrameDecoder::with_max_field_section(self.local_max_field_section_size);
+        if self.webtransport {
+            decoder.refuse_webtransport_signal();
+        }
+        decoder
     }
 
     /// Drains and returns waiters only for the given stream IDs.
@@ -358,9 +370,7 @@ impl RequestStream {
         Self {
             stream,
             stream_id,
-            frame_decoder: FrameDecoder::with_max_field_section(
-                shared.local_max_field_section_size,
-            ),
+            frame_decoder: shared.frame_decoder(),
             shared,
             role: Role::Server,
             enable_connect,
