@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ferric_tls::observability::CertificateProvider;
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
@@ -39,6 +40,9 @@ pub(crate) async fn install_certified_key(
         .key_provider
         .load_private_key(private_key)?;
 
+    if let Some(merkle_tree) = &config.merkle_tree {
+        merkle_tree.install(cache_data, &signing_key)?;
+    }
     let certified_key = Arc::new(CertifiedKey::new(certs, signing_key));
     ferric_ocsp::on_certificate_installed(
         config.ocsp_handle.as_ref(),
@@ -53,7 +57,11 @@ pub(crate) async fn install_certified_key(
     if let Some(leaf) = certified_key.cert.first() {
         ferric_tls::observability::emit_certificate_not_after(
             event_sink,
-            ferric_tls::observability::CertificateProvider::Acme,
+            if config.merkle_tree.is_some() {
+                CertificateProvider::AcmeMerkleTree
+            } else {
+                CertificateProvider::Acme
+            },
             config.domains.first().map_or("", String::as_str),
             leaf,
         );
@@ -277,6 +285,7 @@ mod tests {
             &CertificateCacheData {
                 certificate_chain_pem: certificate.pem(),
                 private_key_pem: key.serialize_pem(),
+                landmark: None,
             },
             &Arc::new(ferric_observability::CompositeEventSink::new(vec![])),
         )
@@ -308,6 +317,7 @@ mod tests {
         let cache_data = CertificateCacheData {
             certificate_chain_pem: certificate.pem(),
             private_key_pem: key.serialize_pem(),
+            landmark: None,
         };
 
         let cert_path = dir.path().join("saved.crt");

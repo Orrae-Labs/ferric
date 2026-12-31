@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use bytes::{Buf, Bytes};
-use http::header::{CONTENT_TYPE, RETRY_AFTER, USER_AGENT};
+use http::header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER, USER_AGENT};
 use http::{Method, Request, Response, StatusCode};
 use http_body::{Frame, SizeHint};
 use http_body_util::BodyExt;
@@ -36,10 +36,11 @@ use serde::Serialize;
 mod account;
 pub use account::Key;
 pub use account::{Account, AccountBuilder, ExternalAccountKey};
+mod link;
 mod order;
 pub use order::{
-    AuthorizationHandle, Authorizations, ChallengeHandle, Identifiers, KeyAuthorization, Order,
-    RetryPolicy,
+    AuthorizationHandle, Authorizations, CertificateFormat, ChallengeHandle, Identifiers,
+    IssuedCertificate, KeyAuthorization, OptionalAlternate, Order, RetryPolicy,
 };
 mod types;
 pub use types::{
@@ -80,11 +81,12 @@ impl Client {
         mut nonce: Option<String>,
         signer: &impl Signer,
         url: &str,
+        accept: Option<&'static str>,
     ) -> Result<BytesResponse, Error> {
         let mut retries = 3;
         loop {
             let mut response = self
-                .post_attempt(payload, nonce.clone(), signer, url)
+                .post_attempt(payload, nonce.clone(), signer, url, accept)
                 .await?;
             if response.parts.status != StatusCode::BAD_REQUEST {
                 return Ok(response);
@@ -117,15 +119,19 @@ impl Client {
         nonce: Option<String>,
         signer: &impl Signer,
         url: &str,
+        accept: Option<&'static str>,
     ) -> Result<BytesResponse, Error> {
         let nonce = self.nonce(nonce).await?;
         let body = JoseJson::new(payload, signer.header(Some(&nonce), url), signer)?;
-        let request = Request::builder()
+        let mut request = Request::builder()
             .method(Method::POST)
             .uri(url)
             .header(USER_AGENT, CRATE_USER_AGENT)
-            .header(CONTENT_TYPE, JOSE_JSON)
-            .body(BodyWrapper::from(serde_json::to_vec(&body)?))?;
+            .header(CONTENT_TYPE, JOSE_JSON);
+        if let Some(accept) = accept {
+            request = request.header(ACCEPT, accept);
+        }
+        let request = request.body(BodyWrapper::from(serde_json::to_vec(&body)?))?;
 
         self.http.request(request).await
     }

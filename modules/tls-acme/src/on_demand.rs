@@ -14,10 +14,8 @@ use ferric_tls::endpoint::AskEndpoint;
 use tokio::sync::RwLock;
 
 use crate::cache::{AcmeCache, get_hostname_cache_key};
-use crate::challenge::{ConfiguredChallenge, Http01DataLock, TlsAlpn01DataLock};
 use crate::config::{
-    AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles, ServedCertificate,
-    build_rustls_client_config,
+    AcmeConfig, AcmeOnDemandConfigData, AcmeSharedHandles, HostConfigs, build_rustls_client_config,
 };
 
 /// Reads cached domains for an on-demand config.
@@ -125,22 +123,17 @@ fn per_host_certificate_cache_dir(base: &Path, port: u16, sni_hostname: &str) ->
     base.join(append_hash)
 }
 
-/// Converts an `AcmeOnDemandConfigData` into an `AcmeConfig` for a specific hostname.
+/// Converts an `AcmeOnDemandConfigData` into the configurations for a specific hostname.
 #[must_use]
 pub fn convert_on_demand_config(
     data: &AcmeOnDemandConfigData,
     sni_hostname: String,
     shared: &AcmeSharedHandles,
-) -> AcmeConfig {
-    let AcmeSharedHandles {
-        memory_account_cache: memory_acme_account_cache_data,
-        tls_alpn_01_resolvers: tls_alpn_01_resolver_lock,
-        http_01_resolvers: http_01_resolver_lock,
-    } = shared;
+) -> HostConfigs {
     let (account_cache, certificate_cache) = data.cache_path.as_deref().map_or_else(
         || {
             (
-                AcmeCache::Memory(memory_acme_account_cache_data.clone()),
+                AcmeCache::Memory(shared.memory_account_cache.clone()),
                 AcmeCache::Memory(Arc::new(RwLock::new(HashMap::new()))),
             )
         },
@@ -156,33 +149,11 @@ pub fn convert_on_demand_config(
         },
     );
 
-    let certificate = ServedCertificate::default();
-    let tls_alpn_01_data_lock = TlsAlpn01DataLock::default();
-    let http_01_data_lock = Http01DataLock::default();
-
-    // Register the resolver
-    data.sni_resolver_lock
-        .write()
-        .insert(sni_hostname.clone(), certificate.clone());
-
-    // Add challenge data locks to shared resolver lists
-    match data.challenge_type {
-        ConfiguredChallenge::TlsAlpn01 => {
-            tls_alpn_01_resolver_lock
-                .write()
-                .push(tls_alpn_01_data_lock.clone());
-        }
-        ConfiguredChallenge::Http01 => {
-            http_01_resolver_lock
-                .write()
-                .push(http_01_data_lock.clone());
-        }
-        ConfiguredChallenge::Dns01 => {}
-    }
-
-    AcmeConfig {
+    let (tls_alpn_01_data_lock, http_01_data_lock) =
+        shared.register_challenge_locks(data.challenge_type);
+    let ordinary = AcmeConfig {
         rustls_client_config: data.rustls_client_config.clone(),
-        domains: vec![sni_hostname],
+        domains: vec![sni_hostname.clone()],
         port: data.block.port,
         challenge_type: data.challenge_type,
         contact: data.contact.clone(),
@@ -192,18 +163,26 @@ pub fn convert_on_demand_config(
         provider_list: data.provider_list.clone(),
         account_cache,
         certificate_cache,
-        certified_key_lock: certificate.key,
+        certified_key_lock: Arc::default(),
         tls_alpn_01_data_lock,
         http_01_data_lock,
         dns_client: data.dns_client.clone(),
         account: None,
         save_paths: None,
         post_obtain_command: None,
-        error_message: certificate.error_message,
+        error_message: Arc::default(),
         cert_key: data.cert_key,
         ocsp_handle: data.ocsp_handle.clone(),
         renewal: crate::provision::renewal::RenewalState::default(),
-    }
+        merkle_tree: None,
+    };
+    let configs = HostConfigs::new(ordinary, data.merkle_tree.as_ref(), shared);
+
+    // Register the resolver
+    data.sni_resolver_lock
+        .write()
+        .insert(sni_hostname, configs.certificate());
+    configs
 }
 
 /// The host block that an on-demand configuration belongs to. Each configuration

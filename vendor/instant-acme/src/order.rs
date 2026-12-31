@@ -15,7 +15,7 @@ use crate::types::{
     Authorization, AuthorizationState, AuthorizationStatus, AuthorizedIdentifier, Challenge,
     ChallengeType, DeviceAttestation, Empty, FinalizeRequest, OrderState, OrderStatus, Problem,
 };
-use crate::{ChallengeStatus, Error, Key, crypto, nonce_from_response, retry_after};
+use crate::{ChallengeStatus, Error, Key, crypto, link, nonce_from_response, retry_after};
 
 /// An ACME order as described in RFC 8555 (section 7.1.3)
 ///
@@ -108,9 +108,12 @@ impl Order {
     /// If the cached order state is in `ready` or `processing` state, this will poll the server
     /// for the latest state. If the order is still in `processing` state after that, this will
     /// return `Ok(None)`. If the order is in `valid` state, this will attempt to retrieve
-    /// the certificate from the server and return it as a `String`. If the order contains
+    /// the certificate from the server and return it. If the order contains
     /// an error or ends up in any state other than `valid` or `processing`, return an error.
-    pub async fn certificate(&mut self) -> Result<Option<String>, Error> {
+    pub async fn certificate(
+        &mut self,
+        format: CertificateFormat,
+    ) -> Result<Option<IssuedCertificate>, Error> {
         if matches!(self.state.status, OrderStatus::Processing) {
             let rsp = self
                 .account
@@ -134,15 +137,17 @@ impl Order {
 
         let rsp = self
             .account
-            .post(None::<&Empty>, self.nonce.take(), cert_url)
+            .post_accepting(None::<&Empty>, self.nonce.take(), cert_url, format.accept())
             .await?;
 
         self.nonce = nonce_from_response(&rsp);
+        let optional_alternate = link::find(&rsp.parts.headers, OPTIONAL_ALTERNATE, cert_url);
         let body = Problem::from_response(rsp).await?;
-        Ok(Some(
-            String::from_utf8(body.to_vec())
+        Ok(Some(IssuedCertificate {
+            chain: String::from_utf8(body.to_vec())
                 .map_err(|_| "unable to decode certificate as UTF-8")?,
-        ))
+            optional_alternate,
+        }))
     }
 
     /// Retrieve the identifiers for this order
@@ -187,7 +192,11 @@ impl Order {
     /// `Valid`. The function keeps polling as long as the order state is `Processing`.
     /// An error is returned immediately: if the order state is `Invalid`, if polling runs
     /// into a timeout, or if the ACME CA suggest to retry at a later time.
-    pub async fn poll_certificate(&mut self, retries: &RetryPolicy) -> Result<String, Error> {
+    pub async fn poll_certificate(
+        &mut self,
+        retries: &RetryPolicy,
+        format: CertificateFormat,
+    ) -> Result<IssuedCertificate, Error> {
         let mut retrying = retries.state();
         self.retry_after = None;
         loop {
@@ -200,7 +209,7 @@ impl Order {
                 return Err(Error::Api(error.clone()));
             } else if let OrderStatus::Valid | OrderStatus::Invalid = state.status {
                 return self
-                    .certificate()
+                    .certificate(format)
                     .await?
                     .ok_or(Error::Str("no certificates received from ACME CA"));
             }
@@ -236,6 +245,57 @@ impl Order {
     pub fn url(&self) -> &str {
         &self.url
     }
+}
+
+/// The link relation type of draft-ietf-plants-merkle-tree-certs-09, section 9.1
+const OPTIONAL_ALTERNATE: &str = "acme-optional-alternate";
+
+/// What to ask the server for when downloading a certificate
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CertificateFormat {
+    /// Only the certificate chain (RFC 8555, section 7.4.2)
+    Chain,
+    /// The chain after its `CERTIFICATE PROPERTIES` (draft-ietf-tls-trust-anchor-ids-08,
+    /// section 7.4)
+    ///
+    /// Servers without support for it send only the chain.
+    ChainWithProperties,
+}
+
+impl CertificateFormat {
+    pub(crate) const fn accept(self) -> Option<&'static str> {
+        match self {
+            Self::Chain => None,
+            Self::ChainWithProperties => Some(
+                "application/pem-certificate-chain-with-properties, \
+                 application/pem-certificate-chain;q=0.5",
+            ),
+        }
+    }
+}
+
+/// A certificate from [`Order::certificate()`]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssuedCertificate {
+    /// The PEM encoded certificate chain
+    pub chain: String,
+    /// The URL of a certificate from the same issuance that not all clients accept, such as a
+    /// landmark-relative Merkle Tree Certificate
+    ///
+    /// Fetch it with [`Account::optional_alternate()`][crate::Account::optional_alternate()].
+    pub optional_alternate: Option<String>,
+}
+
+/// The state of an optional alternate certificate
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OptionalAlternate {
+    /// The PEM encoded certificate chain
+    Available(String),
+    /// The CA has not issued the certificate yet
+    Pending {
+        /// When to ask again, if the server said so
+        retry_after: Option<SystemTime>,
+    },
 }
 
 /// An stream-like interface that yields an [`Order`]'s authorizations

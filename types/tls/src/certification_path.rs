@@ -133,6 +133,16 @@ impl CertificateProperties {
     const TRUST_ANCHOR_ID: u16 = 0;
     const TRUST_ANCHOR_GROUPS: u16 = 1;
 
+    pub(crate) const fn new(
+        trust_anchor_id: TrustAnchorId,
+        trust_anchor_groups: Vec<TrustAnchorIdPattern>,
+    ) -> Self {
+        Self {
+            trust_anchor_id: Some(trust_anchor_id),
+            trust_anchor_groups,
+        }
+    }
+
     /// The ID of the trust anchor that issued the path.
     #[must_use]
     pub const fn trust_anchor_id(&self) -> Option<&TrustAnchorId> {

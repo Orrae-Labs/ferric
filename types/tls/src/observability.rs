@@ -24,6 +24,7 @@ pub const METRIC_NAME: &str = "ferric.tls.certificate_not_after";
 pub enum CertificateProvider {
     Manual,
     Acme,
+    AcmeMerkleTree,
     Http,
     Local,
 }
@@ -34,6 +35,7 @@ impl CertificateProvider {
         match self {
             Self::Manual => "manual",
             Self::Acme => "acme",
+            Self::AcmeMerkleTree => "acme_merkle_tree",
             Self::Http => "http",
             Self::Local => "local",
         }

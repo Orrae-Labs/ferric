@@ -214,6 +214,24 @@ async fn get_ari_renewal_info(
     certificate_id: &instant_acme::CertificateIdentifier<'_>,
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Option<(instant_acme::RenewalInfo, std::time::Duration)> {
+    for acme_account in accounts(config, event_sink).await {
+        if let Ok(renewal_info) = acme_account.renewal_info(certificate_id).await {
+            return Some(renewal_info);
+        }
+    }
+    None
+}
+
+/// The account that ordered the certificate of `config`. After a restart, these are the cached
+/// accounts of all its providers.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) async fn accounts(
+    config: &AcmeConfig,
+    event_sink: &Arc<ferric_observability::CompositeEventSink>,
+) -> Vec<instant_acme::Account> {
     let mut acme_accounts = Vec::new();
     if let Some(a) = config.account.clone() {
         acme_accounts.push(a);
@@ -243,12 +261,7 @@ async fn get_ari_renewal_info(
             }
         }
     }
-    for acme_account in acme_accounts {
-        if let Ok(renewal_info) = acme_account.renewal_info(certificate_id).await {
-            return Some(renewal_info);
-        }
-    }
-    None
+    acme_accounts
 }
 
 /// Returns the content bytes of the serialNumber INTEGER, or `None` when the

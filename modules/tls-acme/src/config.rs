@@ -24,6 +24,7 @@ use tokio::sync::RwLock;
 
 use crate::cache::{AcmeCache, MemoryCache};
 use crate::challenge::{ConfiguredChallenge, Http01DataLock, TlsAlpn01DataLock};
+use crate::merkle_tree::{MerkleTreeConfig, MerkleTreeState, NegotiatedLock};
 use crate::on_demand::{AskClient, OnDemandBlock};
 use crate::provision::renewal::RenewalState;
 use crate::resolver::{OcspHandle, get_ocsp_handle_if_enabled};
@@ -41,6 +42,8 @@ pub type ErrorMessageLock = Arc<parking_lot::RwLock<Option<String>>>;
 pub struct ServedCertificate {
     pub key: CertifiedKeyLock,
     pub error_message: ErrorMessageLock,
+    /// Certificates that only some clients accept. The others get `key`.
+    pub negotiated: NegotiatedLock,
 }
 
 /// The certificates issued on demand for a host block, by hostname.
@@ -57,6 +60,26 @@ pub struct AcmeSharedHandles {
     pub tls_alpn_01_resolvers: Arc<parking_lot::RwLock<Vec<TlsAlpn01DataLock>>>,
     /// Shared HTTP-01 challenge data locks.
     pub http_01_resolvers: Arc<parking_lot::RwLock<Vec<Http01DataLock>>>,
+}
+
+impl AcmeSharedHandles {
+    /// Creates the locks for the challenges of a certificate, and registers the one for
+    /// `challenge_type`.
+    pub(crate) fn register_challenge_locks(
+        &self,
+        challenge_type: ConfiguredChallenge,
+    ) -> (TlsAlpn01DataLock, Http01DataLock) {
+        let tls_alpn_01 = TlsAlpn01DataLock::default();
+        let http_01 = Http01DataLock::default();
+        match challenge_type {
+            ConfiguredChallenge::TlsAlpn01 => {
+                self.tls_alpn_01_resolvers.write().push(tls_alpn_01.clone());
+            }
+            ConfiguredChallenge::Http01 => self.http_01_resolvers.write().push(http_01.clone()),
+            ConfiguredChallenge::Dns01 => {}
+        }
+        (tls_alpn_01, http_01)
+    }
 }
 
 /// A single ACME provider configuration (directory + optional parameters).
@@ -118,6 +141,7 @@ pub enum AcmeConfigError {
     UnusableEab(SecretError),
     /// The MAC key of `eab` is not base64url.
     MalformedEabKey(base64::DecodeError),
+    CertKey(CertKeySpecError),
 }
 
 impl AcmeConfigError {
@@ -132,6 +156,7 @@ impl AcmeConfigError {
             Self::Endpoint(error) => return error.into_validation_error(config),
             Self::UnknownChallenge(_) => "challenge",
             Self::IncompleteEab | Self::UnusableEab(_) | Self::MalformedEabKey(_) => "eab",
+            Self::CertKey(error) => error.directive(),
         };
         let span = config
             .directives
@@ -157,6 +182,7 @@ impl std::fmt::Display for AcmeConfigError {
             Self::MalformedEabKey(_) => {
                 f.write_str("Invalid `eab` - the HMAC key is not base64url-encoded")
             }
+            Self::CertKey(error) => write!(f, "Invalid `{}` - {error}", error.directive()),
         }
     }
 }
@@ -251,6 +277,78 @@ pub struct AcmeConfig {
     /// Set when OCSP stapling is enabled.
     pub ocsp_handle: OcspHandle,
     pub renewal: RenewalState,
+    /// Set if this is about a Merkle Tree Certificate, which is served next to another one.
+    pub merkle_tree: Option<MerkleTreeState>,
+}
+
+/// The configurations of the certificates of one host.
+pub struct HostConfigs {
+    pub ordinary: AcmeConfig,
+    pub merkle_tree: Option<AcmeConfig>,
+}
+
+impl HostConfigs {
+    #[must_use]
+    pub fn new(
+        ordinary: AcmeConfig,
+        merkle_tree: Option<&MerkleTreeConfig>,
+        shared: &AcmeSharedHandles,
+    ) -> Self {
+        let merkle_tree = merkle_tree.map(|MerkleTreeConfig { provider, cert_key }| {
+            let (tls_alpn_01_data_lock, http_01_data_lock) =
+                shared.register_challenge_locks(ordinary.challenge_type);
+            AcmeConfig {
+                rustls_client_config: ordinary.rustls_client_config.clone(),
+                domains: ordinary.domains.clone(),
+                port: ordinary.port,
+                challenge_type: ordinary.challenge_type,
+                contact: provider.contact.clone(),
+                directory: provider.directory.clone(),
+                eab_key: provider.eab_key.clone(),
+                profile: provider.profile.clone(),
+                provider_list: Arc::new(RwLock::new(AcmeProviderList {
+                    primary: provider.clone(),
+                    fallbacks: Vec::new(),
+                })),
+                account_cache: ordinary.account_cache.clone(),
+                certificate_cache: ordinary.certificate_cache.clone(),
+                certified_key_lock: Arc::default(),
+                tls_alpn_01_data_lock,
+                http_01_data_lock,
+                dns_client: ordinary.dns_client.clone(),
+                account: None,
+                save_paths: None,
+                post_obtain_command: None,
+                error_message: Arc::default(),
+                cert_key: *cert_key,
+                ocsp_handle: ordinary.ocsp_handle.clone(),
+                renewal: RenewalState::default(),
+                merkle_tree: Some(MerkleTreeState::default()),
+            }
+        });
+        Self {
+            ordinary,
+            merkle_tree,
+        }
+    }
+
+    /// What the TLS handshakes for the host use.
+    #[must_use]
+    pub fn certificate(&self) -> ServedCertificate {
+        let merkle_tree = self
+            .merkle_tree
+            .as_ref()
+            .and_then(|config| config.merkle_tree.as_ref());
+        ServedCertificate {
+            key: Arc::clone(&self.ordinary.certified_key_lock),
+            error_message: Arc::clone(&self.ordinary.error_message),
+            negotiated: merkle_tree.map_or_default(|state| Arc::clone(&state.negotiated)),
+        }
+    }
+
+    pub fn into_configs(self) -> impl Iterator<Item = AcmeConfig> {
+        std::iter::once(self.ordinary).chain(self.merkle_tree)
+    }
 }
 
 /// On-demand ACME configuration for lazy certificate issuance.
@@ -281,6 +379,7 @@ pub struct AcmeOnDemandConfig {
     pub cert_key: CertKeySpec,
     /// Set when OCSP stapling is enabled.
     pub ocsp_handle: OcspHandle,
+    pub merkle_tree: Option<MerkleTreeConfig>,
 }
 
 /// A cloneable subset of on-demand config data used by the background task.
@@ -315,6 +414,7 @@ pub struct AcmeOnDemandConfigData {
     pub cert_key: CertKeySpec,
     /// Set when OCSP stapling is enabled.
     pub ocsp_handle: OcspHandle,
+    pub merkle_tree: Option<MerkleTreeConfig>,
 }
 
 /// A signature algorithm that `key_algo` can name, with an RSA key.
@@ -466,6 +566,7 @@ impl AcmeOnDemandConfig {
             eab_key,
             cert_key: self.cert_key,
             ocsp_handle: self.ocsp_handle.clone(),
+            merkle_tree: self.merkle_tree.clone(),
         }
     }
 
@@ -490,6 +591,7 @@ impl AcmeOnDemandConfig {
             profile: data.profile,
             cert_key: data.cert_key,
             ocsp_handle: data.ocsp_handle,
+            merkle_tree: data.merkle_tree,
         }
     }
 }
@@ -727,16 +829,12 @@ pub fn parse_acme_config(
     shared: AcmeSharedHandles,
     dns_client: Option<Arc<dyn DnsClient>>,
 ) -> Result<AcmeConfigOrOnDemand, Box<dyn std::error::Error + Send + Sync>> {
-    let AcmeSharedHandles {
-        memory_account_cache,
-        tls_alpn_01_resolvers,
-        http_01_resolvers,
-    } = shared;
     let challenge_type = parse_challenge(config)?;
 
     let contact = last_value(config, "contact").map_or_default(|c| vec![format!("mailto:{c}")]);
 
     let provider_list = AcmeProviderList::from_block(config)?;
+    let merkle_tree = MerkleTreeConfig::from_config(config, &provider_list.primary)?;
 
     let on_demand = config.get_flag("on_demand");
     let no_verification = config.get_flag("no_verification");
@@ -768,47 +866,33 @@ pub fn parse_acme_config(
                 provider_list: Arc::new(RwLock::new(provider_list)),
                 cache_path,
                 sni_resolver_lock: Arc::default(),
-                tls_alpn_01_resolver_lock: tls_alpn_01_resolvers,
-                http_01_resolver_lock: http_01_resolvers,
+                tls_alpn_01_resolver_lock: shared.tls_alpn_01_resolvers,
+                http_01_resolver_lock: shared.http_01_resolvers,
                 dns_client,
                 block: OnDemandBlock::new(domain.to_string(), ip, port),
                 on_demand_ask,
                 profile: None,
                 cert_key,
                 ocsp_handle,
+                merkle_tree,
             },
         )))
     } else {
-        let tls_alpn_01_data_lock = TlsAlpn01DataLock::default();
-        let http_01_data_lock = Http01DataLock::default();
-
-        // Add challenge data locks to shared resolver lists
-        match challenge_type {
-            ConfiguredChallenge::TlsAlpn01 => {
-                tls_alpn_01_resolvers
-                    .write()
-                    .push(tls_alpn_01_data_lock.clone());
-            }
-            ConfiguredChallenge::Http01 => {
-                http_01_resolvers.write().push(http_01_data_lock.clone());
-            }
-            ConfiguredChallenge::Dns01 => {}
-        }
-
+        let (tls_alpn_01_data_lock, http_01_data_lock) =
+            shared.register_challenge_locks(challenge_type);
         let cache_path = resolve_cache_path(config);
 
-        let account_cache = cache_path
-            .as_ref()
-            .map_or(AcmeCache::Memory(memory_account_cache), |path| {
-                AcmeCache::File(path.clone())
-            });
+        let account_cache = cache_path.as_ref().map_or_else(
+            || AcmeCache::Memory(shared.memory_account_cache.clone()),
+            |path| AcmeCache::File(path.clone()),
+        );
 
         let certificate_cache = cache_path.as_ref().map_or_else(
             || AcmeCache::Memory(Arc::new(RwLock::new(std::collections::HashMap::new()))),
             |path| AcmeCache::File(path.clone()),
         );
 
-        Ok(AcmeConfigOrOnDemand::Eager(Box::new(AcmeConfig {
+        let ordinary = AcmeConfig {
             rustls_client_config: client_config,
             domains: vec![domain.to_string()],
             port,
@@ -831,13 +915,19 @@ pub fn parse_acme_config(
             cert_key,
             ocsp_handle,
             renewal: RenewalState::default(),
-        })))
+            merkle_tree: None,
+        };
+        Ok(AcmeConfigOrOnDemand::Eager(Box::new(HostConfigs::new(
+            ordinary,
+            merkle_tree.as_ref(),
+            &shared,
+        ))))
     }
 }
 
 /// Represents either an eager or on-demand ACME config.
 pub enum AcmeConfigOrOnDemand {
-    Eager(Box<AcmeConfig>),
+    Eager(Box<HostConfigs>),
     OnDemand(Box<AcmeOnDemandConfig>),
 }
 

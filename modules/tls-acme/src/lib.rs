@@ -25,6 +25,7 @@ pub mod challenge;
 pub mod challenge_sync;
 pub mod config;
 pub mod errors;
+pub mod merkle_tree;
 pub mod on_demand;
 pub mod provision;
 pub mod resolver;
@@ -52,7 +53,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::challenge::ConfiguredChallenge;
-use crate::config::{AcmeConfigOrOnDemand, ServedCertificate, parse_acme_config};
+use crate::config::{AcmeConfigOrOnDemand, parse_acme_config};
 use crate::on_demand::{OnDemandRequest, get_cached_domains};
 use crate::provision::ProvisionOutcome;
 use crate::resolver::{AcmeResolverInner, TlsAcmeResolver, TlsServingOptions};
@@ -302,19 +303,19 @@ impl Provider<TlsContext> for TlsAcmeProvider {
         let serving_options = serving_options(ctx)?;
 
         match acme_result {
-            AcmeConfigOrOnDemand::Eager(acme_config) => {
-                let certificate = ServedCertificate {
-                    key: acme_config.certified_key_lock.clone(),
-                    error_message: acme_config.error_message.clone(),
-                };
-                let challenge_type = acme_config.challenge_type;
+            AcmeConfigOrOnDemand::Eager(configs) => {
+                let certificate = configs.certificate();
+                let challenge_type = configs.ordinary.challenge_type;
                 // Register the file cache dir so peers' challenge files are visible.
-                if let Some(dir) = crate::challenge_sync::shared_cache_dir(&acme_config) {
+                if let Some(dir) = crate::challenge_sync::shared_cache_dir(&configs.ordinary) {
                     generation.register_challenge_cache_dir(dir);
                 }
 
                 // Add to configs list
-                generation.configs.blocking_write().push(*acme_config);
+                generation
+                    .configs
+                    .blocking_write()
+                    .extend(configs.into_configs());
 
                 let tls_alpn_resolvers = match challenge_type {
                     ConfiguredChallenge::TlsAlpn01 => {
@@ -700,9 +701,9 @@ async fn preload_cached_on_demand_domains(
                 sni_hostname: domain.clone(),
                 block: config.block.clone(),
             });
-            let acme_config = crate::on_demand::convert_on_demand_config(config, domain, shared);
+            let host_configs = crate::on_demand::convert_on_demand_config(config, domain, shared);
 
-            configs.write().await.push(acme_config);
+            configs.write().await.extend(host_configs.into_configs());
         }
     }
     preloaded
@@ -889,10 +890,10 @@ async fn handle_on_demand_request(
         return;
     }
 
-    let acme_config =
+    let host_configs =
         crate::on_demand::convert_on_demand_config(on_demand_data, sni_hostname.clone(), shared);
 
-    accepted.lock().push(acme_config);
+    accepted.lock().extend(host_configs.into_configs());
     claim.accept();
 }
 
@@ -1195,6 +1196,11 @@ const ACME_DIRECTIVES: &[(&str, &str, &str)] = &[
         "This directive defines fallback ACME provider settings including directory, contact, profile, and eab.",
     ),
     (
+        "merkle_tree",
+        "merkle_tree { ... }",
+        "This directive also orders a Merkle Tree Certificate, for clients that request its trust anchor.",
+    ),
+    (
         "key_algo",
         "key_algo <key_algo>",
         "This directive specifies the private key signature algorithm for the certificate \
@@ -1473,6 +1479,7 @@ mod tests {
             eab_key: None,
             on_demand_ask: Some(Arc::new(crate::on_demand::tests::ask_client(ask_url))),
             cert_key: template.cert_key,
+            merkle_tree: None,
             ocsp_handle: None,
         }
     }

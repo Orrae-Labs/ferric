@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
+use http::StatusCode;
 use http::header::LOCATION;
 #[cfg(feature = "time")]
 use http::header::USER_AGENT;
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "hyper-rustls")]
 use crate::DefaultClient;
-use crate::order::Order;
+use crate::order::{CertificateFormat, OptionalAlternate, Order};
 use crate::types::{
     AccountCredentials, AuthorizationStatus, Empty, Header, JoseJson, Jwk, KeyOrKeyId, NewAccount,
     NewAccountPayload, NewOrder, OrderState, Problem, ProfileMeta, RevocationRequest, Signer,
@@ -31,8 +32,8 @@ use crate::types::{
 #[cfg(feature = "time")]
 use crate::types::{CertificateIdentifier, RenewalInfo};
 #[cfg(feature = "time")]
-use crate::{BodyWrapper, CRATE_USER_AGENT, retry_after};
-use crate::{BytesResponse, Client, Error, HttpClient, crypto, nonce_from_response};
+use crate::{BodyWrapper, CRATE_USER_AGENT};
+use crate::{BytesResponse, Client, Error, HttpClient, crypto, nonce_from_response, retry_after};
 
 /// An ACME account as described in RFC 8555 (section 7.1.2)
 ///
@@ -149,6 +150,26 @@ impl Account {
             state: Problem::check::<OrderState>(rsp).await?,
             url,
         })
+    }
+
+    /// Fetch the certificate at an [`optional_alternate`][crate::IssuedCertificate] URL
+    ///
+    /// The CA can take longer to issue it than the certificate of the order.
+    pub async fn optional_alternate(&self, url: &str) -> Result<OptionalAlternate, Error> {
+        let accept = CertificateFormat::ChainWithProperties.accept();
+        let rsp = self
+            .inner
+            .post_accepting(None::<&Empty>, None, url, accept)
+            .await?;
+        if rsp.parts.status == StatusCode::ACCEPTED {
+            return Ok(OptionalAlternate::Pending {
+                retry_after: retry_after(&rsp),
+            });
+        }
+        let body = Problem::from_response(rsp).await?;
+        String::from_utf8(body.to_vec())
+            .map(OptionalAlternate::Available)
+            .map_err(|_| "unable to decode certificate as UTF-8".into())
     }
 
     /// Revokes a previously issued certificate
@@ -385,7 +406,17 @@ impl AccountInner {
         nonce: Option<String>,
         url: &str,
     ) -> Result<BytesResponse, Error> {
-        self.client.post(payload, nonce, self, url).await
+        self.post_accepting(payload, nonce, url, None).await
+    }
+
+    pub(crate) async fn post_accepting(
+        &self,
+        payload: Option<&impl Serialize>,
+        nonce: Option<String>,
+        url: &str,
+        accept: Option<&'static str>,
+    ) -> Result<BytesResponse, Error> {
+        self.client.post(payload, nonce, self, url, accept).await
     }
 }
 
@@ -538,7 +569,13 @@ impl AccountBuilder {
         };
 
         let rsp = client
-            .post(Some(&payload), None, &key, &client.directory.new_account)
+            .post(
+                Some(&payload),
+                None,
+                &key,
+                &client.directory.new_account,
+                None,
+            )
             .await?;
 
         let account_url = rsp

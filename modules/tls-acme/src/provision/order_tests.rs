@@ -9,6 +9,8 @@ use ferric_observability::CompositeEventSink;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+mod merkle_tree;
+
 use super::*;
 use crate::cache::tests::test_config;
 use crate::config::CertKeySpec;
@@ -17,11 +19,13 @@ use crate::config::CertKeySpec;
 #[derive(Clone, Debug)]
 struct Received {
     path: String,
+    accept: Option<String>,
     payload: Value,
 }
 
 struct Answer {
     status: u16,
+    /// A string is sent as it is.
     body: Value,
 }
 
@@ -185,11 +189,16 @@ async fn serve(
         let body = if request.path == "/nonce" {
             String::new()
         } else {
-            answer.body.to_string().replace("SERVER_URL", &url)
+            let body = answer
+                .body
+                .as_str()
+                .map_or_else(|| answer.body.to_string(), ToString::to_string);
+            body.replace("SERVER_URL", &url)
         };
         let response = format!(
             "HTTP/1.1 {} Test\r\nContent-Length: {}\r\nConnection: close\r\n\
-             Replay-Nonce: nonce\r\nRetry-After: 21600\r\nLocation: {url}/order/1\r\n\r\n{body}",
+             Replay-Nonce: nonce\r\nRetry-After: 21600\r\nLocation: {url}/order/1\r\n\
+             Link: </landmark>;rel=\"acme-optional-alternate\"\r\n\r\n{body}",
             answer.status,
             body.len()
         );
@@ -204,11 +213,13 @@ async fn read_request(stream: &mut Box<dyn Stream>) -> Option<Received> {
         head.push(stream.read_u8().await.ok()?);
     }
     let head = String::from_utf8(head).ok()?;
-    let body_len = head
-        .lines()
-        .filter_map(|line| line.split_once(": "))
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .map_or(0, |(_, value)| value.parse().unwrap());
+    let header = |wanted: &str| {
+        head.lines()
+            .filter_map(|line| line.split_once(": "))
+            .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| value.to_string())
+    };
+    let body_len = header("content-length").map_or(0, |value| value.parse().unwrap());
     let mut body = vec![0; body_len];
     stream.read_exact(&mut body).await.ok()?;
     let payload = serde_json::from_slice::<Value>(&body)
@@ -220,6 +231,7 @@ async fn read_request(stream: &mut Box<dyn Stream>) -> Option<Received> {
         .unwrap_or_default();
     Some(Received {
         path: head.split(' ').nth(1)?.to_string(),
+        accept: header("accept"),
         payload,
     })
 }
@@ -242,6 +254,7 @@ async fn cache_certificate(config: &AcmeConfig, age: Duration, lifetime: Duratio
     let cached = CertificateCacheData {
         certificate_chain_pem: certificate.pem(),
         private_key_pem: key.serialize_pem(),
+        landmark: None,
     };
     config
         .certificate_cache

@@ -137,6 +137,9 @@ version = "1.1.0"
 version = "1.0.104"
 features = ["derive"]
 
+[dependencies.url]
+version = "2"
+
 [dependencies.serde_json]
 version = "1.0.78"
 

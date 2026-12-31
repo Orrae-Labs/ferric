@@ -10,6 +10,7 @@ use ferric_core::validate_directive;
 use ferric_tls::validate_tls_common;
 
 use crate::config::AcmeProviderConfig;
+use crate::merkle_tree::MerkleTreeConfig;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -32,7 +33,7 @@ impl ConfigurationValidator for TlsAcmeConfigurationValidator {
         validate_directive!(config, validator_ctx.used_directives, eab, optional args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         crate::config::parse_challenge(config)
             .map_err(|error| error.into_validation_error(config))?;
-        AcmeProviderConfig::from_block(config, &[])
+        let primary = AcmeProviderConfig::from_block(config, &[])
             .map_err(|error| error.into_validation_error(config))?;
         validate_directive!(config, validator_ctx.used_directives, cache, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
         validate_directive!(config, validator_ctx.used_directives, save, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
@@ -69,36 +70,67 @@ impl ConfigurationValidator for TlsAcmeConfigurationValidator {
 
         // Fallback ACME providers
         validate_directive!(config, validator_ctx.used_directives, fallback, no_args, {
-            let mut local_ctx = ConfigurationValidatorContext {
-                used_directives: std::collections::HashSet::new(),
-                is_global: false,
-                scoped_validators: validator_ctx.scoped_validators.clone(),
-                diagnostics: Vec::new(),
-                scope: validator_ctx.scope.clone(),
-            };
-            validate_directive!(fallback, local_ctx.used_directives, directory, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-            validate_directive!(fallback, local_ctx.used_directives, contact, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-            validate_directive!(fallback, local_ctx.used_directives, profile, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
-            validate_directive!(fallback, local_ctx.used_directives, eab, optional args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
+            validate_provider_block(fallback, "fallback", &[], validator_ctx)?;
             AcmeProviderConfig::from_block(fallback, &[])
                 .map_err(|error| error.into_validation_error(fallback))?;
-            for unused in fallback
-                .directives
-                .keys()
-                .filter(|d| !local_ctx.used_directives.contains(*d))
-            {
-                validator_ctx.diagnostics.push(local_ctx.create_diagnostic(
-                    ferric_core::config::validator::ConfigurationValidatorDiagnosticKind::UnknownDirective,
-                    format!("`{unused}` is not a valid `fallback` provider directive"),
-                    fallback.span.clone(),
-                ));
-            }
         });
+
+        // The provider of Merkle Tree Certificates
+        validate_directive!(
+            config,
+            validator_ctx.used_directives,
+            merkle_tree,
+            no_args,
+            {
+                validate_provider_block(
+                    merkle_tree,
+                    "merkle_tree",
+                    &["key_algo", "key_size"],
+                    validator_ctx,
+                )?;
+                MerkleTreeConfig::from_block(merkle_tree, &primary)
+                    .map_err(|error| error.into_validation_error(merkle_tree))?;
+            }
+        );
 
         add_acme_best_practice_diagnostics(config, validator_ctx);
 
         Ok(())
     }
+}
+
+/// Checks the directives of a block for another ACME provider, which can also have those in
+/// `more`.
+fn validate_provider_block(
+    block: &ServerConfigurationBlock,
+    name: &str,
+    more: &[&str],
+    validator_ctx: &mut ConfigurationValidatorContext,
+) -> Result<(), ferric_core::config::validator::ConfigurationValidationError> {
+    let mut used = std::collections::HashSet::new();
+    validate_directive!(block, used, directory, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
+    validate_directive!(block, used, contact, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
+    validate_directive!(block, used, profile, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
+    validate_directive!(block, used, eab, optional args(2) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _), ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
+    validate_directive!(block, used, key_algo, optional args(1) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
+    validate_directive!(block, used, key_size, optional args(1) => [ServerConfigurationValue::Number(_, _)], {});
+    used.retain(|directive| {
+        !["key_algo", "key_size"].contains(&directive.as_str())
+            || more.contains(&directive.as_str())
+    });
+    for unused in block
+        .directives
+        .keys()
+        .filter(|directive| !used.contains(*directive))
+    {
+        let diagnostic = validator_ctx.create_diagnostic(
+            ferric_core::config::validator::ConfigurationValidatorDiagnosticKind::UnknownDirective,
+            format!("`{unused}` is not a valid `{name}` provider directive"),
+            block.span.clone(),
+        );
+        validator_ctx.diagnostics.push(diagnostic);
+    }
+    Ok(())
 }
 
 fn directive_span(
@@ -307,9 +339,39 @@ mod tests {
                 ("fallback", fallback(("directory", text("x")))),
                 "directory",
             ),
+            (
+                ("merkle_tree", fallback(("directory", text("x")))),
+                "directory",
+            ),
+            (
+                ("merkle_tree", fallback(("key_algo", text("x")))),
+                "key_algo",
+            ),
         ] {
             let error = validate(&block(vec![entry]), None).unwrap_err().to_string();
             assert!(error.contains(&format!("`{directive}`")), "{error}");
+        }
+    }
+
+    // Requirement: a block for another provider has only the directives that have an effect there.
+    #[test]
+    fn provider_blocks_have_their_own_directives() {
+        for (name, directive, is_known) in [
+            ("fallback", "profile", true),
+            ("fallback", "key_algo", false),
+            ("fallback", "save", false),
+            ("merkle_tree", "profile", true),
+            ("merkle_tree", "key_algo", true),
+            ("merkle_tree", "save", false),
+        ] {
+            let children = block(vec![(directive, text("PKCS_ML_DSA_65"))]);
+            let entry = ServerConfigurationDirectiveEntry {
+                children: Some(children),
+                ..ServerConfigurationDirectiveEntry::default()
+            };
+            let config = block(vec![("contact", text("admin@example.com")), (name, entry)]);
+            let messages = validate(&config, None).unwrap();
+            assert_eq!(messages.is_empty(), is_known, "{messages:?}");
         }
     }
 

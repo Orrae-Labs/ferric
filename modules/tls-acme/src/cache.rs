@@ -31,6 +31,7 @@ static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 pub type MemoryCache = Arc<RwLock<HashMap<String, Vec<u8>>>>;
 
 /// Represents the type of cache to use for storing ACME data.
+#[derive(Clone)]
 pub enum AcmeCache {
     /// Use an in-memory cache.
     Memory(MemoryCache),
@@ -239,6 +240,21 @@ pub fn is_valid_key(key: &str) -> bool {
 pub struct CertificateCacheData {
     pub certificate_chain_pem: String,
     pub private_key_pem: String,
+    /// The landmark-relative form of a Merkle Tree Certificate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landmark: Option<Landmark>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Landmark {
+    /// The CA offers it at this URL once it exists.
+    Pending {
+        url: String,
+    },
+    Available {
+        certificate_chain_pem: String,
+    },
 }
 
 /// Generates an account cache key from contact emails and ACME directory URL.
@@ -275,7 +291,7 @@ pub fn get_certificate_cache_key(config: &crate::config::AcmeConfig) -> String {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
             xxh3_128(
                 format!(
-                    "{}{};{}{}",
+                    "{}{};{}{}{}",
                     domains_joined,
                     config
                         .profile
@@ -283,6 +299,7 @@ pub fn get_certificate_cache_key(config: &crate::config::AcmeConfig) -> String {
                         .map_or_else(String::new, |p| format!(";{p}")),
                     algo,
                     rsa_key_size,
+                    config.merkle_tree.as_ref().map_or("", |_| ";merkle-tree"),
                 )
                 .as_bytes()
             )
@@ -404,6 +421,7 @@ pub(crate) mod tests {
             post_obtain_command: None,
             error_message: Arc::default(),
             ocsp_handle: None,
+            merkle_tree: None,
             renewal: crate::provision::renewal::RenewalState::default(),
         }
     }

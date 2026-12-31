@@ -88,6 +88,7 @@ After creating the record, Ferric queries every address of the zone's authoritat
 | `on_demand_ask_auth`            | `<string>`                         | none                                                                          | Authorization header for the approval endpoint (optional). |
 | `on_demand_ask_no_verification` | `<bool>`                           | `false`                                                                       | Skip TLS verification for the approval endpoint.      |
 | `fallback`                      | `{ ... }`                          | none                                                                          | Fallback provider block (repeatable).                 |
+| `merkle_tree`                   | `{ ... }`                          | none                                                                          | Also order a [Merkle Tree Certificate](#merkle-tree-certificates). |
 | `key_algo`                      | `<string>`                         | `PKCS_ECDSA_P384_SHA384`, or `PKCS_RSA_SHA256` when `key_size` is set          | Key algorithm for certificate signing.                |
 | `key_size`                      | `<int>`                            | `3072` for RSA algorithms                                                     | RSA key size in bits: `2048`, `3072`, `4096`. RSA algorithms only. |
 
@@ -273,6 +274,47 @@ example.com {
 
 Each `fallback` block accepts `directory`, `contact`, `eab`, and `profile`. Without a `contact`, it uses that of the primary provider. It does not inherit the other settings, because they belong to one CA. Without a `directory`, it uses Let's Encrypt production.
 
+## Merkle Tree Certificates
+
+With a `merkle_tree` block, Ferric orders a second certificate for the same hostnames: a Merkle Tree Certificate ([draft-ietf-plants-merkle-tree-certs-09](https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs/09/)). Clients that request the trust anchor of its CA get this one, and all others get the ordinary certificate. A Merkle Tree Certificate makes post-quantum signatures practical, because one signature of the CA covers many certificates.
+
+```ferric
+example.com {
+    tls {
+        provider acme
+        challenge http-01
+        contact admin@example.com
+
+        merkle_tree {
+            directory https://acme-staging-v02.api.letsencrypt.org/directory
+            profile mtcshortlived
+        }
+    }
+}
+```
+
+This example uses the staging environment of Let's Encrypt, whose certificates no browser trusts by default. Use it only for tests.
+
+| Directive   | Default                          | Description                                                          |
+| ----------- | -------------------------------- | -------------------------------------------------------------------- |
+| `directory` | the CA of the `tls` block        | ACME directory URL of a CA that issues Merkle Tree Certificates      |
+| `profile`   | none                             | ACME profile. A `profile` of the `tls` block does not apply here     |
+| `contact`   | that of the `tls` block          | Contact email address for the account                                |
+| `eab`       | that of the `tls` block, if `directory` is not set here | External account binding key ID and HMAC secret |
+| `key_algo`  | `PKCS_ML_DSA_44`                 | Key algorithm. Let's Encrypt accepts no other for these certificates |
+| `key_size`  | `3072` for RSA algorithms        | RSA key size in bits                                                 |
+
+The challenge, the cache, `no_verification` and `on_demand` are those of the `tls` block. `fallback`, `save` and `post_obtain_command` apply only to the ordinary certificate.
+
+The CA issues a standalone certificate at once. If it also offers a landmark-relative certificate, which is much smaller, Ferric asks for it until the CA has it. It then sends that one to clients that are up to date enough for it. If one of these steps fails, Ferric logs it and keeps using the certificates that it has.
+
+If the CA does not say which trust anchors a standalone certificate belongs to, Ferric takes them from the certificate. If the CA issues an ordinary certificate, the order counts as failed, because the `directory` or the `profile` is wrong.
+
+> [!note]
+> Merkle Tree Certificates and the TLS extension that selects them are Internet-Drafts, not finished standards. They can still change, and Ferric then follows the new version.
+
+To use certificates from other tools, see `negotiated_cert` in [Security and TLS](/docs/configuration/security/tls#certificates-for-clients-that-request-a-trust-anchor).
+
 ## Save certificates
 
 Use `save` to write certificates for other tools or for backup:
@@ -329,6 +371,8 @@ The ACME background task emits log events and metrics through the configured obs
 | `INFO`  | `On-demand certificate pre-loaded for SNI <host>:<port>`                  | On-demand certificate loaded from cache |
 | `INFO`  | `ACME certificate issued for domains: ...`                                | Successful certificate issuance         |
 | `INFO`  | `ACME account created for directory ..., contact: ...`                    | New ACME account registration           |
+| `INFO`  | `Installed the landmark-relative Merkle Tree Certificate for ...`         | The smaller certificate is in use       |
+| `WARN`  | `Failed to get the landmark-relative Merkle Tree Certificate for ...`     | Ferric keeps the standalone one and asks again |
 | `INFO`  | `Post-obtain command started for ...: <cmd>`                              | Post-obtain hook execution              |
 | `WARN`  | `ACME certificate provisioning error for ...: <error>`                    | Certificate issuance failure            |
 | `WARN`  | `The primary ACME provider <directory> issued no certificate for ..., trying the next one: <error>` | A provider failed and a fallback is tried |
@@ -426,7 +470,7 @@ In OTLP log records, the `summary` field acts as the log body and Ferric emits `
 | `ferric.acme.lock_acquired_total`       | Counter | `ferric.acme.domains`, `ferric.acme.lock_key`                                     | Provisioning locks acquired                  |
 | `ferric.acme.lock_contention_total`     | Counter | `ferric.acme.domains`, `ferric.acme.lock_key`                                     | Cycles skipped, peer holds the lock          |
 | `ferric.acme.lock_breaks_total`         | Counter | `ferric.acme.domains`, `ferric.acme.lock_key`                                     | Stale locks broken (crashed holder)          |
-| `ferric.tls.certificate_not_after`      | Gauge   | `ferric.host`, `ferric.tls.provider` (`acme`), `crypto.certificate.serial_number` | Certificate `notAfter` as Unix epoch seconds |
+| `ferric.tls.certificate_not_after`      | Gauge   | `ferric.host`, `ferric.tls.provider` (`acme`, `acme_merkle_tree`), `crypto.certificate.serial_number` | Certificate `notAfter` as Unix epoch seconds |
 
 ## See also
 

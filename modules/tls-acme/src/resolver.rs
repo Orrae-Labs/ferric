@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use ferric_tls::TlsResolver;
 use ferric_tls::builder::SessionResumption;
-use rustls::server::{ResolvesServerCert, ServerConfig};
+use ferric_tls::negotiation::negotiate;
+use rustls::server::{ClientHello, ResolvedServerCert, ResolvesServerCert, ServerConfig};
 use rustls::sign::CertifiedKey;
 use tokio_rustls::StartHandshake;
 use tokio_rustls::server::TlsStream;
@@ -80,6 +81,16 @@ impl ResolvesServerCert for AcmeResolver {
         }
 
         certified_key
+    }
+
+    fn resolve_path(&self, client_hello: ClientHello<'_>) -> Option<ResolvedServerCert> {
+        let negotiated = self
+            .source
+            .certificate(client_hello.server_name())
+            .map_or_default(|certificate| Arc::clone(&certificate.negotiated.read()));
+        negotiate(&negotiated, client_hello, || {
+            self.resolve(client_hello).map(ResolvedServerCert::from)
+        })
     }
 }
 

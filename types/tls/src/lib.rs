@@ -37,6 +37,7 @@ pub mod directives;
 /// HTTP endpoints that TLS providers ask about a hostname.
 pub mod endpoint;
 /// The choice of a certificate by the trust anchors of the client.
+pub mod merkle_tree;
 pub mod negotiation;
 /// Unified TLS observability helpers shared by every TLS provider.
 #[cfg(feature = "observability")]

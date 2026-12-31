@@ -20,12 +20,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use instant_acme::{
-    AuthorizationStatus, CertificateIdentifier, Identifier, NewOrder, OrderStatus, RetryPolicy,
+    AuthorizationStatus, CertificateFormat, CertificateIdentifier, Identifier, NewOrder,
+    OrderStatus, RetryPolicy,
 };
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
-use crate::cache::{CertificateCacheData, get_account_cache_key, get_certificate_cache_key};
+use crate::cache::{
+    CertificateCacheData, Landmark, get_account_cache_key, get_certificate_cache_key,
+};
 use crate::challenge::tlsalpn01::{ChallengeCert, generate_challenge_cert, validation_server_name};
 use crate::challenge::{ConfiguredChallenge, Http01Challenge, TlsAlpn01Challenge};
 use crate::config::AcmeConfig;
@@ -86,6 +89,7 @@ pub async fn provision_certificate(
 ) -> Result<ProvisionOutcome, Box<dyn std::error::Error + Send + Sync>> {
     let checked = check_certificate_validity_or_install_cached(config, event_sink).await;
     if matches!(checked, Ok(true)) {
+        crate::merkle_tree::fetch_landmark(config, event_sink).await;
         return Ok(ProvisionOutcome::AlreadyValid);
     }
     if !config.renewal.orders.is_order_allowed(Instant::now()) {
@@ -622,16 +626,8 @@ async fn provision_certificate_inner(
         }
         complete_authorizations(config, &mut order, &log).await?;
         wait_until_order_ready(&mut order, &log).await?;
-        let (certificate_chain_pem, private_key_pem) =
-            finalize_order(config, &mut order, &log).await?;
-        store_and_install_certificate(
-            config,
-            certificate_cache_key,
-            certificate_chain_pem,
-            private_key_pem,
-            event_sink,
-        )
-        .await
+        let issued = finalize_order(config, &mut order, &log).await?;
+        store_and_install_certificate(config, certificate_cache_key, issued, event_sink).await
     }
     .await;
 
@@ -1194,12 +1190,12 @@ async fn wait_until_order_ready(
 
 /// Sends the CSR and downloads the issued certificate.
 ///
-/// Returns the PEM certificate chain and the PEM private key.
+/// Returns the certificate and its private key.
 async fn finalize_order(
     config: &AcmeConfig,
     order: &mut instant_acme::Order,
     log: &OrderLog<'_>,
-) -> Result<(String, String), Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<CertificateCacheData, Box<dyn std::error::Error + Send + Sync>> {
     let domains = log.domains;
     let provider_name = log.provider_name;
     let (private_key, csr) = match generate_csr(order.identifiers(), config.cert_key).await {
@@ -1228,8 +1224,23 @@ async fn finalize_order(
         );
         return Err(Box::new(e));
     }
-    match order.poll_certificate(&RetryPolicy::default()).await {
-        Ok(certificate_chain_pem) => Ok((certificate_chain_pem, private_key_pem)),
+    let format = if config.merkle_tree.is_some() {
+        CertificateFormat::ChainWithProperties
+    } else {
+        CertificateFormat::Chain
+    };
+    match order
+        .poll_certificate(&RetryPolicy::default(), format)
+        .await
+    {
+        Ok(issued) => Ok(CertificateCacheData {
+            certificate_chain_pem: issued.chain,
+            private_key_pem,
+            landmark: issued
+                .optional_alternate
+                .filter(|_| config.merkle_tree.is_some())
+                .map(|url| Landmark::Pending { url }),
+        }),
         Err(e) => {
             log.step_failed(
                 "ACME certificate obtain failed",
@@ -1248,18 +1259,15 @@ async fn finalize_order(
 async fn store_and_install_certificate(
     config: &AcmeConfig,
     certificate_cache_key: &str,
-    certificate_chain_pem: String,
-    private_key_pem: String,
+    cache_data: CertificateCacheData,
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let certs = CertificateDer::pem_slice_iter(certificate_chain_pem.as_bytes())
+    let certs = CertificateDer::pem_slice_iter(cache_data.certificate_chain_pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()?;
-    let private_key = PrivateKeyDer::from_pem_slice(private_key_pem.as_bytes())?;
-
-    let cache_data = CertificateCacheData {
-        certificate_chain_pem,
-        private_key_pem,
-    };
+    let private_key = PrivateKeyDer::from_pem_slice(cache_data.private_key_pem.as_bytes())?;
+    if config.merkle_tree.is_some() {
+        crate::merkle_tree::check(&cache_data)?;
+    }
 
     if let Err(err) = config
         .certificate_cache
