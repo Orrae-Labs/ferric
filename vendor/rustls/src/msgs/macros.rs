@@ -41,11 +41,13 @@ macro_rules! enum_builder {
             reason = "which methods are dead differs by type, so `expect` would be unfulfilled for some"
         )]
         impl $enum_name {
+            /// The wire encoding of the value.
             #[allow(dead_code, reason = "generated for every type, called for some")]
             $enum_vis fn to_array(self) -> [u8; core::mem::size_of::<$uint>()] {
                 <$uint>::from(self).to_be_bytes()
             }
 
+            /// The name of the variant, or `None` for an unknown value.
             #[allow(dead_code, reason = "generated for every type, called for some")]
             $enum_vis fn as_str(&self) -> Option<&'static str> {
                 match self {
