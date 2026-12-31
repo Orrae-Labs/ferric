@@ -447,9 +447,3 @@ pub mod quic;
 pub mod ticketer;
 
 pub mod time_provider;
-
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
-)]
-mod lock;

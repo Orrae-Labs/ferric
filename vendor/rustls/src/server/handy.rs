@@ -27,8 +27,8 @@ mod cache {
     use core::fmt::{Debug, Formatter};
     use std::sync::Arc;
 
-    use crate::lock::Mutex;
     use crate::{limited_cache, server};
+    use parking_lot::Mutex;
 
     /// An implementer of `StoresServerSessions` that stores everything
     /// in memory.  It enforces a limit on the number of stored sessions
@@ -56,16 +56,16 @@ mod cache {
     )]
     impl server::StoresServerSessions for ServerSessionMemoryCache {
         fn put(&self, key: Vec<u8>, value: Vec<u8>) -> bool {
-            self.cache.lock().unwrap().insert(key, value);
+            self.cache.lock().insert(key, value);
             true
         }
 
         fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
-            self.cache.lock().unwrap().get(key).cloned()
+            self.cache.lock().get(key).cloned()
         }
 
         fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
-            self.cache.lock().unwrap().remove(key)
+            self.cache.lock().remove(key)
         }
 
         fn can_cache(&self) -> bool {

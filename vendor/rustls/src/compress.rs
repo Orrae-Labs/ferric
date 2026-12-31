@@ -35,7 +35,8 @@
 use core::fmt::Debug;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::Mutex;
+
+use parking_lot::Mutex;
 
 use crate::enums::CertificateCompressionAlgorithm;
 use crate::msgs::base::{Payload, PayloadU24};
@@ -370,7 +371,7 @@ impl CompressionCache {
         let encoding = original.get_encoding();
         let algorithm = compressor.algorithm();
 
-        let mut cache = entries.lock().map_err(|_| CompressionFailed)?;
+        let mut cache = entries.lock();
         for (i, item) in cache.iter().enumerate() {
             if item.algorithm == algorithm && item.original == encoding {
                 // this item is now MRU
@@ -395,7 +396,7 @@ impl CompressionCache {
         });
 
         // insert into cache
-        let mut cache = entries.lock().map_err(|_| CompressionFailed)?;
+        let mut cache = entries.lock();
         if cache.len() == max_size {
             cache.pop_front();
         }

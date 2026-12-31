@@ -6,9 +6,9 @@ use std::io;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::Mutex;
 
 use log::warn;
+use parking_lot::Mutex;
 
 use crate::KeyLog;
 
@@ -102,12 +102,9 @@ impl KeyLogFile {
 
 impl KeyLog for KeyLogFile {
     fn log(&self, label: &str, client_random: &[u8], secret: &[u8]) {
-        match self
-            .0
-            .lock()
-            .unwrap()
-            .try_write(label, client_random, secret)
-        {
+        // Bind the result first so that the lock is released before logging.
+        let result = self.0.lock().try_write(label, client_random, secret);
+        match result {
             Ok(()) => {}
             Err(e) => {
                 warn!("error writing to key log file: {e}");
@@ -119,8 +116,8 @@ impl KeyLog for KeyLogFile {
 impl Debug for KeyLogFile {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self.0.try_lock() {
-            Ok(key_log_file) => write!(f, "{key_log_file:?}"),
-            Err(_) => write!(f, "KeyLogFile {{ <locked> }}"),
+            Some(key_log_file) => write!(f, "{key_log_file:?}"),
+            None => write!(f, "KeyLogFile {{ <locked> }}"),
         }
     }
 }

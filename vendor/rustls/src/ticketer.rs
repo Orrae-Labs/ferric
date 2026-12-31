@@ -1,6 +1,6 @@
 use core::mem;
-use std::sync::{RwLock, RwLockReadGuard};
 
+use parking_lot::{RwLock, RwLockReadGuard};
 use pki_types::UnixTime;
 
 use crate::server::ProducesTickets;
@@ -65,7 +65,7 @@ impl TicketRotator {
         // Fast, common, & read-only path in case we do not need to switch
         // to the next ticketer yet
         {
-            let read = self.state.read().ok()?;
+            let read = self.state.read();
 
             if now <= read.next_switch_time {
                 return Some(read);
@@ -76,13 +76,13 @@ impl TicketRotator {
         // Generate a potential "next" ticketer outside the lock.
         let next = (self.generator)().ok()?;
 
-        let mut write = self.state.write().ok()?;
+        let mut write = self.state.write();
 
         if now <= write.next_switch_time {
             // Another thread beat us to it.  Nothing to do.
             drop(write);
 
-            return self.state.read().ok();
+            return Some(self.state.read());
         }
 
         // Now we have:
@@ -93,7 +93,7 @@ impl TicketRotator {
         write.next_switch_time = now.saturating_add(u64::from(self.lifetime));
         drop(write);
 
-        self.state.read().ok()
+        Some(self.state.read())
     }
 }
 
