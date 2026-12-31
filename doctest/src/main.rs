@@ -1,6 +1,7 @@
-use std::fs;
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ferric = std::env::args_os()
+        .nth(1)
+        .ok_or("usage: ferric-doctest <path of the ferric executable>")?;
     let docs_files = glob::glob("./docs/**/*.md")?;
 
     for file in docs_files {
@@ -26,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             std::fs::write(&temp_file, block)?;
 
-            let output = std::process::Command::new(get_ferric_bin_path())
+            let output = std::process::Command::new(&ferric)
                 .arg("validate")
                 .arg("-c")
                 .arg(temp_file.path())
@@ -76,12 +77,4 @@ fn find_ferric_code_blocks(
     }
 
     result
-}
-
-fn get_ferric_bin_path() -> &'static str {
-    if fs::exists("target/debug/ferric").unwrap_or(false) {
-        "target/debug/ferric"
-    } else {
-        "target/release/ferric"
-    }
 }

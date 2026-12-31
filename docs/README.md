@@ -121,7 +121,7 @@ Run these commands from the repository root after you change configuration docs:
 
 ```bash
 cargo run -p ferric -- validate -c ferric.conf
-cargo run --manifest-path doctest/Cargo.toml
+cargo xtask check configs
 ```
 
 Ferric validates the sample config. The doctest setup runs doc examples against the built binary.

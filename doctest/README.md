@@ -5,11 +5,7 @@ This directory contains a program that would test the configuration examples (`f
 To run it, run this command from the project root:
 
 ```bash
-cargo run --manifest-path doctest/Cargo.toml
+cargo xtask check configs
 ```
 
-The program would require a Ferric binary to be built (debug binaries are preferred over release binaries in this program), as it uses the `ferric validate` command to check the configuration examples. You can build the binary with:
-
-```bash
-cargo build -p ferric
-```
+This also builds the Ferric binary, because the program checks the configuration examples with its `ferric validate` command. The program gets the path of the binary as its argument.

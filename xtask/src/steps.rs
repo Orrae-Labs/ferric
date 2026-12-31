@@ -90,7 +90,12 @@ impl Step {
                 let manifest = ["--locked", "--manifest-path", "doctest/Cargo.toml"];
                 clippy(root, &manifest)?;
                 cargo(root, &["build", "--locked", "--package", "ferric"])?;
-                run(command("cargo", root).arg("run").args(manifest))
+                let ferric = Workspace::load(root)?.target_directory.join("debug/ferric");
+                run(command("cargo", root)
+                    .arg("run")
+                    .args(manifest)
+                    .arg("--")
+                    .arg(ferric))
             }
             Self::Markdown => {
                 run(command("rumdl", root).args(["fmt", "--check", "docs"]))?;

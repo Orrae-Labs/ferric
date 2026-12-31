@@ -56,4 +56,4 @@ jobs:
       - name: Test the documentation
         shell: bash
         run: |
-          cargo run --manifest-path doctest/Cargo.toml
+          cargo run --manifest-path doctest/Cargo.toml -- target/debug/ferric
