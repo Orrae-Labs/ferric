@@ -11,9 +11,9 @@ fn filetime_to_seconds(ft: FILETIME) -> f64 {
 }
 
 pub(super) fn read_process_state() -> Option<ProcessStateSnapshot> {
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     // SAFETY: `GetCurrentProcess` takes no arguments and returns a pseudo
     // handle for the calling process; it cannot fail and needs no cleanup.
-    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     let process_handle: HANDLE = unsafe { GetCurrentProcess() };
 
     let mut creation_time = FILETIME::default();
@@ -21,10 +21,10 @@ pub(super) fn read_process_state() -> Option<ProcessStateSnapshot> {
     let mut kernel_time = FILETIME::default();
     let mut user_time = FILETIME::default();
 
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     // SAFETY: `process_handle` is the current-process pseudo handle, which is
     // always valid, and each out pointer is a live, writable local `FILETIME`
     // that outlives the call.
-    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     let times_result = unsafe {
         GetProcessTimes(
             process_handle,
@@ -48,9 +48,9 @@ pub(super) fn read_process_state() -> Option<ProcessStateSnapshot> {
         return None;
     };
     let mut pmc = PROCESS_MEMORY_COUNTERS::default();
+    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     // SAFETY: `process_handle` is the current-process pseudo handle, `pmc` is a
     // live, writable `PROCESS_MEMORY_COUNTERS`, and `pmc_size` is its exact size.
-    #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
     let memory_result = unsafe { GetProcessMemoryInfo(process_handle, &raw mut pmc, pmc_size) };
     if let Err(e) = memory_result {
         ferric_core::log_debug!("GetProcessMemoryInfo failed: {}", e);

@@ -374,6 +374,10 @@ fn parse_scrypt(hash: &str) -> Result<PasswordHash, InvalidPasswordHash> {
 #[cfg(not(feature = "fips"))]
 fn derive_scrypt(plain: &str, salt: &[u8], cost: ScryptCost, length: usize) -> Option<Vec<u8>> {
     let mut derived = vec![0u8; length];
+    #[expect(
+        unsafe_code,
+        reason = "`aws-lc-rs` does not expose scrypt, and no safe scrypt crate is in Cargo.lock, so this calls `aws-lc-sys` directly"
+    )]
     // Had to use `aws-lc-sys` directly here, because `aws-lc-rs` doesn't expose
     // scrypt hashing functions
     //
@@ -381,10 +385,6 @@ fn derive_scrypt(plain: &str, salt: &[u8], cost: ScryptCost, length: usize) -> O
     // from `salt`, and writes exactly `derived.len()` bytes to `derived`. Each pointer comes from
     // a live slice paired with that slice's own length, and all three outlive the call.
     // `ret` is `1` on success.
-    #[expect(
-        unsafe_code,
-        reason = "`aws-lc-rs` does not expose scrypt, and no safe scrypt crate is in Cargo.lock, so this calls `aws-lc-sys` directly"
-    )]
     let ret = unsafe {
         aws_lc_sys::EVP_PBE_scrypt(
             plain.as_ptr().cast(),

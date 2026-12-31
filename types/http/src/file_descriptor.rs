@@ -447,12 +447,12 @@ impl Drop for ReusedFile {
                 {
                     use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle};
                     let handle = inner.as_raw_handle();
-                    // SAFETY: `handle` belongs to `inner`, which outlives
-                    // `std_inner`; `into_raw_handle` gives it back unclosed.
                     #[expect(
                         unsafe_code,
                         reason = "zincio's Windows File exposes only a raw handle; there is no safe borrow to seek through"
                     )]
+                    // SAFETY: `handle` belongs to `inner`, which outlives
+                    // `std_inner`; `into_raw_handle` gives it back unclosed.
                     let mut std_inner = unsafe { std::fs::File::from_raw_handle(handle) };
                     let _rewind_failure_is_harmless = std_inner.rewind();
                     let _handle_stays_owned_by_inner = std_inner.into_raw_handle();
@@ -477,9 +477,9 @@ fn open_directory_fallback(
         .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
     {
         let filename_hstring = windows::core::HSTRING::from(path);
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         // SAFETY: `filename_hstring` is a valid NUL-terminated path that
         // outlives the call; the remaining arguments are plain flags.
-        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let h_dir_result = unsafe {
             windows::Win32::Storage::FileSystem::CreateFileW(
                 &filename_hstring,
@@ -496,11 +496,11 @@ fn open_directory_fallback(
         if let Ok(h_dir) = h_dir_result {
             use std::os::windows::io::FromRawHandle;
 
-            // SAFETY: h_dir.0 is a valid just-opened handle that nothing else owns.
             #[expect(
                 unsafe_code,
                 reason = "CreateFileW returns a raw handle; taking ownership has no safe form"
             )]
+            // SAFETY: h_dir.0 is a valid just-opened handle that nothing else owns.
             let std_file = unsafe { std::fs::File::from_raw_handle(h_dir.0) };
             // Directory handles can be used with IOCP
             // (and zincio::fs::File on Windows would use IOCP as well)

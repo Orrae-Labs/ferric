@@ -123,9 +123,9 @@ impl WindowsEventSource {
         use windows::core::PCWSTR;
 
         let source_name_wide: Vec<u16> = source_name.encode_utf16().chain(Some(0)).collect();
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         // SAFETY: both arguments are null or NUL-terminated UTF-16 buffers that
         // outlive the call.
-        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let handle =
             unsafe { RegisterEventSourceW(PCWSTR::null(), PCWSTR(source_name_wide.as_ptr())) }?;
 
@@ -153,9 +153,9 @@ impl WindowsEventSource {
         let message_wide: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
         let strings = [PCWSTR(message_wide.as_ptr())];
 
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         // SAFETY: `handle` is a live event source and `strings` points at a
         // NUL-terminated buffer that outlives the call.
-        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let _logging_cannot_report_its_own_failure = unsafe {
             ReportEventW(
                 self.handle,
@@ -175,8 +175,8 @@ impl WindowsEventSource {
 impl Drop for WindowsEventSource {
     fn drop(&mut self) {
         use windows::Win32::System::EventLog::DeregisterEventSource;
-        // SAFETY: `handle` came from RegisterEventSourceW and is released once, here.
         #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+        // SAFETY: `handle` came from RegisterEventSourceW and is released once, here.
         let _nothing_to_do_on_failure_during_drop = unsafe { DeregisterEventSource(self.handle) };
     }
 }
@@ -355,14 +355,14 @@ pub struct AppLogger {
     max_level: AtomicU8,
 }
 
-// SAFETY: the event-source HANDLE is a process-wide token from
-// RegisterEventSourceW. ReportEventW and DeregisterEventSource accept it from
-// any thread, and the Mutex in LoggerSink::EventLog serializes every use.
 #[cfg(windows)]
 #[expect(
     unsafe_code,
     reason = "HANDLE is a raw pointer, so the compiler cannot see that the event source may move between threads"
 )]
+// SAFETY: the event-source HANDLE is a process-wide token from
+// RegisterEventSourceW. ReportEventW and DeregisterEventSource accept it from
+// any thread, and the Mutex in LoggerSink::EventLog serializes every use.
 unsafe impl Send for WindowsEventSource {}
 
 static GLOBAL_LOGGER: OnceLock<AppLogger> = OnceLock::new();

@@ -81,14 +81,14 @@ pub(crate) enum ForkRole {
 }
 
 fn fork_process() -> Result<nix::unistd::ForkResult> {
-    // SAFETY: `daemonize` runs before Ferric starts a thread: the runtimes, the
-    // signal handler and the watcher of the configuration start in the daemon. Only
-    // jemalloc can have threads of its own, and it takes and releases its locks around
-    // a fork with `pthread_atfork`. So the child inherits no lock of another thread.
     #[expect(
         unsafe_code,
         reason = "`fork` is unsafe in nix and has no safe wrapper"
     )]
+    // SAFETY: `daemonize` runs before Ferric starts a thread: the runtimes, the
+    // signal handler and the watcher of the configuration start in the daemon. Only
+    // jemalloc can have threads of its own, and it takes and releases its locks around
+    // a fork with `pthread_atfork`. So the child inherits no lock of another thread.
     let result = unsafe { nix::unistd::fork() };
     Ok(result?)
 }
