@@ -115,8 +115,8 @@ impl From<Message<'_>> for PlainMessage {
 
 /// A decrypted TLS frame
 ///
-/// This type owns all memory for its interior parts. It can be decrypted from an OpaqueMessage
-/// or encrypted into an OpaqueMessage, and it is also used for joining and fragmenting.
+/// This type owns all memory for its interior parts. It can be decrypted from an `OpaqueMessage`
+/// or encrypted into an `OpaqueMessage`, and it is also used for joining and fragmenting.
 #[derive(Clone, Debug)]
 pub struct PlainMessage {
     pub typ: ContentType,

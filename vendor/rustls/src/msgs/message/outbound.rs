@@ -28,7 +28,7 @@ impl OutboundPlainMessage<'_> {
 
 /// A collection of borrowed plaintext slices.
 ///
-/// Warning: OutboundChunks does not guarantee that the simplest variant is used.
+/// Warning: `OutboundChunks` does not guarantee that the simplest variant is used.
 /// Multiple can hold non fragmented or empty payloads.
 #[derive(Debug, Clone)]
 pub enum OutboundChunks<'a> {
@@ -36,7 +36,7 @@ pub enum OutboundChunks<'a> {
     Single(&'a [u8]),
     /// A collection of chunks (byte slices)
     /// and cursors to single out a fragmented range of bytes.
-    /// OutboundChunks assumes that start <= end
+    /// `OutboundChunks` assumes that start <= end
     Multiple {
         chunks: &'a [&'a [u8]],
         start: usize,

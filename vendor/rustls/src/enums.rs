@@ -544,7 +544,7 @@ impl SignatureScheme {
     /// Whether a particular `SignatureScheme` is allowed for TLS protocol signatures
     /// in TLS1.3.
     ///
-    /// This prevents (eg) RSA_PKCS1_SHA256 being offered or accepted, even if our
+    /// This prevents (eg) `RSA_PKCS1_SHA256` being offered or accepted, even if our
     /// verifier supports it for other protocol versions.
     ///
     /// See RFC8446 s4.2.3: <https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.3>

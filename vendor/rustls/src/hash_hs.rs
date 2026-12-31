@@ -9,7 +9,7 @@ use crate::msgs::message::{Message, MessagePayload};
 /// Early stage buffering of handshake payloads.
 ///
 /// Before we know the hash algorithm to use to verify the handshake, we just buffer the messages.
-/// During the handshake, we may restart the transcript due to a HelloRetryRequest, reverting
+/// During the handshake, we may restart the transcript due to a `HelloRetryRequest`, reverting
 /// from the `HandshakeHash` to a `HandshakeHashBuffer` again.
 #[derive(Clone)]
 pub(crate) struct HandshakeHashBuffer {
@@ -47,7 +47,7 @@ impl HandshakeHashBuffer {
         ctx.finish()
     }
 
-    /// We now know what hash function the verify_data will use.
+    /// We now know what hash function the `verify_data` will use.
     pub(crate) fn start_hash(self, provider: &'static dyn hash::Hash) -> HandshakeHash {
         let mut ctx = provider.start();
         ctx.update(&self.buffer);
@@ -104,7 +104,7 @@ impl HandshakeHash {
     }
 
     /// Take the current hash value, and encapsulate it in a
-    /// 'handshake_hash' handshake message.  Start this hash
+    /// '`handshake_hash`' handshake message.  Start this hash
     /// again, with that message at the front.
     pub(crate) fn rollup_for_hrr(&mut self) {
         let ctx = &mut self.ctx;

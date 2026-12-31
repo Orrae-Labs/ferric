@@ -302,7 +302,7 @@ pub enum CompressionCache {
     Enabled(CompressionCacheInner),
 }
 
-/// Innards of an enabled CompressionCache.
+/// Innards of an enabled `CompressionCache`.
 ///
 /// You cannot make one of these directly. Use [`CompressionCache::new`].
 #[derive(Debug)]

@@ -4,7 +4,7 @@ use crate::msgs::handshake::TrustAnchorId;
 use crate::server::ResolvedServerCert;
 use crate::sign;
 
-/// ActiveCertifiedKey wraps [`sign::CertifiedKey`] and tracks OSCP state in a single handshake.
+/// `ActiveCertifiedKey` wraps [`sign::CertifiedKey`] and tracks OSCP state in a single handshake.
 pub(super) struct ActiveCertifiedKey<'a> {
     key: &'a sign::CertifiedKey,
     ocsp: Option<&'a [u8]>,

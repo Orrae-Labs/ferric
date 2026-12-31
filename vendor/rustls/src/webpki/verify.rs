@@ -11,7 +11,7 @@ use crate::error::{Error, PeerMisbehaved};
 use crate::verify::{DigitallySignedStruct, HandshakeSignatureValid};
 
 /// Verify that the end-entity certificate `end_entity` is a valid server cert
-/// and chains to at least one of the trust anchors in the `roots` [RootCertStore].
+/// and chains to at least one of the trust anchors in the `roots` [`RootCertStore`].
 ///
 /// This function is primarily useful when building a custom certificate verifier. It
 /// performs **no revocation checking**. Implementers must handle this themselves,
@@ -42,7 +42,7 @@ pub fn verify_server_cert_signed_by_trust_anchor(
 /// Verify that the `end_entity` has an alternative name matching the `server_name`.
 ///
 /// Note: this only verifies the name and should be used in conjunction with more verification
-/// like [verify_server_cert_signed_by_trust_anchor]
+/// like [`verify_server_cert_signed_by_trust_anchor`]
 pub fn verify_server_name(
     cert: &ParsedCertificate<'_>,
     server_name: &ServerName<'_>,
@@ -124,7 +124,7 @@ impl fmt::Debug for WebPkiSupportedAlgorithms {
 pub struct ParsedCertificate<'a>(pub(crate) webpki::EndEntityCert<'a>);
 
 impl ParsedCertificate<'_> {
-    /// Get the parsed certificate's SubjectPublicKeyInfo (SPKI)
+    /// Get the parsed certificate's `SubjectPublicKeyInfo` (SPKI)
     pub fn subject_public_key_info(&self) -> SubjectPublicKeyInfoDer<'static> {
         self.0.subject_public_key_info()
     }
@@ -146,7 +146,7 @@ impl<'a> TryFrom<&'a CertificateDer<'a>> for ParsedCertificate<'a> {
 /// [`SignatureVerificationAlgorithm`], this function will map to several candidates and try each in
 /// succession until one succeeds or we exhaust all candidates.
 ///
-/// See [WebPkiSupportedAlgorithms::mapping] for more information.
+/// See [`WebPkiSupportedAlgorithms::mapping`] for more information.
 ///
 /// This crate does not use it: `rustls-platform-verifier` does.
 pub fn verify_tls12_signature(
@@ -184,8 +184,8 @@ pub fn verify_tls12_signature(
 /// supported scheme.
 ///
 /// This function verifies the `dss` signature over `message` using the subject public key from
-/// `cert`. Unlike [verify_tls12_signature], this function only tries the first matching scheme. See
-/// [WebPkiSupportedAlgorithms::mapping] for more information.
+/// `cert`. Unlike [`verify_tls12_signature`], this function only tries the first matching scheme. See
+/// [`WebPkiSupportedAlgorithms::mapping`] for more information.
 pub fn verify_tls13_signature(
     msg: &[u8],
     cert: &CertificateDer<'_>,
@@ -227,7 +227,7 @@ pub fn verify_tls13_signature_with_raw_key(
 }
 
 /// Verify that the end-entity certificate `end_entity` is a valid server cert
-/// and chains to at least one of the trust anchors in the `roots` [RootCertStore].
+/// and chains to at least one of the trust anchors in the `roots` [`RootCertStore`].
 ///
 /// `intermediates` contains all certificates other than `end_entity` that
 /// were sent as part of the server's `Certificate` message. It is in the

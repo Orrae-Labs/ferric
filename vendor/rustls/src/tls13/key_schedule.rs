@@ -19,8 +19,8 @@ use crate::{KeyLog, Tls13CipherSuite, quic};
 /// The "early secret" stage of the key schedule WITH a PSK.
 ///
 /// This is only useful when you need to use one of the binder
-/// keys, the "client_early_traffic_secret", or
-/// "early_exporter_master_secret".
+/// keys, the "`client_early_traffic_secret`", or
+/// "`early_exporter_master_secret`".
 ///
 /// See [`KeySchedulePreHandshake`] for more information.
 pub(crate) struct KeyScheduleEarly {
@@ -138,7 +138,7 @@ impl From<KeyScheduleEarly> for KeySchedulePreHandshake {
     }
 }
 
-/// KeySchedule during handshake.
+/// `KeySchedule` during handshake.
 ///
 /// Created by [`KeySchedulePreHandshake`].
 pub(crate) struct KeyScheduleHandshakeStart {
@@ -458,8 +458,8 @@ impl KeyScheduleClientBeforeFinished {
     }
 }
 
-/// KeySchedule during traffic stage, retaining the ability to calculate the client's
-/// finished verify_data. The traffic stage key schedule can be extracted from it
+/// `KeySchedule` during traffic stage, retaining the ability to calculate the client's
+/// finished `verify_data`. The traffic stage key schedule can be extracted from it
 /// through signing the client finished hash.
 pub(crate) struct KeyScheduleTrafficWithClientFinishedPending {
     handshake_client_traffic_secret: OkmBlock,
@@ -494,7 +494,7 @@ impl KeyScheduleTrafficWithClientFinishedPending {
     }
 }
 
-/// KeySchedule during traffic stage.  All traffic & exporter keys are guaranteed
+/// `KeySchedule` during traffic stage.  All traffic & exporter keys are guaranteed
 /// to be available.
 pub(crate) struct KeyScheduleTraffic {
     ks: KeyScheduleSuite,
@@ -726,8 +726,8 @@ impl KeyScheduleSuite {
         hkdf_expand_label_block(expander.as_ref(), b"traffic upd", &[])
     }
 
-    /// Derive the PSK to use given a resumption_master_secret and
-    /// ticket_nonce.
+    /// Derive the PSK to use given a `resumption_master_secret` and
+    /// `ticket_nonce`.
     fn derive_ticket_psk(&self, rms: &OkmBlock, nonce: &[u8]) -> OkmBlock {
         let expander = self.suite.hkdf_provider.expander_for_okm(rms);
         hkdf_expand_label_block(expander.as_ref(), b"resumption", nonce)

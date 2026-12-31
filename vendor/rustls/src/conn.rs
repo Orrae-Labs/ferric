@@ -1139,7 +1139,7 @@ impl<Data> ConnectionCore<Data> {
 /// Data specific to the peer's side (client or server).
 pub trait SideData: Debug {}
 
-/// An InboundPlainMessage which does not borrow its payload, but
+/// An `InboundPlainMessage` which does not borrow its payload, but
 /// references a range that can later be borrowed.
 struct InboundUnborrowedMessage {
     typ: ContentType,
@@ -1165,6 +1165,6 @@ impl InboundUnborrowedMessage {
     }
 }
 
-/// cf. BoringSSL's `kMaxEmptyRecords`
+/// cf. `BoringSSL`'s `kMaxEmptyRecords`
 /// <https://github.com/google/boringssl/blob/dec5989b793c56ad4dd32173bd2d8595ca78b398/ssl/tls_record.cc#L124-L128>
 const ALLOWED_CONSECUTIVE_EMPTY_FRAGMENTS_MAX: u8 = 32;

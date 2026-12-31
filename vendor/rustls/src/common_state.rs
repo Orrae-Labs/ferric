@@ -231,7 +231,7 @@ impl CommonState {
         }
     }
 
-    /// Like send_msg_encrypt, but operate on an appdata directly.
+    /// Like `send_msg_encrypt`, but operate on an appdata directly.
     ///
     /// If `stop_for_key_update` is true, this stops before a TLS 1.3 record that would take
     /// the last sequence number allowed by the current keys, so that the caller can first send
@@ -703,7 +703,7 @@ impl IoState {
         self.plaintext_bytes_to_read
     }
 
-    /// True if the peer has sent us a close_notify alert.  This is
+    /// True if the peer has sent us a `close_notify` alert.  This is
     /// the TLS mechanism to securely half-close a TLS connection,
     /// and signifies that the peer will not send any further data
     /// on this connection.

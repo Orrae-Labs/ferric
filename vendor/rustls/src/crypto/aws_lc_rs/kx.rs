@@ -13,7 +13,7 @@ struct KxGroup {
     /// The IANA "TLS Supported Groups" name of the group
     name: NamedGroup,
 
-    /// The corresponding aws-lc-rs agreement::Algorithm
+    /// The corresponding aws-lc-rs `agreement::Algorithm`
     agreement_algorithm: &'static agreement::Algorithm,
 
     /// Whether the algorithm is allowed by FIPS

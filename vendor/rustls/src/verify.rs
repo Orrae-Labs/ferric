@@ -113,7 +113,7 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
     /// Otherwise, return an error -- rustls will send an alert and abort the
     /// connection.
     ///
-    /// Note the ECDSA SignatureScheme semantics -- e.g. `SignatureScheme::ECDSA_NISTP256_SHA256`
+    /// Note the ECDSA `SignatureScheme` semantics -- e.g. `SignatureScheme::ECDSA_NISTP256_SHA256`
     /// must only validate signatures using public keys on the right curve --
     /// rustls does not enforce this requirement for you.
     fn verify_tls13_signature(
@@ -123,7 +123,7 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error>;
 
-    /// Return the list of SignatureSchemes that this verifier will handle,
+    /// Return the list of `SignatureSchemes` that this verifier will handle,
     /// in `verify_tls13_signature` calls.
     ///
     /// This should be in priority order, with the most preferred first.
@@ -137,7 +137,7 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
 
     /// Return the [`DistinguishedName`]s of certificate authorities that this verifier trusts.
     ///
-    /// If specified, will be sent as the [`certificate_authorities`] extension in ClientHello.
+    /// If specified, will be sent as the [`certificate_authorities`] extension in `ClientHello`.
     ///
     /// [`certificate_authorities`]: https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.4
     fn root_hint_subjects(&self) -> Option<&[DistinguishedName]> {
@@ -167,7 +167,7 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
     /// These hint values help the client pick a client certificate it believes the server will
     /// accept. The hints must be DER-encoded X.500 distinguished names, per [RFC 5280 A.1]. They
     /// are sent in the [`certificate_authorities`] extension of a [`CertificateRequest`] message
-    /// when [ClientCertVerifier::offer_client_auth] is true. When an empty list is sent the client
+    /// when [`ClientCertVerifier::offer_client_auth`] is true. When an empty list is sent the client
     /// should always provide a client certificate if it has one.
     ///
     /// Generally this list should contain the [`DistinguishedName`] of each root trust
@@ -202,7 +202,7 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
     ///
     /// Note that none of the certificates have been parsed yet, so it is the responsibility of
     /// the implementer to handle invalid data. It is recommended that the implementer returns
-    /// an [InvalidCertificate] error with the [BadEncoding] variant when these cases are encountered.
+    /// an [`InvalidCertificate`] error with the [`BadEncoding`] variant when these cases are encountered.
     ///
     /// [InvalidCertificate]: Error#variant.InvalidCertificate
     /// [BadEncoding]: crate::CertificateError#variant.BadEncoding
@@ -238,7 +238,7 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
     /// Otherwise, return an error -- rustls will send an alert and abort the
     /// connection.
     ///
-    /// Note the ECDSA SignatureScheme semantics -- e.g. `SignatureScheme::ECDSA_NISTP256_SHA256`
+    /// Note the ECDSA `SignatureScheme` semantics -- e.g. `SignatureScheme::ECDSA_NISTP256_SHA256`
     /// must only validate signatures using public keys on the right curve --
     /// rustls does not enforce this requirement for you.
     fn verify_tls13_signature(
@@ -248,7 +248,7 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error>;
 
-    /// Return the list of SignatureSchemes that this verifier will handle,
+    /// Return the list of `SignatureSchemes` that this verifier will handle,
     /// in `verify_tls13_signature` calls.
     ///
     /// This should be in priority order, with the most preferred first.

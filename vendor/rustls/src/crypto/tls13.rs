@@ -177,7 +177,7 @@ pub(crate) trait HkdfPrkExtract: Hkdf {
     /// A `salt` of `None` should be treated as a sequence of `HashLen` zero bytes.
     ///
     /// In most cases you should prefer [`Hkdf::extract_from_secret`] and using the
-    /// returned [HkdfExpander] instead of handling the PRK directly.
+    /// returned [`HkdfExpander`] instead of handling the PRK directly.
     fn extract_prk_from_secret(&self, salt: Option<&[u8]>, secret: &[u8]) -> Vec<u8>;
 }
 

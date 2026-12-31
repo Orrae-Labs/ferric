@@ -55,7 +55,7 @@ pub trait SigningKey: Debug + Send + Sync {
     /// using the chosen scheme.
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>>;
 
-    /// Get the RFC 5280-compliant SubjectPublicKeyInfo (SPKI) of this [`SigningKey`] if available.
+    /// Get the RFC 5280-compliant `SubjectPublicKeyInfo` (SPKI) of this [`SigningKey`] if available.
     fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
         // Opt-out by default
         None
@@ -159,7 +159,7 @@ impl CertifiedKey {
         }
     }
 
-    /// Make a new CertifiedKey, with the given chain and key.
+    /// Make a new `CertifiedKey`, with the given chain and key.
     ///
     /// The cert chain must not be empty. The first certificate in the chain
     /// must be the end-entity certificate.
@@ -172,7 +172,7 @@ impl CertifiedKey {
     }
 
     /// Verify the consistency of this [`CertifiedKey`]'s public and private keys.
-    /// This is done by performing a comparison of SubjectPublicKeyInfo bytes.
+    /// This is done by performing a comparison of `SubjectPublicKeyInfo` bytes.
     pub fn keys_match(&self) -> Result<(), Error> {
         let Some(key_spki) = self.key.public_key() else {
             return Err(InconsistentKeys::Unknown.into());

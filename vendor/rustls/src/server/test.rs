@@ -81,7 +81,7 @@ mod tests {
     use crate::{CipherSuiteCommon, SupportedCipherSuite, Tls13CipherSuite, version};
 
     /// RFC 8446 section 4.2.1: a server that does not support any version the client offers
-    /// aborts the handshake with a "protocol_version" alert.
+    /// aborts the handshake with a "`protocol_version`" alert.
     #[test]
     fn server_refuses_clients_that_do_not_offer_tls13() {
         // control: the same hello, with TLS 1.3 offered, is answered.
@@ -205,7 +205,7 @@ mod tests {
 
     /// RFC 9846 section 4.2.2 lets the second `ClientHello` remove any PSKs incompatible
     /// with the retried cipher suite, which can leave none to offer, so the server must
-    /// tolerate the "pre_shared_key" extension being withdrawn.
+    /// tolerate the "`pre_shared_key`" extension being withdrawn.
     #[test]
     fn second_client_hello_can_withdraw_psk_offer() {
         let provider = CryptoProvider {

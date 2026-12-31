@@ -255,8 +255,8 @@ static MAX_TICKET_LIFETIME: u32 = 7 * 24 * 60 * 60;
 
 /// This is the maximum allowed skew between server and client clocks, over
 /// the maximum ticket lifetime period.  This encompasses TCP retransmission
-/// times in case packet loss occurs when the client sends the ClientHello
-/// or receives the NewSessionTicket, _and_ actual clock skew over this period.
+/// times in case packet loss occurs when the client sends the `ClientHello`
+/// or receives the `NewSessionTicket`, _and_ actual clock skew over this period.
 static MAX_FRESHNESS_SKEW_MS: u32 = 60 * 1000;
 
 // --- Server types ---

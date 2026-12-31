@@ -43,10 +43,10 @@ use crate::{ClientConfig, ServerConfig};
 /// configure no cipher suites.
 ///
 /// After choosing protocol primitives, you must choose (a) how to verify certificates and (b) what certificates
-/// (if any) to send to the peer. The methods to do this are specific to whether you're building a ClientConfig
-/// or a ServerConfig, as tracked by the [`ConfigSide`] type parameter on the various impls of ConfigBuilder.
+/// (if any) to send to the peer. The methods to do this are specific to whether you're building a `ClientConfig`
+/// or a `ServerConfig`, as tracked by the [`ConfigSide`] type parameter on the various impls of `ConfigBuilder`.
 ///
-/// # ClientConfig certificate configuration
+/// # `ClientConfig` certificate configuration
 ///
 /// For a client, _certificate verification_ must be configured either by calling one of:
 ///  - [`ConfigBuilder::with_root_certificates`] or
@@ -69,7 +69,7 @@ use crate::{ClientConfig, ServerConfig};
 ///     .with_no_client_auth();
 /// ```
 ///
-/// # ServerConfig certificate configuration
+/// # `ServerConfig` certificate configuration
 ///
 /// For a server, _certificate verification_ must be configured by calling one of:
 /// - [`ConfigBuilder::with_no_client_auth`] - to not require client authentication (most common)
@@ -97,7 +97,7 @@ use crate::{ClientConfig, ServerConfig};
 ///
 /// # Types
 ///
-/// ConfigBuilder uses the [typestate] pattern to ensure at compile time that each required
+/// `ConfigBuilder` uses the [typestate] pattern to ensure at compile time that each required
 /// configuration item is provided exactly once. This is tracked in the `State` type parameter,
 /// which can have these values:
 ///
@@ -107,7 +107,7 @@ use crate::{ClientConfig, ServerConfig};
 /// - [`WantsServerCert`]
 ///
 /// The other type parameter is `Side`, which is either `ServerConfig` or `ClientConfig`
-/// depending on whether the ConfigBuilder was built with [`ServerConfig::builder()`] or
+/// depending on whether the `ConfigBuilder` was built with [`ServerConfig::builder()`] or
 /// [`ClientConfig::builder()`].
 ///
 /// You won't need to write out either of these type parameters explicitly. If you write a
@@ -115,7 +115,7 @@ use crate::{ClientConfig, ServerConfig};
 /// incorrect chain of configuration calls you will get an error message from the compiler
 /// mentioning some of these types.
 ///
-/// Additionally, ServerConfig and ClientConfig carry a private field containing a
+/// Additionally, `ServerConfig` and `ClientConfig` carry a private field containing a
 /// [`CryptoProvider`], from [`ClientConfig::builder_with_provider()`] or
 /// [`ServerConfig::builder_with_provider()`]. This determines which cryptographic backend
 /// is used. The default is [the process-default provider](`CryptoProvider::get_default`).

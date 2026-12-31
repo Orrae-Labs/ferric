@@ -187,11 +187,11 @@ where
     T: Read + Write,
     S: SideData,
 {
-    /// Make a new StreamOwned taking the Connection `conn` and socket-like
+    /// Make a new `StreamOwned` taking the Connection `conn` and socket-like
     /// object `sock`.  This does not fail and does no IO.
     ///
     /// This is the same as `Stream::new` except `conn` and `sock` are
-    /// moved into the StreamOwned.
+    /// moved into the `StreamOwned`.
     pub fn new(conn: C, sock: T) -> Self {
         Self { conn, sock }
     }

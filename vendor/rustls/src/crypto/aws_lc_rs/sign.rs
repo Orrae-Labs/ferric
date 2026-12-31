@@ -72,10 +72,10 @@ pub fn any_ecdsa_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Er
     ))
 }
 
-/// Parse `der` as any EdDSA key type, returning the first which works.
+/// Parse `der` as any `EdDSA` key type, returning the first which works.
 ///
 /// Note that, at the time of writing, Ed25519 does not have wide support
-/// in browsers.  It is also not supported by the WebPKI, because the
+/// in browsers.  It is also not supported by the `WebPKI`, because the
 /// CA/Browser Forum Baseline Requirements do not support it for publicly
 /// trusted certificates.
 pub fn any_eddsa_type(der: &PrivatePkcs8KeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
@@ -205,8 +205,8 @@ impl Debug for RsaSigner {
     }
 }
 
-/// A SigningKey that uses exactly one TLS-level SignatureScheme
-/// and one aws-lc-rs-level signature::SigningAlgorithm.
+/// A `SigningKey` that uses exactly one TLS-level `SignatureScheme`
+/// and one aws-lc-rs-level `signature::SigningAlgorithm`.
 ///
 /// Currently this is only implemented for ECDSA keys.
 struct EcdsaSigningKey {
@@ -434,8 +434,8 @@ impl PqdsaKeyKind {
     }
 }
 
-/// A SigningKey that uses exactly one TLS-level SignatureScheme
-/// and one aws-lc-rs-level signature::SigningAlgorithm.
+/// A `SigningKey` that uses exactly one TLS-level `SignatureScheme`
+/// and one aws-lc-rs-level `signature::SigningAlgorithm`.
 ///
 /// Currently this is only implemented for Ed25519 keys.
 struct Ed25519SigningKey {

@@ -16,7 +16,7 @@ use crate::{
 };
 use crate::{Error, NamedGroup, SupportedCipherSuite, quic};
 
-/// aws-lc-rs-based CryptoProvider.
+/// aws-lc-rs-based `CryptoProvider`.
 pub mod aws_lc_rs;
 
 /// TLS message encryption/decryption interfaces.
@@ -312,7 +312,7 @@ pub trait SupportedKxGroup: Send + Sync + Debug {
     /// The default implementation for this calls `start()` and then calls
     /// `complete()` on the result.  This is suitable for Diffie-Hellman-like
     /// key exchange algorithms, where there is not a data dependency between
-    /// our key share (named "pub_key" in this API) and the peer's (`peer_pub_key`).
+    /// our key share (named "`pub_key`" in this API) and the peer's (`peer_pub_key`).
     ///
     /// If there is such a data dependency (like key encapsulation mechanisms), this
     /// function should be implemented.
@@ -326,7 +326,7 @@ pub trait SupportedKxGroup: Send + Sync + Debug {
         })
     }
 
-    /// Named group the SupportedKxGroup operates in.
+    /// Named group the `SupportedKxGroup` operates in.
     ///
     /// If the `NamedGroup` enum does not have a name for the algorithm you are implementing,
     /// you can use [`NamedGroup::Unknown`].

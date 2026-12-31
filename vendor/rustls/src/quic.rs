@@ -162,7 +162,7 @@ mod connection {
     }
 
     impl ClientConnection {
-        /// Make a new QUIC ClientConnection.
+        /// Make a new QUIC `ClientConnection`.
         ///
         /// This differs from `ClientConnection::new()` in that it takes an extra `params` argument,
         /// which contains the TLS-encoded transport parameters to send.
@@ -181,7 +181,7 @@ mod connection {
             )
         }
 
-        /// Make a new QUIC ClientConnection with custom ALPN protocols.
+        /// Make a new QUIC `ClientConnection` with custom ALPN protocols.
         pub fn new_with_alpn(
             config: Arc<ClientConfig>,
             quic_version: Version,
@@ -254,7 +254,7 @@ mod connection {
     }
 
     impl ServerConnection {
-        /// Make a new QUIC ServerConnection.
+        /// Make a new QUIC `ServerConnection`.
         ///
         /// This differs from `ServerConnection::new()` in that it takes an extra `params` argument,
         /// which contains the TLS-encoded transport parameters to send.
@@ -483,7 +483,7 @@ pub(crate) struct Quic {
     pub(crate) early_secret: Option<OkmBlock>,
     pub(crate) hs_secrets: Option<Secrets>,
     pub(crate) traffic_secrets: Option<Secrets>,
-    /// Whether keys derived from traffic_secrets have been passed to the QUIC implementation
+    /// Whether keys derived from `traffic_secrets` have been passed to the QUIC implementation
     pub(crate) returned_traffic_keys: bool,
     pub(crate) version: Version,
 }

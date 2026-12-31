@@ -32,7 +32,7 @@ use crate::{
 /// Controls how Encrypted Client Hello (ECH) is used in a client handshake.
 #[derive(Clone, Debug)]
 pub enum EchMode {
-    /// ECH is enabled and the ClientHello will be encrypted based on the provided
+    /// ECH is enabled and the `ClientHello` will be encrypted based on the provided
     /// configuration.
     Enable(EchConfig),
 
@@ -67,10 +67,10 @@ impl From<EchGreaseConfig> for EchMode {
 
 /// Configuration for performing encrypted client hello.
 ///
-/// Note: differs from the protocol-encoded EchConfig (`EchConfigMsg`).
+/// Note: differs from the protocol-encoded `EchConfig` (`EchConfigMsg`).
 #[derive(Clone, Debug)]
 pub struct EchConfig {
-    /// The selected EchConfig.
+    /// The selected `EchConfig`.
     pub(crate) config: EchConfigPayload,
 
     /// An HPKE instance corresponding to a suite from the `config` we have selected as
@@ -79,7 +79,7 @@ pub struct EchConfig {
 }
 
 impl EchConfig {
-    /// Construct an EchConfig by selecting a ECH config from the provided bytes that is compatible
+    /// Construct an `EchConfig` by selecting a ECH config from the provided bytes that is compatible
     /// with one of the given HPKE suites.
     ///
     /// The config list bytes should be sourced from a DNS-over-HTTPS lookup resolving the `HTTPS`
@@ -361,7 +361,7 @@ impl EchState {
         })
     }
 
-    /// Construct a ClientHelloPayload offering ECH.
+    /// Construct a `ClientHelloPayload` offering ECH.
     ///
     /// An outer hello, with a protected inner hello for the `inner_name` will be returned, and the
     /// ECH context will be updated to reflect the inner hello that was offered.
@@ -800,17 +800,17 @@ impl EchState {
     }
 }
 
-/// The last eight bytes of the ServerHello's random, taken from a Handshake message containing it.
+/// The last eight bytes of the `ServerHello`'s random, taken from a Handshake message containing it.
 ///
 /// This has:
-/// - a HandshakeType (1 byte),
+/// - a `HandshakeType` (1 byte),
 /// - an exterior length (3 bytes),
-/// - the legacy_version (2 bytes), and
+/// - the `legacy_version` (2 bytes), and
 /// - the balance of the random field (24 bytes).
 const SERVER_HELLO_ECH_CONFIRMATION_SPAN: core::ops::Range<usize> =
     (1 + 3 + 2 + 24)..(1 + 3 + 2 + 32);
 
-/// Returned from EchState::check_acceptance when the server has accepted the ECH offer.
+/// Returned from `EchState::check_acceptance` when the server has accepted the ECH offer.
 ///
 /// Holds the state required to continue the handshake with the inner hello from the ECH offer.
 pub(crate) struct EchAccepted {

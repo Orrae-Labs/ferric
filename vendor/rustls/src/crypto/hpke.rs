@@ -24,7 +24,7 @@ pub trait Hpke: Debug + Send + Sync {
     /// Seal the provided `plaintext` to the recipient public key `pub_key` with application supplied
     /// `info`, and additional data `aad`.
     ///
-    /// Returns ciphertext that can be used with [Self::open] by the recipient to recover plaintext
+    /// Returns ciphertext that can be used with [`Self::open`] by the recipient to recover plaintext
     /// using the same `info` and `aad` and the private key corresponding to `pub_key`. RFC 9180
     /// refers to `pub_key` as `pkR`.
     fn seal(
@@ -48,7 +48,7 @@ pub trait Hpke: Debug + Send + Sync {
     /// Open the provided `ciphertext` using the encapsulated secret `enc`, with application
     /// supplied `info`, and additional data `aad`.
     ///
-    /// Returns plaintext if  the `info` and `aad` match those used with [Self::seal], and
+    /// Returns plaintext if  the `info` and `aad` match those used with [`Self::seal`], and
     /// decryption with `secret_key` succeeds. RFC 9180 refers to `secret_key` as `skR`.
     fn open(
         &self,
@@ -81,7 +81,7 @@ pub trait Hpke: Debug + Send + Sync {
         false
     }
 
-    /// Return the [HpkeSuite] that this HPKE instance supports.
+    /// Return the [`HpkeSuite`] that this HPKE instance supports.
     fn suite(&self) -> HpkeSuite;
 }
 

@@ -204,7 +204,7 @@ impl RecordLayer {
     }
 
     /// Return true if we have ever decrypted a message. This is used in place
-    /// of checking the read_seq since that will be reset on key updates.
+    /// of checking the `read_seq` since that will be reset on key updates.
     pub(crate) fn has_decrypted(&self) -> bool {
         self.has_decrypted
     }

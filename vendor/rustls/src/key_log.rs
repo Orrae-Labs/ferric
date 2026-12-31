@@ -47,7 +47,7 @@ pub trait KeyLog: Debug + Send + Sync {
     }
 }
 
-/// KeyLog that does exactly nothing.
+/// `KeyLog` that does exactly nothing.
 #[derive(Debug)]
 pub struct NoKeyLog;
 

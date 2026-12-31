@@ -76,7 +76,7 @@ pub trait StoresServerSessions: Debug + Send + Sync {
 pub trait ProducesTickets: Debug + Send + Sync {
     /// Returns true if this implementation will encrypt/decrypt
     /// tickets.  Should return false if this is a dummy
-    /// implementation: the server will not send the SessionTicket
+    /// implementation: the server will not send the `SessionTicket`
     /// extension and will not call the other functions.
     fn enabled(&self) -> bool;
 
@@ -116,7 +116,7 @@ pub trait ProducesTickets: Debug + Send + Sync {
 /// the [`Acceptor`] interface is more suitable.
 pub trait ResolvesServerCert: Debug + Send + Sync {
     /// Choose a certificate chain and matching key given simplified
-    /// ClientHello information.
+    /// `ClientHello` information.
     ///
     /// Return `None` to abort the handshake.
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<sign::CertifiedKey>>;
@@ -224,14 +224,14 @@ impl<'a> ClientHello<'a> {
         self.cipher_suites
     }
 
-    /// Get the server certificate types offered in the ClientHello.
+    /// Get the server certificate types offered in the `ClientHello`.
     ///
     /// Returns `None` if the client did not include a certificate type extension.
     pub fn server_cert_types(&self) -> Option<&'a [CertificateType]> {
         self.server_cert_types
     }
 
-    /// Get the client certificate types offered in the ClientHello.
+    /// Get the client certificate types offered in the `ClientHello`.
     ///
     /// Returns `None` if the client did not include a certificate type extension.
     pub fn client_cert_types(&self) -> Option<&'a [CertificateType]> {
@@ -339,7 +339,7 @@ pub struct ServerConfig {
     /// A value of None is equivalent to the [TLS maximum] of 16 kB.
     ///
     /// rustls enforces an arbitrary minimum of 32 bytes for this field.
-    /// Out of range values are reported as errors from [ServerConnection::new].
+    /// Out of range values are reported as errors from [`ServerConnection::new`].
     ///
     /// Setting this value to a little less than the TCP MSS may improve latency
     /// for stream-y workloads.
@@ -361,7 +361,7 @@ pub struct ServerConfig {
     pub ticketer: Arc<dyn ProducesTickets>,
 
     /// How to choose a server cert and key. This is usually set by
-    /// [ConfigBuilder::with_single_cert] or [ConfigBuilder::with_cert_resolver].
+    /// [`ConfigBuilder::with_single_cert`] or [`ConfigBuilder::with_cert_resolver`].
     /// For async applications, see also [Acceptor].
     pub cert_resolver: Arc<dyn ResolvesServerCert>,
 
@@ -383,7 +383,7 @@ pub struct ServerConfig {
     /// Read the early data via [`ServerConnection::early_data`].
     ///
     /// The units for this are _both_ plaintext bytes, _and_ ciphertext
-    /// bytes, depending on whether the server accepts a client's early_data
+    /// bytes, depending on whether the server accepts a client's `early_data`
     /// or not.  It is therefore recommended to include some slop in
     /// this value to account for the unknown amount of ciphertext
     /// expansion in the latter case.
@@ -634,7 +634,7 @@ mod connection {
     }
 
     impl ServerConnection {
-        /// Make a new ServerConnection.  `config` controls how
+        /// Make a new `ServerConnection`.  `config` controls how
         /// we behave in the TLS protocol.
         pub fn new(config: Arc<ServerConfig>) -> Result<Self, Error> {
             Ok(Self {
@@ -709,7 +709,7 @@ mod connection {
         /// - The session negotiated with the client is not TLS1.3.
         /// - The client just doesn't support early data.
         /// - The connection doesn't resume an existing session.
-        /// - The client hasn't sent a full ClientHello yet.
+        /// - The client hasn't sent a full `ClientHello` yet.
         pub fn early_data(&mut self) -> Option<ReadEarlyData<'_>> {
             let data = &mut self.inner.core.data;
             if data.early_data.was_accepted() {

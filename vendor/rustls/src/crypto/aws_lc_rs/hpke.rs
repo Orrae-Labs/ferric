@@ -240,7 +240,7 @@ pub static DH_KEM_X25519_HKDF_SHA256_CHACHA20_POLY1305: &HpkeAwsLcRs<
     aead: &aead::CHACHA20_POLY1305,
 };
 
-/// `HpkeAwsLcRs` holds the concrete instantiations of the algorithms specified by the [HpkeSuite].
+/// `HpkeAwsLcRs` holds the concrete instantiations of the algorithms specified by the [`HpkeSuite`].
 pub struct HpkeAwsLcRs<const KEY_SIZE: usize, const KDF_SIZE: usize> {
     suite: HpkeSuite,
     dh_kem: &'static DhKem<KDF_SIZE>,
@@ -386,7 +386,7 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Debug for HpkeAwsLcRs<KEY_SIZ
     }
 }
 
-/// Adapts a [KeySchedule] and [AeadKey] for the role of a [HpkeSealer].
+/// Adapts a [`KeySchedule`] and [`AeadKey`] for the role of a [`HpkeSealer`].
 struct Sealer<const KEY_SIZE: usize, const KDF_SIZE: usize> {
     key_schedule: KeySchedule<KEY_SIZE>,
 }
@@ -456,7 +456,7 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Debug for Sealer<KEY_SIZE, KD
     }
 }
 
-/// Adapts a [KeySchedule] and [AeadKey] for the role of a [HpkeOpener].
+/// Adapts a [`KeySchedule`] and [`AeadKey`] for the role of a [`HpkeOpener`].
 struct Opener<const KEY_SIZE: usize, const KDF_SIZE: usize> {
     key_schedule: KeySchedule<KEY_SIZE>,
 }
@@ -725,7 +725,7 @@ fn generate_key_pair(
     Ok((public_key, private_key))
 }
 
-/// KeySchedule holds the derived AEAD key, base nonce, and seq number
+/// `KeySchedule` holds the derived AEAD key, base nonce, and seq number
 /// common to both a [Sealer] and [Opener].
 struct KeySchedule<const KEY_SIZE: usize> {
     aead: &'static aead::Algorithm,
@@ -843,7 +843,7 @@ fn labeled_expand<const L: usize>(
     expand(&*expander, info)
 }
 
-/// Label describes the possible labels for use with [labeled_extract_for_expand] and [labeled_expand].
+/// Label describes the possible labels for use with [`labeled_extract_for_expand`] and [`labeled_expand`].
 #[derive(Debug)]
 enum Label {
     PskIdHash,
@@ -869,8 +869,8 @@ impl AsRef<[u8]> for Label {
     }
 }
 
-/// LabeledSuiteId describes the possible suite ID values for use with [labeled_extract_for_expand] and
-/// [labeled_expand].
+/// `LabeledSuiteId` describes the possible suite ID values for use with [`labeled_extract_for_expand`] and
+/// [`labeled_expand`].
 #[derive(Debug, Copy, Clone)]
 enum LabeledSuiteId {
     Hpke(HpkeSuite),

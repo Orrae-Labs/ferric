@@ -4,7 +4,7 @@ use crate::enums::{ContentType, ProtocolVersion};
 use crate::error::{Error, PeerMisbehaved};
 use crate::msgs::fragmenter::MAX_FRAGMENT_LEN;
 
-/// A TLS frame, named TLSPlaintext in the standard.
+/// A TLS frame, named `TLSPlaintext` in the standard.
 ///
 /// This inbound type borrows its encrypted payload from a buffer elsewhere.
 /// It is used for joining and is consumed by decryption.
@@ -142,7 +142,7 @@ pub struct InboundPlainMessage<'a> {
 impl InboundPlainMessage<'_> {
     /// Returns true if the payload is a CCS message.
     ///
-    /// We passthrough ChangeCipherSpec messages in the deframer without decrypting them.
+    /// We passthrough `ChangeCipherSpec` messages in the deframer without decrypting them.
     /// Note: this is prior to the record layer, so is unencrypted. See
     /// third paragraph of section 5 in RFC8446.
     pub(crate) fn is_valid_ccs(&self) -> bool {

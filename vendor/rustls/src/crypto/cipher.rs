@@ -116,7 +116,7 @@ impl Nonce {
 }
 
 /// Size of TLS nonces (incorrectly termed "IV" in standard) for all supported ciphersuites
-/// (AES-GCM, Chacha20Poly1305)
+/// (AES-GCM, `Chacha20Poly1305`)
 pub const NONCE_LEN: usize = 12;
 
 /// Returns a TLS1.3 `additional_data` encoding.

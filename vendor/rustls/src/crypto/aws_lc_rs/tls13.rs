@@ -15,7 +15,7 @@ use crate::msgs::message::{
 use crate::suites::{CipherSuiteCommon, SupportedCipherSuite};
 use crate::tls13::Tls13CipherSuite;
 
-/// The TLS1.3 ciphersuite TLS_CHACHA20_POLY1305_SHA256
+/// The TLS1.3 ciphersuite `TLS_CHACHA20_POLY1305_SHA256`
 pub static TLS13_CHACHA20_POLY1305_SHA256: SupportedCipherSuite =
     SupportedCipherSuite::Tls13(TLS13_CHACHA20_POLY1305_SHA256_INTERNAL);
 
@@ -38,7 +38,7 @@ pub(crate) static TLS13_CHACHA20_POLY1305_SHA256_INTERNAL: &Tls13CipherSuite = &
     }),
 };
 
-/// The TLS1.3 ciphersuite TLS_AES_256_GCM_SHA384
+/// The TLS1.3 ciphersuite `TLS_AES_256_GCM_SHA384`
 pub static TLS13_AES_256_GCM_SHA384: SupportedCipherSuite =
     SupportedCipherSuite::Tls13(&Tls13CipherSuite {
         common: CipherSuiteCommon {
@@ -58,7 +58,7 @@ pub static TLS13_AES_256_GCM_SHA384: SupportedCipherSuite =
         }),
     });
 
-/// The TLS1.3 ciphersuite TLS_AES_128_GCM_SHA256
+/// The TLS1.3 ciphersuite `TLS_AES_128_GCM_SHA256`
 pub static TLS13_AES_128_GCM_SHA256: SupportedCipherSuite =
     SupportedCipherSuite::Tls13(TLS13_AES_128_GCM_SHA256_INTERNAL);
 

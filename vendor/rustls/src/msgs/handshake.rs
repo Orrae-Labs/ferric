@@ -280,7 +280,7 @@ impl ServerNamePayload<'_> {
 /// This is possible because:
 ///
 /// - the spec (RFC6066) disallows multiple names for a given name type
-/// - name types other than ServerNameType::HostName are not defined, and they and
+/// - name types other than `ServerNameType::HostName` are not defined, and they and
 ///   any data that follows them cannot be skipped over.
 impl<'a> Codec<'a> for ServerNamePayload<'a> {
     fn encode(&self, bytes: &mut Vec<u8>) {
@@ -790,7 +790,7 @@ impl TransportParameters<'_> {
     }
 }
 
-/// RFC 9149: ClientTicketRequest extension payload.
+/// RFC 9149: `ClientTicketRequest` extension payload.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ClientTicketRequest {
     /// Tickets desired when the server negotiates a new connection.
@@ -813,7 +813,7 @@ impl Codec<'_> for ClientTicketRequest {
     }
 }
 
-/// RFC 9149: ServerTicketRequestHint extension payload.
+/// RFC 9149: `ServerTicketRequestHint` extension payload.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ServerTicketRequestHint {
     pub(crate) expected_count: u8,
@@ -2588,9 +2588,9 @@ impl TlsListElement for EchConfigExtension {
 /// [draft-ietf-tls-esni Section 5]: <https://www.ietf.org/archive/id/draft-ietf-tls-esni-18.html#section-5>
 #[derive(Clone, Debug)]
 pub(crate) enum EncryptedClientHello {
-    /// A `ECHClientHello` with type [EchClientHelloType::ClientHelloOuter].
+    /// A `ECHClientHello` with type [`EchClientHelloType::ClientHelloOuter`].
     Outer(EncryptedClientHelloOuter),
-    /// An empty `ECHClientHello` with type [EchClientHelloType::ClientHelloInner].
+    /// An empty `ECHClientHello` with type [`EchClientHelloType::ClientHelloInner`].
     ///
     /// This variant has no payload.
     Inner,
@@ -2621,21 +2621,21 @@ impl Codec<'_> for EncryptedClientHello {
     }
 }
 
-/// Representation of the ECHClientHello extension with type outer specified in
+/// Representation of the `ECHClientHello` extension with type outer specified in
 /// [draft-ietf-tls-esni Section 5].
 ///
 /// [draft-ietf-tls-esni Section 5]: <https://www.ietf.org/archive/id/draft-ietf-tls-esni-18.html#section-5>
 #[derive(Clone, Debug)]
 pub(crate) struct EncryptedClientHelloOuter {
-    /// The cipher suite used to encrypt ClientHelloInner. Must match a value from
-    /// ECHConfigContents.cipher_suites list.
+    /// The cipher suite used to encrypt `ClientHelloInner`. Must match a value from
+    /// `ECHConfigContents.cipher_suites` list.
     pub cipher_suite: HpkeSymmetricCipherSuite,
-    /// The ECHConfigContents.key_config.config_id for the chosen ECHConfig.
+    /// The `ECHConfigContents.key_config.config_id` for the chosen `ECHConfig`.
     pub config_id: u8,
     /// The HPKE encapsulated key, used by servers to decrypt the corresponding payload field.
-    /// This field is empty in a ClientHelloOuter sent in response to a HelloRetryRequest.
+    /// This field is empty in a `ClientHelloOuter` sent in response to a `HelloRetryRequest`.
     pub enc: PayloadU16,
-    /// The serialized and encrypted ClientHelloInner structure, encrypted using HPKE.
+    /// The serialized and encrypted `ClientHelloInner` structure, encrypted using HPKE.
     pub payload: PayloadU16<NonEmpty>,
 }
 
@@ -2657,7 +2657,7 @@ impl Codec<'_> for EncryptedClientHelloOuter {
     }
 }
 
-/// Representation of the ECHEncryptedExtensions extension specified in
+/// Representation of the `ECHEncryptedExtensions` extension specified in
 /// [draft-ietf-tls-esni Section 5].
 ///
 /// [draft-ietf-tls-esni Section 5]: <https://www.ietf.org/archive/id/draft-ietf-tls-esni-18.html#section-5>

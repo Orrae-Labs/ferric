@@ -355,7 +355,7 @@ enum_builder! {
 }
 
 impl HpkeAead {
-    /// Returns the length of the tag for the AEAD algorithm, or none if the AEAD is EXPORT_ONLY.
+    /// Returns the length of the tag for the AEAD algorithm, or none if the AEAD is `EXPORT_ONLY`.
     pub(crate) fn tag_len(&self) -> Option<usize> {
         match self {
             // See RFC 9180 Section 7.3, column `Nt`, the length in bytes of the authentication tag

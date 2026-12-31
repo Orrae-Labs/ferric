@@ -38,7 +38,7 @@ mod cache {
     }
 
     impl ServerSessionMemoryCache {
-        /// Make a new ServerSessionMemoryCache.  `size` is the maximum
+        /// Make a new `ServerSessionMemoryCache`.  `size` is the maximum
         /// number of stored sessions, and may be rounded-up for
         /// efficiency.
         pub fn new(size: usize) -> Arc<Self> {

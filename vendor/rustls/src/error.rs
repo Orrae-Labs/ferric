@@ -147,7 +147,7 @@ pub enum InvalidMessage {
     CertificatePayloadTooLarge,
     /// An advertised message was larger then expected.
     HandshakePayloadTooLarge,
-    /// The peer sent us a syntactically incorrect ChangeCipherSpec payload.
+    /// The peer sent us a syntactically incorrect `ChangeCipherSpec` payload.
     InvalidCcs,
     /// An unknown content type was encountered during message decoding.
     InvalidContentType,
@@ -192,7 +192,7 @@ pub enum InvalidMessage {
     DuplicateExtension(u16),
     /// A peer sent a message with a PSK offer extension in wrong position
     PreSharedKeyIsNotFinalExtension,
-    /// A server sent a HelloRetryRequest with an unknown extension
+    /// A server sent a `HelloRetryRequest` with an unknown extension
     UnknownHelloRetryRequestExtension,
     /// The peer sent a TLS1.3 Certificate with an unknown extension
     UnknownCertificateExtension,

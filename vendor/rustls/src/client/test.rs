@@ -57,7 +57,7 @@ mod tests {
         }
     }
 
-    /// RFC 8446 section 4.2.1: the version of the "supported_versions" extension counts, and
+    /// RFC 8446 section 4.2.1: the version of the "`supported_versions`" extension counts, and
     /// `legacy_version` is ignored then.
     #[test]
     fn client_accepts_a_server_that_selects_tls13() {
@@ -69,9 +69,9 @@ mod tests {
         }
     }
 
-    /// RFC 8446 section 4.1.2 and 4.2.1: the client sends a "protocol_version" alert if the
-    /// server negotiates an older version, and an "illegal_parameter" alert if it does so in
-    /// the "supported_versions" extension.  The random does not matter, so a server that
+    /// RFC 8446 section 4.1.2 and 4.2.1: the client sends a "`protocol_version`" alert if the
+    /// server negotiates an older version, and an "`illegal_parameter`" alert if it does so in
+    /// the "`supported_versions`" extension.  The random does not matter, so a server that
     /// asserts a downgrade (section 4.1.3) is refused alike.
     #[test]
     fn client_refuses_servers_that_do_not_select_tls13() {
@@ -131,8 +131,8 @@ mod tests {
         }
     }
 
-    /// RFC 8446 section 4.1.3: a session ID that is not that of the ClientHello, and a cipher
-    /// suite that was not offered, end the handshake with "illegal_parameter".
+    /// RFC 8446 section 4.1.3: a session ID that is not that of the `ClientHello`, and a cipher
+    /// suite that was not offered, end the handshake with "`illegal_parameter`".
     #[test]
     fn client_refuses_a_server_hello_that_does_not_fit_its_hello() {
         let other_session_id = SessionId::read(&mut Reader::init(
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(sent, fatal_alert(AlertDescription::IllegalParameter));
     }
 
-    /// RFC 8446 section 4.2: an extension of the ClientHello that has no place in a ServerHello
+    /// RFC 8446 section 4.2: an extension of the `ClientHello` that has no place in a `ServerHello`
     /// ends the handshake, also one that no message of a server has.
     #[test]
     fn client_refuses_an_extension_that_is_not_for_a_server_hello() {

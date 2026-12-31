@@ -94,7 +94,7 @@ pub(super) mod danger {
     /// Accessor for dangerous configuration options.
     #[derive(Debug)]
     pub struct DangerousClientConfigBuilder {
-        /// The underlying ClientConfigBuilder
+        /// The underlying `ClientConfigBuilder`
         pub cfg: ConfigBuilder<ClientConfig, WantsVerifier>,
     }
 

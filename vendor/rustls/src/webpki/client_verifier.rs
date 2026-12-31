@@ -277,7 +277,7 @@ impl WebPkiClientVerifier {
     ///
     /// Client certificate authentication will be offered by the server, and client certificates
     /// will be verified using the trust anchors found in the provided `roots`. If you
-    /// wish to disable client authentication use [WebPkiClientVerifier::no_client_auth()] instead.
+    /// wish to disable client authentication use [`WebPkiClientVerifier::no_client_auth()`] instead.
     ///
     /// The cryptography used comes from the specified [`CryptoProvider`].
     ///
@@ -404,7 +404,7 @@ impl ClientCertVerifier for WebPkiClientVerifier {
     }
 }
 
-/// Controls how the [WebPkiClientVerifier] handles anonymous clients.
+/// Controls how the [`WebPkiClientVerifier`] handles anonymous clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AnonymousClientPolicy {
     /// Clients that do not present a client certificate are allowed.

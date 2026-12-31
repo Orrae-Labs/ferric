@@ -130,11 +130,11 @@ impl ClientHelloInput {
     }
 }
 
-/// Emits the initial ClientHello or a ClientHello in response to
-/// a HelloRetryRequest.
+/// Emits the initial `ClientHello` or a `ClientHello` in response to
+/// a `HelloRetryRequest`.
 ///
 /// `retryreq` and `suite` are `None` if this is the initial
-/// ClientHello.
+/// `ClientHello`.
 fn emit_client_hello_for_retry(
     mut transcript_buffer: HandshakeHashBuffer,
     retryreq: Option<&HelloRetryRequest>,
@@ -405,9 +405,9 @@ fn emit_client_hello_for_retry(
 
 /// Prepares `exts` and `cx` with TLS 1.3 session resumption.
 ///
-/// - `suite` is `None` if this is the initial ClientHello, or
+/// - `suite` is `None` if this is the initial `ClientHello`, or
 ///   `Some` if we're retrying in response to
-///   a HelloRetryRequest.
+///   a `HelloRetryRequest`.
 ///
 /// This function will push onto `exts` to
 ///

@@ -171,7 +171,7 @@ pub struct ClientConfig {
     /// A value of None is equivalent to the [TLS maximum] of 16 kB.
     ///
     /// rustls enforces an arbitrary minimum of 32 bytes for this field.
-    /// Out of range values are reported as errors from [ClientConnection::new].
+    /// Out of range values are reported as errors from [`ClientConnection::new`].
     ///
     /// Setting this value to a little less than the TCP MSS may improve latency
     /// for stream-y workloads.
@@ -525,7 +525,7 @@ impl KeyShareSelector for PostQuantumAndClassical {
 #[derive(Clone, Debug)]
 pub struct Resumption {
     /// How we store session data or tickets. The default is to use an in-memory
-    /// [super::handy::ClientSessionMemoryCache].
+    /// [`super::handy::ClientSessionMemoryCache`].
     pub(super) store: Arc<dyn ClientSessionStore>,
 }
 
@@ -569,7 +569,7 @@ pub(super) mod danger {
     /// Accessor for dangerous configuration options.
     #[derive(Debug)]
     pub struct DangerousClientConfig<'a> {
-        /// The underlying ClientConfig
+        /// The underlying `ClientConfig`
         pub cfg: &'a mut ClientConfig,
     }
 
@@ -673,7 +673,7 @@ mod connection {
     use crate::conn::{ConnectionCommon, ConnectionCore};
     use crate::error::Error;
 
-    /// Stub that implements io::Write and dispatches to `write_early_data`.
+    /// Stub that implements `io::Write` and dispatches to `write_early_data`.
     pub struct WriteEarlyData<'a> {
         sess: &'a mut ClientConnection,
     }
@@ -723,14 +723,14 @@ mod connection {
     }
 
     impl ClientConnection {
-        /// Make a new ClientConnection.  `config` controls how
+        /// Make a new `ClientConnection`.  `config` controls how
         /// we behave in the TLS protocol, `name` is the
         /// name of the server we want to talk to.
         pub fn new(config: Arc<ClientConfig>, name: ServerName<'static>) -> Result<Self, Error> {
             Self::new_with_alpn(config.clone(), name, config.alpn_protocols.clone())
         }
 
-        /// Make a new ClientConnection with custom ALPN protocols.
+        /// Make a new `ClientConnection` with custom ALPN protocols.
         pub fn new_with_alpn(
             config: Arc<ClientConfig>,
             name: ServerName<'static>,
