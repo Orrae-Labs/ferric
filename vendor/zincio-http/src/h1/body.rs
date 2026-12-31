@@ -428,13 +428,13 @@ where
                 return Ok(None);
             };
             let headers = &mut *self.parsed_headers;
-            // SAFETY: only the lifetime in the element type changes. `req.headers` borrows the array
-            // for as long as `head` lives, and covers only what this call has written. Nobody
-            // reads what stays in the array: for its type, that is not initialized.
             #[expect(
                 unsafe_code,
                 reason = "reuses one array for the headers of all requests, which safe code cannot express"
             )]
+            // SAFETY: only the lifetime in the element type changes. `req.headers` borrows the array
+            // for as long as `head` lives, and covers only what this call has written. Nobody
+            // reads what stays in the array: for its type, that is not initialized.
             let headers = unsafe {
                 std::mem::transmute::<
                     &mut [MaybeUninit<httparse::Header<'static>>],
@@ -493,12 +493,12 @@ where
                     .map_err(|e| std::io::Error::other(e.to_string()))?;
                 let value_start = header.value.as_ptr() as usize - head.as_ptr() as usize;
                 let value_len = header.value.len();
-                // SAFETY: `httparse` lets only tabs, spaces, visible ASCII and bytes from 0x80 on
-                // into a value, and `HeaderValue` allows all of them.
                 #[expect(
                     unsafe_code,
                     reason = "`httparse` has checked the bytes, and checking them again for each header costs time"
                 )]
+                // SAFETY: `httparse` lets only tabs, spaces, visible ASCII and bytes from 0x80 on
+                // into a value, and `HeaderValue` allows all of them.
                 let value = unsafe {
                     HeaderValue::from_maybe_shared_unchecked(
                         head.slice(value_start..(value_start + value_len)),

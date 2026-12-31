@@ -87,15 +87,15 @@ mod send {
         pub(crate) fn start_send(self: Pin<&mut Self>, message: T) {
             let mut this = self.project();
             let future = this.sender.as_ref().get_ref().sender.send(message);
-            // SAFETY: Only the lifetime changes. The future borrows `sender`, which is pinned
-            // with this struct and which no method moves, replaces or borrows mutably, so the
-            // borrow is valid until the struct drops. The future never leaves `in_flight`,
-            // which drops before `sender`.
             #[expect(
                 unsafe_code,
                 reason = "the slot stores a future that borrows from the slot; boxing it instead \
                           would allocate for every message"
             )]
+            // SAFETY: Only the lifetime changes. The future borrows `sender`, which is pinned
+            // with this struct and which no method moves, replaces or borrows mutably, so the
+            // borrow is valid until the struct drops. The future never leaves `in_flight`,
+            // which drops before `sender`.
             let future =
                 unsafe { std::mem::transmute::<SendFuture<'_, T>, SendFuture<'static, T>>(future) };
             this.in_flight.set(Some(future));
