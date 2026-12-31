@@ -13,7 +13,7 @@ use crate::enums::{
 };
 use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::{HandshakeHash, HandshakeHashBuffer};
-use crate::msgs::enums::{Compression, ExtensionType, NamedGroup};
+use crate::msgs::enums::{Compression, NamedGroup};
 use crate::msgs::handshake::{
     ClientHelloPayload, HandshakePayload, ProtocolName, Random, ServerExtensions,
     ServerExtensionsInput, ServerNamePayload, SingleProtocolName, TransportParameters,
@@ -145,89 +145,45 @@ impl ExtensionProcessing {
             ocsp_response.take();
         }
 
-        self.validate_server_cert_type_extension(hello, config, cx)?;
-        self.validate_client_cert_type_extension(hello, config, cx)?;
-
-        Ok(())
-    }
-
-    fn validate_server_cert_type_extension(
-        &mut self,
-        hello: &ClientHelloPayload,
-        config: &ServerConfig,
-        cx: &mut ServerContext<'_>,
-    ) -> Result<(), Error> {
-        let client_supports = hello
-            .server_certificate_types
-            .as_deref()
-            .unwrap_or_default();
-
-        self.process_cert_type_extension(
-            client_supports,
+        self.extensions.server_certificate_type = negotiate_cert_type(
+            hello
+                .server_certificate_types
+                .as_deref()
+                .unwrap_or_default(),
             config.cert_resolver.only_raw_public_keys(),
-            ExtensionType::ServerCertificateType,
             cx,
-        )
-    }
-
-    fn validate_client_cert_type_extension(
-        &mut self,
-        hello: &ClientHelloPayload,
-        config: &ServerConfig,
-        cx: &mut ServerContext<'_>,
-    ) -> Result<(), Error> {
-        let client_supports = hello
-            .client_certificate_types
-            .as_deref()
-            .unwrap_or_default();
-
-        self.process_cert_type_extension(
-            client_supports,
+        )?;
+        self.extensions.client_certificate_type = negotiate_cert_type(
+            hello
+                .client_certificate_types
+                .as_deref()
+                .unwrap_or_default(),
             config.verifier.requires_raw_public_keys(),
-            ExtensionType::ClientCertificateType,
             cx,
-        )
-    }
+        )?;
 
-    fn process_cert_type_extension(
-        &mut self,
-        client_supports: &[CertificateType],
-        requires_raw_keys: bool,
-        extension_type: ExtensionType,
-        cx: &mut ServerContext<'_>,
-    ) -> Result<(), Error> {
-        debug_assert!(
-            extension_type == ExtensionType::ClientCertificateType
-                || extension_type == ExtensionType::ServerCertificateType
-        );
-        let raw_key_negotation_result = match (
-            requires_raw_keys,
-            client_supports.contains(&CertificateType::RawPublicKey),
-            client_supports.contains(&CertificateType::X509),
-        ) {
-            (true, true, _) => Ok((extension_type, CertificateType::RawPublicKey)),
-            (false, _, true) => Ok((extension_type, CertificateType::X509)),
-            (false, true, false) | (true, false, _) => Err(Error::PeerIncompatible(
-                PeerIncompatible::IncorrectCertificateTypeExtension,
-            )),
-            (false, false, false) => return Ok(()),
-        };
-
-        match raw_key_negotation_result {
-            Ok((ExtensionType::ClientCertificateType, cert_type)) => {
-                self.extensions.client_certificate_type = Some(cert_type);
-            }
-            Ok((ExtensionType::ServerCertificateType, cert_type)) => {
-                self.extensions.server_certificate_type = Some(cert_type);
-            }
-            Err(err) => {
-                return Err(cx
-                    .common
-                    .send_fatal_alert(AlertDescription::HandshakeFailure, err));
-            }
-            Ok((_, _)) => unreachable!(),
-        }
         Ok(())
+    }
+}
+
+/// The certificate type to reply with in one of the certificate type extensions, if any.
+fn negotiate_cert_type(
+    client_supports: &[CertificateType],
+    requires_raw_keys: bool,
+    cx: &mut ServerContext<'_>,
+) -> Result<Option<CertificateType>, Error> {
+    match (
+        requires_raw_keys,
+        client_supports.contains(&CertificateType::RawPublicKey),
+        client_supports.contains(&CertificateType::X509),
+    ) {
+        (true, true, _) => Ok(Some(CertificateType::RawPublicKey)),
+        (false, _, true) => Ok(Some(CertificateType::X509)),
+        (false, true, false) | (true, false, _) => Err(cx.common.send_fatal_alert(
+            AlertDescription::HandshakeFailure,
+            PeerIncompatible::IncorrectCertificateTypeExtension,
+        )),
+        (false, false, false) => Ok(None),
     }
 }
 

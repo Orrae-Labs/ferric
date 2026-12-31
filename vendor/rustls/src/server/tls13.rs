@@ -92,13 +92,22 @@ mod client_hello {
             psk: &[u8],
             binder: &[u8],
         ) -> bool {
-            let binder_plaintext = match &client_hello.payload {
-                MessagePayload::Handshake { parsed, encoded } => &encoded.bytes()[..encoded
-                    .bytes()
-                    .len()
-                    .saturating_sub(parsed.total_binder_length())],
-                _ => unreachable!(),
+            #[expect(
+                clippy::unreachable,
+                reason = "`client_hello` is the message that carried the `ClientHello`"
+            )]
+            let MessagePayload::Handshake { parsed, encoded } = &client_hello.payload else {
+                unreachable!();
             };
+            let length = encoded
+                .bytes()
+                .len()
+                .saturating_sub(parsed.total_binder_length());
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "`length` is at most the length of the slice"
+            )]
+            let binder_plaintext = &encoded.bytes()[..length];
 
             let handshake_hash = self.transcript.hash_given(binder_plaintext);
 
@@ -268,7 +277,10 @@ mod client_hello {
 
                 let now = self.config.current_time()?;
 
-                for (i, psk_id) in psk_offer.identities.iter().enumerate() {
+                // the numbers of identities and binders are equal, checked above
+                for (index, (psk_id, binder)) in
+                    (0u16..).zip(psk_offer.identities.iter().zip(&psk_offer.binders))
+                {
                     let maybe_resume_data = self
                         .attempt_tls13_ticket_decryption(&psk_id.identity.0)
                         .map(|resumedata| {
@@ -282,19 +294,15 @@ mod client_hello {
                         continue;
                     };
 
-                    if !self.check_binder(
-                        self.suite,
-                        chm,
-                        &resume.master_secret.0,
-                        psk_offer.binders[i].as_ref(),
-                    ) {
+                    if !self.check_binder(self.suite, chm, &resume.master_secret.0, binder.as_ref())
+                    {
                         return Err(cx.common.send_fatal_alert(
                             AlertDescription::DecryptError,
                             PeerMisbehaved::IncorrectBinder,
                         ));
                     }
 
-                    chosen_psk_index = Some(i);
+                    chosen_psk_index = Some(index);
                     resumedata = Some(resume);
                     break;
                 }
@@ -348,7 +356,7 @@ mod client_hello {
                 resumedata.as_ref().map(|x| &x.master_secret.0[..]),
                 &self.config,
             )?;
-            if !self.previous_hello.is_some() {
+            if self.previous_hello.is_none() {
                 emit_fake_ccs(cx.common);
             }
 
@@ -374,7 +382,7 @@ mod client_hello {
             )?;
 
             let doing_client_auth = if full_handshake {
-                let client_auth = emit_certificate_req_tls13(&mut flight, &self.config)?;
+                let client_auth = emit_certificate_req_tls13(&mut flight, &self.config);
 
                 let mut payload =
                     CertificatePayloadTls13::new(server_key.get_cert().iter(), ocsp_response);
@@ -487,7 +495,7 @@ mod client_hello {
         cx: &mut ServerContext<'_>,
         session_id: &SessionId,
         share_and_kxgroup: (&KeyShareEntry, &'static dyn SupportedKxGroup),
-        chosen_psk_idx: Option<usize>,
+        chosen_psk_idx: Option<u16>,
         resuming_psk: Option<&[u8]>,
         config: &ServerConfig,
     ) -> Result<KeyScheduleHandshake, Error> {
@@ -505,7 +513,7 @@ mod client_hello {
         let extensions = Box::new(ServerExtensions {
             key_share: Some(KeyShareEntry::new(ckx.group, ckx.pub_key)),
             selected_version: Some(ProtocolVersion::TLSv1_3),
-            preshared_key: chosen_psk_idx.map(|idx| idx as u16),
+            preshared_key: chosen_psk_idx,
             ..Default::default()
         });
 
@@ -606,7 +614,7 @@ mod client_hello {
     fn decide_if_early_data_allowed(
         cx: &mut ServerContext<'_>,
         client_hello: &ClientHelloPayload,
-        resuming: Option<(usize, &persist::ServerSessionValue)>,
+        resuming: Option<(u16, &persist::ServerSessionValue)>,
         suite: &'static Tls13CipherSuite,
         config: &ServerConfig,
     ) -> EarlyDataDecision {
@@ -672,7 +680,7 @@ mod client_hello {
         ocsp_response: &mut Option<&[u8]>,
         available_trust_anchors: &[TrustAnchorId],
         hello: &ClientHelloPayload,
-        resuming: Option<(usize, &persist::ServerSessionValue)>,
+        resuming: Option<(u16, &persist::ServerSessionValue)>,
         extra_exts: ServerExtensionsInput<'static>,
         config: &ServerConfig,
         send_tickets: usize,
@@ -689,7 +697,7 @@ mod client_hello {
         // RFC 9149: echo the expected ticket count if the client sent the extension.
         if hello.ticket_request.is_some() && config.max_tls13_tickets > 0 {
             ep.extensions.ticket_request = Some(ServerTicketRequestHint {
-                expected_count: Ord::min(send_tickets, usize::from(u8::MAX)) as u8,
+                expected_count: u8::try_from(send_tickets).unwrap_or(u8::MAX),
             });
         }
 
@@ -709,12 +717,9 @@ mod client_hello {
         Ok(early_data)
     }
 
-    fn emit_certificate_req_tls13(
-        flight: &mut HandshakeFlight<'_>,
-        config: &ServerConfig,
-    ) -> Result<bool, Error> {
+    fn emit_certificate_req_tls13(flight: &mut HandshakeFlight<'_>, config: &ServerConfig) -> bool {
         if !config.verifier.offer_client_auth() {
-            return Ok(false);
+            return false;
         }
 
         let cr = CertificateRequestPayloadTls13 {
@@ -736,7 +741,7 @@ mod client_hello {
 
         trace!("Sending CertificateRequest {creq:?}");
         flight.add(&creq);
-        Ok(true)
+        true
     }
 
     fn emit_certificate_tls13(
@@ -1133,12 +1138,15 @@ impl State<ServerConnectionData> for ExpectCertificateVerify {
                 HandshakePayload::CertificateVerify
             )?;
             let handshake_hash = self.transcript.current_hash();
-            let certs = &self.client_cert;
+            // `ExpectCertificate` only continues here with a non-empty chain
+            let Some(end_entity) = self.client_cert.first() else {
+                return Err(Error::NoCertificatesPresented);
+            };
             let msg = construct_client_verify_message(&handshake_hash);
 
             self.config
                 .verifier
-                .verify_tls13_signature(msg.as_ref(), &certs[0], sig)
+                .verify_tls13_signature(msg.as_ref(), end_entity, sig)
         };
 
         if let Err(e) = rc {

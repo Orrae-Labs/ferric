@@ -20,9 +20,10 @@ use crate::enums::{CertificateType, CipherSuite, SignatureScheme};
 use crate::error::Error;
 use crate::msgs::base::Payload;
 use crate::msgs::handshake::{
-    ClientHelloPayload, ProtocolName, ServerExtensionsInput, TrustAnchorId,
+    ClientHelloPayload, HandshakeMessagePayload, HandshakePayload, ProtocolName,
+    ServerExtensionsInput, TrustAnchorId,
 };
-use crate::msgs::message::Message;
+use crate::msgs::message::{Message, MessagePayload};
 use crate::time_provider::DefaultTimeProvider;
 use crate::time_provider::TimeProvider;
 use crate::vecbuf::ChunkVecBuffer;
@@ -504,6 +505,10 @@ impl ServerConfig {
         // Safety assumptions:
         // 1. that the provider has been installed (explicitly or implicitly)
         // 2. that the process-level default provider is usable with the supplied protocol versions.
+        #[expect(
+            clippy::unwrap_used,
+            reason = "the documented panic of this constructor"
+        )]
         Self::builder_with_provider(CryptoProvider::get_default_or_install().clone())
             .with_protocol_versions(versions)
             .unwrap()
@@ -1045,14 +1050,19 @@ impl Accepted {
         })
     }
 
+    #[expect(
+        clippy::unreachable,
+        reason = "`Acceptor::accept` only builds an `Accepted` from a `ClientHello` message"
+    )]
     fn client_hello_payload<'a>(message: &'a Message<'_>) -> &'a ClientHelloPayload {
-        match &message.payload {
-            crate::msgs::message::MessagePayload::Handshake { parsed, .. } => match &parsed.0 {
-                crate::msgs::handshake::HandshakePayload::ClientHello(ch) => ch,
-                _ => unreachable!(),
-            },
-            _ => unreachable!(),
-        }
+        let MessagePayload::Handshake {
+            parsed: HandshakeMessagePayload(HandshakePayload::ClientHello(ch)),
+            ..
+        } = &message.payload
+        else {
+            unreachable!();
+        };
+        ch
     }
 }
 

@@ -651,9 +651,11 @@ impl<Data> ConnectionCommon<Data> {
 
             // If we want to write, but are WouldBlocked by the underlying IO, *and*
             // have no desire to read; that is everything.
-            if let (Some(_), false) = (&blocked_write, self.wants_read()) {
+            if !self.wants_read()
+                && let Some(err) = blocked_write
+            {
                 return match wrlen {
-                    0 => Err(blocked_write.unwrap()),
+                    0 => Err(err),
                     _ => Ok((rdlen, wrlen)),
                 };
             }
@@ -690,9 +692,11 @@ impl<Data> ConnectionCommon<Data> {
 
             // If we want to read, but are WouldBlocked by the underlying IO, *and*
             // have no desire to write; that is everything.
-            if let (Some(_), false) = (&blocked_read, self.wants_write()) {
+            if !self.wants_write()
+                && let Some(err) = blocked_read
+            {
                 return match rdlen {
-                    0 => Err(blocked_read.unwrap()),
+                    0 => Err(err),
                     _ => Ok((rdlen, wrlen)),
                 };
             }

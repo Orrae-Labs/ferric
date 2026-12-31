@@ -106,9 +106,14 @@ impl RecordLayer {
         plain: OutboundPlainMessage<'_>,
     ) -> OutboundOpaqueMessage {
         debug_assert!(self.encrypt_state == DirectionState::Active);
-        assert!(self.next_pre_encrypt_action() != PreEncryptAction::Refuse);
+        assert_ne!(self.next_pre_encrypt_action(), PreEncryptAction::Refuse);
         let seq = self.write_seq;
         self.write_seq += 1;
+        #[expect(
+            clippy::unwrap_used,
+            reason = "the keys are active and records are at most the maximum fragment size, \
+                      so sealing cannot fail"
+        )]
         self.message_encrypter.encrypt(plain, seq).unwrap()
     }
 
