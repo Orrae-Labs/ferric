@@ -10,6 +10,7 @@ use ferric_http::connection::has_connection_option;
 use ferric_http::field_list::elements_of_lines;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http::{Method, StatusCode, Version};
+use zincio_http::WebTransportOffer;
 
 use super::request::{declares_no_body, upgrade_protocols};
 use crate::types::error::ProxyError;
@@ -190,7 +191,11 @@ impl Handshake {
                     refused
                 };
             }
-            Self::ExtendedConnect | Self::AnswerClient { .. } if status != StatusCode::OK => {
+            // Any success opens a session (draft-ietf-webtrans-http3-17 section 3.2).
+            Self::ExtendedConnect | Self::AnswerClient { .. }
+                if status != StatusCode::OK
+                    && response.extensions.get::<WebTransportOffer>().is_none() =>
+            {
                 // Only a tunnel is a success (RFC 9110 section 9.3.6).
                 return if status.is_success() {
                     refused

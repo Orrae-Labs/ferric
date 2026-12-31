@@ -43,6 +43,9 @@ pub(crate) enum ProxyError {
     InvalidWebSocketKey,
     /// The HTTP/2 or HTTP/3 backend does not announce extended CONNECT.
     ExtendedConnectUnsupported,
+    /// The request asks for a WebTransport session, which needs HTTP/3 with WebTransport on
+    /// both sides.
+    WebTransportUnsupported,
     /// The backend answered an upgrade with this status, which an HTTP/2 or
     /// HTTP/3 client would take for an open tunnel.
     UpgradeNotAccepted(StatusCode),
@@ -142,6 +145,9 @@ impl fmt::Display for ProxyError {
             Self::ExtendedConnectUnsupported => f.write_str(
                 "the backend does not support upgrades such as WebSocket over HTTP/2 or HTTP/3 (extended CONNECT, RFC 8441 and RFC 9220)",
             ),
+            Self::WebTransportUnsupported => f.write_str(
+                "WebTransport needs `h3_webtransport` and a backend that supports it over HTTP/3",
+            ),
             Self::UpgradeNotAccepted(status) => write!(
                 f,
                 "the backend answered an upgrade with status {} but did not accept it",
@@ -185,6 +191,7 @@ impl StdError for ProxyError {
             Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
+            | Self::WebTransportUnsupported
             | Self::UpgradeNotAccepted(_)
             | Self::UpstreamUrlWithoutHost
             | Self::ConnectionTimeoutElapsed
@@ -254,6 +261,7 @@ impl ProxyError {
             | Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
+            | Self::WebTransportUnsupported
             | Self::UpgradeNotAccepted(_)
             | Self::NoConnectionToSendOn
             | Self::SendRequestFailed { .. }
@@ -277,6 +285,7 @@ impl ProxyError {
             | Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
+            | Self::WebTransportUnsupported
             | Self::UpgradeNotAccepted(_)
             | Self::RequestBodyBrokenOff(_)
             | Self::RequestHeadTooLarge(_) => true,
@@ -325,6 +334,7 @@ impl ProxyError {
             | Self::InvalidContentLength
             | Self::InvalidWebSocketKey
             | Self::ExtendedConnectUnsupported
+            | Self::WebTransportUnsupported
             | Self::UpgradeNotAccepted(_)
             | Self::RequestBodyBrokenOff(_)
             | Self::RequestHeadTooLarge(_)
@@ -367,6 +377,7 @@ impl ProxyError {
             Self::InvalidContentLength => "invalid_content_length",
             Self::InvalidWebSocketKey => "invalid_websocket_key",
             Self::ExtendedConnectUnsupported => "extended_connect_unsupported",
+            Self::WebTransportUnsupported => "webtransport_unsupported",
             Self::UpgradeNotAccepted(_) => "upgrade_not_accepted",
             Self::NoConnectionToSendOn | Self::SendRequestFailed { .. } => "send_request_error",
             Self::RequestBodyBrokenOff(_) => "request_body_error",
@@ -401,6 +412,7 @@ impl ProxyError {
             Self::ExtendedConnectUnsupported => {
                 "Reverse proxy: backend does not support upgrades over HTTP/2 or HTTP/3"
             }
+            Self::WebTransportUnsupported => "Reverse proxy: WebTransport is not supported",
             Self::UpgradeNotAccepted(_) => "Reverse proxy: backend did not accept the upgrade",
             Self::NoConnectionToSendOn | Self::SendRequestFailed { .. } => {
                 "Reverse proxy: sending request failed"
@@ -446,6 +458,7 @@ impl ProxyError {
             | Self::UpgradeNotAccepted(_)
             | Self::NoConnectionToSendOn
             | Self::SendRequestFailed { .. } => StatusCode::BAD_GATEWAY,
+            Self::WebTransportUnsupported => StatusCode::METHOD_NOT_ALLOWED,
         }
     }
 }

@@ -8,7 +8,7 @@ use ferric_http::HttpContext;
 use ferric_http::backend::on_interim_response;
 use ferric_http::connection::{remove_response_connection_fields, remove_transfer_coding};
 use ferric_http::trace_context::current_event_trace_context;
-use ferric_http::tunnel::{EndCause, TunnelLimits, copy_tunnel};
+use ferric_http::tunnel::{EndCause, TunnelLimits, TunnelSide, copy_tunnel};
 use http_body_util::BodyExt;
 use hyper::body::Body;
 use rustls::pki_types::ServerName;
@@ -19,6 +19,7 @@ use crate::ProxyMetrics;
 use crate::backend_message::BackendBody;
 use crate::config::ProxyConfig;
 use crate::connections::{ConnectionManager, PoolKey, PooledConnection, Readiness};
+use crate::http3::Purpose;
 use crate::metrics::ConnectionOrigin;
 use crate::proxy::connect::{ProxiedConnection, build_proxy_protocol_header};
 use crate::send_net_io::SendTcpStreamPoll;
@@ -35,6 +36,7 @@ use crate::types::upstream::{ResolvedUpstream, ServerVerification, UpstreamProto
 use super::ext_connect::tunnel_protocol;
 use super::quic::connect_http3;
 use super::tunnel::{BackendTunnel, TunnelError};
+use super::webtransport::{self, Sessions};
 
 /// How much of the body of a replaced error response is read.
 const MAX_DRAINED_BYTES: u64 = 256 * 1024;
@@ -63,6 +65,9 @@ pub(super) struct PoolTarget<'a> {
     pub is_https: bool,
     /// Whether to use HTTP/1.1, whatever the backend prefers.
     pub http1_only: bool,
+    /// Whether the request asks for a WebTransport session, which gets a connection of its
+    /// own.
+    pub webtransport: bool,
 }
 
 impl PoolTarget<'_> {
@@ -71,6 +76,24 @@ impl PoolTarget<'_> {
             UpstreamProtocol::Http1
         } else {
             self.upstream.inner.settings.connection.protocol
+        }
+    }
+
+    /// The error for a backend that cannot open the tunnel of this request.
+    const fn unsupported_tunnel(&self) -> ProxyError {
+        if self.webtransport {
+            ProxyError::WebTransportUnsupported
+        } else {
+            ProxyError::ExtendedConnectUnsupported
+        }
+    }
+
+    /// What an HTTP/3 connection for this request is for.
+    pub(super) const fn purpose(&self) -> Purpose {
+        if self.webtransport {
+            Purpose::WebTransport
+        } else {
+            Purpose::Requests
         }
     }
 
@@ -201,6 +224,9 @@ pub(super) async fn try_send_with_pool(
     metrics: &mut ProxyMetrics,
 ) -> Result<ferric_http::HttpResponse, ProxyError> {
     metrics.last_connection = ConnectionOrigin::New;
+    if target.webtransport {
+        return send_for_session(ctx, target, tracked_connection, metrics).await;
+    }
     let mut item = pull_item(target, metrics).await?;
     if choice == ConnectionChoice::New {
         *item.inner_mut() = None;
@@ -268,6 +294,44 @@ pub(super) async fn try_send_with_pool(
             .await
         }
     }
+}
+
+/// Sends a request for a WebTransport session on a new connection, which ends with the
+/// session. It counts toward the limits like others.
+#[expect(
+    clippy::future_not_send,
+    reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
+)]
+async fn send_for_session(
+    ctx: &mut HttpContext,
+    target: &PoolTarget<'_>,
+    tracked_connection: Option<Arc<()>>,
+    metrics: &mut ProxyMetrics,
+) -> Result<ferric_http::HttpResponse, ProxyError> {
+    let has_session = ctx.req.as_ref().is_some_and(|request| {
+        let offer = request.extensions().get::<zincio_http::WebTransportOffer>();
+        offer.is_some()
+    });
+    if !has_session || target.protocol() != UpstreamProtocol::Http3Only {
+        return Err(ProxyError::WebTransportUnsupported);
+    }
+    let mut item = pull_item(target, metrics).await?;
+    if let Some(unneeded) = item.inner_mut().take() {
+        // If the pool is full, the connection ends after its last request.
+        let _is_stored = item.share(unneeded);
+    }
+    let wrapper = establish_wrapper(ctx, target, metrics).await?;
+    metrics.pool_miss = true;
+    send_via_wrapper(
+        ctx,
+        target,
+        wrapper,
+        item,
+        tracked_connection,
+        false,
+        metrics,
+    )
+    .await
 }
 
 /// Wait for the pending connection to become ready.
@@ -814,7 +878,6 @@ async fn send_via_wrapper(
     enable_keepalive: bool,
     metrics: &mut ProxyMetrics,
 ) -> Result<ferric_http::HttpResponse, ProxyError> {
-    let config = target.config;
     let enable_keepalive = enable_keepalive && !share_early(&item, &wrapper);
     let extended_connect = wrapper.extended_connect();
     let is_tunnel = extended_connect
@@ -823,12 +886,12 @@ async fn send_via_wrapper(
         });
     if is_tunnel && !does_extended_connect(&mut wrapper, target).await? {
         give_back(item, wrapper, enable_keepalive);
-        return Err(ProxyError::ExtendedConnectUnsupported);
+        return Err(target.unsupported_tunnel());
     }
     let parts = ctx.req.as_ref().map(clone_parts);
     let constructed = crate::proxy::request::construct_proxy_request(
         ctx,
-        config,
+        target.config,
         target.proxy_url,
         extended_connect,
     );
@@ -907,8 +970,9 @@ async fn send_via_wrapper(
         // The tunnel is one stream of a connection that others can use.
         let _is_stored = item.share(wrapper);
     }
+    let sessions = Sessions::take(&extensions, &parts.extensions);
     handle_upgrade(
-        tunnel,
+        (tunnel, sessions),
         extensions,
         ctx,
         &target.upstream,
@@ -968,7 +1032,7 @@ fn give_back(item: PooledConnection, wrapper: SendRequestWrapper, keepalive: boo
 /// load balancing with `held` until it ends or is silent for longer than `limits`
 /// allow.
 fn handle_upgrade(
-    tunnel: BackendTunnel,
+    (tunnel, sessions): (BackendTunnel, Option<Sessions>),
     req_extensions: http::Extensions,
     ctx: &HttpContext,
     backend: &ResolvedUpstream,
@@ -1005,8 +1069,23 @@ fn handle_upgrade(
                 };
                 if let Some(mut client) = client {
                     let client_left = client.client_left();
-                    let end = copy_tunnel(&mut client, &mut backend, client_left, limits).await;
-                    if !matches!(end.cause, EndCause::Closed) && !end.is_upload_complete {
+                    let end = match sessions {
+                        Some(sessions) => {
+                            webtransport::relay(
+                                sessions,
+                                &mut client,
+                                &mut backend,
+                                client_left,
+                                limits,
+                            )
+                            .await
+                        }
+                        None => copy_tunnel(&mut client, &mut backend, client_left, limits).await,
+                    };
+                    let malformed_side = webtransport::malformed_side(&end);
+                    if malformed_side == Some(TunnelSide::Backend) {
+                        backend.abort_malformed();
+                    } else if !matches!(end.cause, EndCause::Closed) && !end.is_upload_complete {
                         backend.abort();
                     }
                     let silent = match end.cause {
@@ -1019,7 +1098,11 @@ fn handle_upgrade(
                         EndCause::Failed(failure) => Err(TunnelError::Copy(failure)),
                     };
                     // The client may not take this for the end of the data (RFC 8441 section 5).
-                    client.abort();
+                    if malformed_side == Some(TunnelSide::Client) {
+                        client.abort_malformed();
+                    } else {
+                        client.abort();
+                    }
                     silent
                 } else {
                     backend.abort();

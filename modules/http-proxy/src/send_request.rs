@@ -22,7 +22,7 @@ use zincio_hyper::ZincioIo;
 use crate::backend_message::{BackendBody, BackendError};
 use crate::connections::{LimitPermit, PoolKey, PooledConnection, Readiness};
 use crate::first_settings::FirstSettings;
-use crate::http3;
+use crate::http3::{self, Purpose};
 use crate::streams::{OpenStream, ResponseStream, Streams};
 use crate::types::error::ProxyError;
 
@@ -379,8 +379,12 @@ impl SendRequestWrapper {
     }
 
     /// Starts HTTP/3 on a connection to a backend, over the socket of `endpoint`.
-    pub(crate) fn http3(conn: quinn::Connection, endpoint: Rc<quinn::Endpoint>) -> Self {
-        let (client, driver) = http3::start(&conn);
+    pub(crate) fn http3(
+        conn: quinn::Connection,
+        endpoint: Rc<quinn::Endpoint>,
+        purpose: Purpose,
+    ) -> Self {
+        let (client, driver) = http3::start(&conn, purpose);
         let driver = driver.limit_late_uploads(|| zincio::time::sleep(LATE_UPLOAD_LIMIT));
         zincio::spawn_detached(http3::drive(driver, conn.clone(), endpoint));
         Self {
@@ -388,6 +392,7 @@ impl SendRequestWrapper {
             inner: Some(SendRequestInner::Http3(Http3Sender {
                 client,
                 conn,
+                purpose,
                 answers: Arc::default(),
             })),
             last_used: std::time::Instant::now(),
@@ -531,7 +536,8 @@ impl SendRequestWrapper {
         self.extended_connect()
     }
 
-    /// Whether the backend announces extended CONNECT, once its settings have
+    /// Whether the backend announces extended CONNECT, or also WebTransport if the
+    /// connection is for that, once its settings have
     /// come. If the connection ends before that, sending on it tells why.
     pub(crate) async fn does_extended_connect(&mut self) -> bool {
         match &mut self.inner {
@@ -541,9 +547,12 @@ impl SendRequestWrapper {
                 Ok(known) => *known == Some(true),
                 Err(_ended) => true,
             },
-            Some(SendRequestInner::Http3(sender)) => {
-                sender.client.does_extended_connect().await.unwrap_or(true)
-            }
+            Some(SendRequestInner::Http3(sender)) => match sender.purpose {
+                Purpose::Requests => sender.client.does_extended_connect().await.unwrap_or(true),
+                Purpose::WebTransport => {
+                    sender.client.does_webtransport().await || sender.client.is_closed()
+                }
+            },
             Some(SendRequestInner::Http1 { .. }) | None => false,
         }
     }
@@ -565,6 +574,7 @@ struct Http3Sender {
     client: Http3Client<ProxyBody>,
     /// Knows why the connection ended.
     conn: quinn::Connection,
+    purpose: Purpose,
     answers: Arc<http3::Answers>,
 }
 

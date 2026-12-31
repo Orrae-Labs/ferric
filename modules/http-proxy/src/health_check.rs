@@ -16,7 +16,7 @@ use ferric_core::config::ServerConfigurationBlock;
 use ferric_observability::log_output::with_causes;
 
 use crate::backend_message::{BackendBody, BackendError};
-use crate::http3::{self, DialError};
+use crate::http3::{self, DialError, Purpose};
 use crate::proxy::UpstreamTls;
 use crate::types::dns_cache::DnsCaches;
 use crate::types::health::{
@@ -447,14 +447,21 @@ async fn send_http3_probe(
             .collect(),
     };
     let open_socket = |address| http3::open_endpoint(address, Arc::new(quinn::TokioRuntime));
-    let (conn, _socket) = http3::dial(addresses, host, tls_config, open_socket, tokio::time::sleep)
-        .await
-        .map_err(|error| match error {
-            DialError::Tls(error) => error.into(),
-            DialError::Socket(error) => error.into(),
-            DialError::Connection(error) => BoxError::from(http3::describe(&error)),
-        })?;
-    let (client, driver) = http3::start(&conn);
+    let (conn, _socket) = http3::dial(
+        addresses,
+        host,
+        tls_config,
+        Purpose::Requests,
+        open_socket,
+        tokio::time::sleep,
+    )
+    .await
+    .map_err(|error| match error {
+        DialError::Tls(error) => error.into(),
+        DialError::Socket(error) => error.into(),
+        DialError::Connection(error) => BoxError::from(http3::describe(&error)),
+    })?;
+    let (client, driver) = http3::start(&conn, Purpose::Requests);
     tokio::spawn(driver);
     let response = client
         .send_request(request, |_status, _headers| {})

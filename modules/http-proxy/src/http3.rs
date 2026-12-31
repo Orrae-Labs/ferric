@@ -77,7 +77,43 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 /// The same in round trips, for slow links. Two losses in a row take less.
 const ANSWER_ROUND_TRIPS: u32 = 4;
 
-static TRANSPORT: LazyLock<Arc<TransportConfig>> = LazyLock::new(|| {
+/// How many streams of either kind a backend can open at once in a WebTransport session,
+/// as many as a client.
+const MAX_SESSION_STREAMS: u32 = 100;
+
+/// How much of all streams of a session the backend may send ahead of the client.
+const SESSION_WINDOW: u32 = 32 * STREAM_WINDOW;
+
+/// How many bytes of datagrams wait in each direction. Older ones make room for new ones.
+const DATAGRAM_BUFFER: usize = 256 * 1024;
+
+/// What a connection is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) enum Purpose {
+    Requests,
+    /// One WebTransport session.
+    WebTransport,
+}
+
+static REQUEST_TRANSPORT: LazyLock<Arc<TransportConfig>> =
+    LazyLock::new(|| Arc::new(request_transport()));
+
+static SESSION_TRANSPORT: LazyLock<Arc<TransportConfig>> = LazyLock::new(|| {
+    let mut transport = request_transport();
+    transport
+        .max_concurrent_bidi_streams(VarInt::from_u32(MAX_SESSION_STREAMS))
+        .max_concurrent_uni_streams(VarInt::from_u32(MAX_UNI_STREAMS + MAX_SESSION_STREAMS))
+        .receive_window(VarInt::from_u32(SESSION_WINDOW))
+        .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
+        .datagram_send_buffer_size(DATAGRAM_BUFFER);
+    Arc::new(transport)
+});
+
+fn request_transport() -> TransportConfig {
     let mut discovery = MtuDiscoveryConfig::default();
     discovery.upper_bound(MAX_UDP_PAYLOAD);
     let mut transport = TransportConfig::default();
@@ -91,8 +127,8 @@ static TRANSPORT: LazyLock<Arc<TransportConfig>> = LazyLock::new(|| {
         .mtu_discovery_config(Some(discovery))
         .max_idle_timeout(Some(IdleTimeout::from(MAX_SILENCE)))
         .keep_alive_interval(Some(KEEP_ALIVE_INTERVAL));
-    Arc::new(transport)
-});
+    transport
+}
 
 /// Why no connection was made.
 #[derive(Debug)]
@@ -191,6 +227,7 @@ pub(crate) async fn dial<E, S>(
     addresses: Vec<SocketAddr>,
     server_name: &str,
     tls_config: Arc<rustls::ClientConfig>,
+    purpose: Purpose,
     endpoint_for: impl Fn(SocketAddr) -> io::Result<E>,
     sleep: impl Fn(Duration) -> S,
 ) -> Result<(quinn::Connection, E), DialError>
@@ -201,7 +238,10 @@ where
     let crypto = QuicClientConfig::try_from(tls_config)
         .map_err(|error| DialError::Tls(rustls::Error::General(error.to_string())))?;
     let mut config = quinn::ClientConfig::new(Arc::new(crypto));
-    config.transport_config(Arc::clone(&TRANSPORT));
+    config.transport_config(Arc::clone(match purpose {
+        Purpose::Requests => &REQUEST_TRANSPORT,
+        Purpose::WebTransport => &SESSION_TRANSPORT,
+    }));
 
     let connect = async |address| {
         let endpoint = endpoint_for(address).map_err(DialError::Socket)?;
@@ -245,6 +285,7 @@ where
 )]
 pub(crate) fn start<B>(
     conn: &quinn::Connection,
+    purpose: Purpose,
 ) -> (
     Http3Client<B>,
     Http3ClientDriver<zincio_http::quinn::Connection, B>,
@@ -256,7 +297,9 @@ where
     let (client, driver) = zincio_http::client(
         zincio_http::quinn::Connection::new(conn.clone()),
         zincio_http::quinn::RequestOpener::new(conn.clone()),
-        Http3ClientOptions::default().qpack(table, blocked_streams),
+        Http3ClientOptions::default()
+            .qpack(table, blocked_streams)
+            .webtransport(purpose == Purpose::WebTransport),
     );
     (client, driver.close_when_idle_after(shutdown_requested()))
 }
@@ -383,8 +426,15 @@ mod tests {
         config: Arc<rustls::ClientConfig>,
     ) -> Result<SocketAddr, DialError> {
         let endpoint = |address| open_endpoint(address, Arc::new(quinn::TokioRuntime));
-        let (conn, _endpoint) =
-            dial(addresses, "localhost", config, endpoint, tokio::time::sleep).await?;
+        let (conn, _endpoint) = dial(
+            addresses,
+            "localhost",
+            config,
+            Purpose::Requests,
+            endpoint,
+            tokio::time::sleep,
+        )
+        .await?;
         Ok(conn.remote_address())
     }
 

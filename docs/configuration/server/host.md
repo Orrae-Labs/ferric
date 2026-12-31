@@ -232,8 +232,11 @@ The `early_hints` block sets the links. See [Response control](/docs/configurati
 | `h3_qpack_blocked_streams`     | `<count: integer>`| `0`     | Number of blocked streams.                                                                  |
 | `h3_max_field_section_size`    | `<size: integer>` | `65536` | Maximum field section size in bytes. A high value enables QPACK memory exhaustion attacks.  |
 | `h3_enable_connect_protocol`   | `[bool]`          | `false` | Extended CONNECT (RFC 9220), which clients need for WebSocket over HTTP/3.                  |
+| `h3_webtransport`              | `[bool]`          | `false` | WebTransport, which includes extended CONNECT over HTTP/3.                                  |
 
 Both `_enable_connect_protocol` directives are only for upgrades such as WebSocket, which the [reverse proxy](/docs/configuration/proxy/reverse-proxy) passes on. A plain `CONNECT` to the [forward proxy](/docs/configuration/proxy/forward-proxy) works without them. Without `h3_enable_connect_protocol`, a WebSocket request over HTTP/3 is malformed, and Ferric resets its stream with `H3_MESSAGE_ERROR`.
+
+With `h3_webtransport`, the reverse proxy passes [WebTransport sessions](/docs/configuration/proxy/reverse-proxy#webtransport) on to backends with `http3_only`.
 
 A tunnel over HTTP/3 ends with its QUIC connection, which closes after 30 seconds without a packet. The client has to keep the connection alive (RFC 9114 section 5.1), or the application has to send something more often, such as WebSocket pings.
 

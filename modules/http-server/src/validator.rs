@@ -301,6 +301,7 @@ fn validate_http_block(
         validate_nested!(http, used(sub), h3_qpack_blocked_streams, args(1) => [ServerConfigurationValue::Number(_, _)]);
         validate_nested!(http, used(sub), h3_max_field_section_size, args(1) => [ServerConfigurationValue::Number(_, _)]);
         validate_nested!(http, used(sub), h3_enable_connect_protocol, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
+        validate_nested!(http, used(sub), h3_webtransport, optional args(1) => [ServerConfigurationValue::Boolean(_, _)] | args(0) => [ServerConfigurationValue::Boolean(_, _)]);
 
         validate_single_entry(http, "trace")?;
         validate_nested!(http, used(sub), trace, {

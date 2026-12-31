@@ -722,6 +722,33 @@ An HTTP/2 or HTTP/3 backend gets this value as `:authority` and no separate `Hos
 
 Two kinds of requests go to an HTTP/2 or HTTP/3 backend with `Host` and without `:authority`, and over HTTP/2 their `:scheme` is always `http`, also with TLS: `OPTIONS *`, which must not have an authority (RFC 9113 section 8.3.1), and requests whose `Host` is no valid authority, such as `a%20b`.
 
+### WebTransport
+
+WebTransport gives a web application many streams and datagrams in one session over HTTP/3. Ferric passes sessions on if the client's host has [`h3_webtransport`](/docs/configuration/server/host#http2-and-http3-tuning) and the backend is reached over HTTP/3:
+
+```ferric
+example.com {
+    http {
+        protocols h1 h2 h3
+        h3_webtransport
+    }
+
+    proxy https://backend.example:4433 {
+        http3_only
+    }
+}
+```
+
+- Ferric supports draft-ietf-webtrans-http3-17, and draft-ietf-webtrans-http3-02, the version that Chrome 158 uses. It chooses the version for each side on its own, so a browser reaches a backend with either of them.
+- The backend has to check the `Origin` header of the request, and refuse other websites with `403`. Ferric passes the header on, but doesn't check it. Browsers let any website open a session to your server.
+- The settings of HTTP/3 are for a whole connection, so the host that the client named in the TLS handshake decides whether it can have sessions, also for other hosts that it reaches over the same connection.
+- If `h3_webtransport` is off for the host, but `h3_enable_connect_protocol` is on, or if the backend isn't reached with `http3_only` or doesn't support WebTransport, the client gets `405`.
+- Each session has a connection to the backend of its own, which counts as one toward `limit` and `proxy_concurrent_conns`. A client can have one session at a time on a connection. Browsers open a connection for each session, unless the application allows pooling.
+- Each side can have about 100 streams of either kind open at a time. The requests of a client count toward its streams in both directions, and three of its streams in one direction are those of HTTP/3 itself.
+- The end of a session, with its code and message, reaches the other side, and all of its streams end. If one of the two connections breaks off, the other side gets a reset.
+- Datagrams can get lost, as everywhere in WebTransport. Ferric also drops those that are too large for the connection on the other side, and the oldest when more than 256 KiB of them wait for a slow receiver.
+- `tunnel_timeout` counts streams and datagrams as well.
+
 ## Health checking
 
 ### Circuit breaking

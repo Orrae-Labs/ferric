@@ -10,6 +10,7 @@ mod request;
 mod tests;
 mod tls;
 mod tunnel;
+mod webtransport;
 
 use std::sync::Arc;
 
@@ -259,6 +260,7 @@ fn failure_response(
         StatusCode::GATEWAY_TIMEOUT => "Gateway timeout",
         StatusCode::BAD_REQUEST => "Bad request",
         StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE => "Request headers too large",
+        StatusCode::METHOD_NOT_ALLOWED => "Method not allowed",
         _ => "Bad gateway",
     };
     let attrs = vec![
@@ -288,7 +290,14 @@ fn failure_response(
         attributes: attrs,
         trace_context: ferric_http::trace_context::current_event_trace_context(ctx),
     }));
-    HttpResponse::BuiltinError(status.as_u16(), None)
+    // Every server has these two methods (RFC 9110 sections 9.1 and 15.5.6).
+    let headers = (status == StatusCode::METHOD_NOT_ALLOWED).then(|| {
+        http::HeaderMap::from_iter([(
+            http::header::ALLOW,
+            http::HeaderValue::from_static("GET, HEAD"),
+        )])
+    });
+    HttpResponse::BuiltinError(status.as_u16(), headers)
 }
 
 /// What follows a failed attempt.
@@ -533,6 +542,7 @@ async fn send_to_backend(
         idle_timeout: selected.upstream.inner.idle_timeout,
         is_https: proxy_request_url.scheme_str() == Some("https"),
         http1_only: false,
+        webtransport: ctx.req.as_ref().is_some_and(webtransport::asks_for_session),
     };
 
     // Same-upstream retry loop: retry the selected backend on transport failure

@@ -31,6 +31,7 @@ mod support;
 mod systemd;
 mod upload;
 mod websocket;
+mod webtransport;
 
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Read, Write};

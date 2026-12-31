@@ -556,6 +556,7 @@ pub(super) struct Http3Settings {
     pub qpack_blocked_streams: Option<u64>,
     pub max_field_section_size: Option<u64>,
     pub enable_connect_protocol: bool,
+    pub webtransport: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

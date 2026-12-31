@@ -33,6 +33,13 @@ use crate::util::quinn_mt::{QuinnMTRuntime, quinn_mt_endpoints};
 /// How many requests a client can have open on one connection.
 const MAX_REQUESTS: u32 = 100;
 
+/// Three are for HTTP/3, and the others for WebTransport sessions.
+const MAX_UNI_STREAMS: u32 = 100;
+
+/// How many bytes of WebTransport datagrams wait in each direction. Older ones make room
+/// for new ones.
+const DATAGRAM_BUFFER: usize = 256 * 1024;
+
 /// The largest UDP payload to receive, and to try to send. Networks between containers
 /// and jumbo frames allow more than Ethernet does. The buffer of a socket grows with it,
 /// but only takes memory for what has come.
@@ -119,7 +126,11 @@ fn transport_config() -> quinn::TransportConfig {
     transport_config
         .max_concurrent_bidi_streams(MAX_REQUESTS.into())
         .stream_receive_window(STREAM_RECEIVE_WINDOW.into())
-        .receive_window(CONNECTION_RECEIVE_WINDOW.into());
+        .receive_window(CONNECTION_RECEIVE_WINDOW.into())
+        .max_concurrent_uni_streams(MAX_UNI_STREAMS.into())
+        // The host that decides about WebTransport is only known later.
+        .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
+        .datagram_send_buffer_size(DATAGRAM_BUFFER);
     // Use BBR to optimize for high-latency network links
     transport_config
         .congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
@@ -610,7 +621,9 @@ fn build_http3_options(connection_options: &HttpConnectionOptions) -> Http3Optio
     if let Some(max_field_section_size) = connection_options.h3.max_field_section_size {
         options = options.max_field_section_size(Some(max_field_section_size));
     }
-    options.enable_connect_protocol(connection_options.h3.enable_connect_protocol)
+    options
+        .enable_connect_protocol(connection_options.h3.enable_connect_protocol)
+        .webtransport(connection_options.h3.webtransport)
 }
 
 /// Serves HTTP/3 on an established QUIC connection until it ends.

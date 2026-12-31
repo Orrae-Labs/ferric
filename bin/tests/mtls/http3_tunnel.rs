@@ -52,12 +52,25 @@ impl Client {
         Self::with_transport(lab, port, quinn::TransportConfig::default()).await
     }
 
+    pub async fn with_settings(lab: &Lab, port: u16, settings: Settings) -> Self {
+        Self::start(lab, port, quinn::TransportConfig::default(), settings).await
+    }
+
+    async fn with_transport(lab: &Lab, port: u16, transport: quinn::TransportConfig) -> Self {
+        Self::start(lab, port, transport, Settings::new()).await
+    }
+
     #[expect(
         clippy::panic,
         clippy::unwrap_used,
         reason = "a failed step must fail the test"
     )]
-    async fn with_transport(lab: &Lab, port: u16, transport: quinn::TransportConfig) -> Self {
+    async fn start(
+        lab: &Lab,
+        port: u16,
+        transport: quinn::TransportConfig,
+        settings: Settings,
+    ) -> Self {
         let mut tls = ferric_tls::builder::client_config_builder()
             .unwrap()
             .with_root_certificates(lab.ca.roots())
@@ -75,24 +88,23 @@ impl Client {
             .unwrap();
 
         let mut wire = BytesMut::from(&[0x00][..]);
-        Frame::Settings(Settings::new()).encode(&mut wire);
+        Frame::Settings(settings).encode(&mut wire);
         let mut control = connection.open_uni().await.unwrap();
         control.write_all(&wire).await.unwrap();
 
+        // The control stream and those of QPACK.
         let mut streams = Vec::new();
-        let settings = loop {
+        let mut settings = Ok(None);
+        while streams.len() < 3 {
             let mut stream = connection.accept_uni().await.unwrap();
             let mut kind = [0xff];
             stream.read_exact(&mut kind).await.unwrap();
-            if kind != [0x00] {
-                streams.push(stream);
-                continue;
-            }
             let mut from_edge = FromEdge::new(stream);
-            let frame = from_edge.frame().await;
+            if kind == [0x00] {
+                settings = from_edge.frame().await;
+            }
             streams.push(from_edge.stream);
-            break frame;
-        };
+        }
         let Ok(Some(Frame::Settings(settings))) = settings else {
             panic!("not the settings: {settings:?}");
         };
@@ -145,7 +157,7 @@ impl Client {
     }
 
     /// Asks for an upgrade with an extended `CONNECT`.
-    async fn upgrade(
+    pub async fn upgrade(
         &self,
         protocol: &str,
         path: &str,
@@ -196,14 +208,14 @@ pub struct ToEdge(quinn::SendStream);
 
 impl ToEdge {
     /// Sends `bytes` in one frame.
-    async fn write(&mut self, bytes: Vec<u8>) -> Result<(), quinn::WriteError> {
+    pub async fn write(&mut self, bytes: Vec<u8>) -> Result<(), quinn::WriteError> {
         let mut wire = BytesMut::new();
         Frame::Data(bytes.into()).encode(&mut wire);
         self.0.write_all(&wire).await
     }
 
     #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
-    fn finish(&mut self) {
+    pub fn finish(&mut self) {
         self.0.finish().unwrap();
     }
 
@@ -234,7 +246,7 @@ impl FromEdge {
         clippy::unwrap_used,
         reason = "a failed step must fail the test"
     )]
-    async fn frame(&mut self) -> Result<Option<Frame>, u64> {
+    pub async fn frame(&mut self) -> Result<Option<Frame>, u64> {
         loop {
             if let Some(frame) = self.decoder.next_frame().unwrap() {
                 return Ok(Some(frame));
@@ -282,18 +294,18 @@ fn data(frame: Frame) -> Bytes {
 /// An open request stream after the head of its response.
 pub struct Tunnel {
     head: Vec<(String, String)>,
-    to_edge: ToEdge,
+    pub to_edge: ToEdge,
     pub from_edge: FromEdge,
 }
 
 impl Tunnel {
-    fn field(&self, name: &str) -> Option<&str> {
+    pub fn field(&self, name: &str) -> Option<&str> {
         let field = self.head.iter().find(|field| field.0 == name);
         field.map(|field| field.1.as_str())
     }
 
     #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
-    fn status(&self) -> &str {
+    pub fn status(&self) -> &str {
         self.field(":status").unwrap()
     }
 

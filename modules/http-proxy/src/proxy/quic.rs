@@ -85,6 +85,7 @@ pub(super) async fn connect_http3(
                 addresses,
                 &name,
                 tls_config,
+                target.purpose(),
                 quic_socket,
                 zincio::time::sleep,
             )
@@ -95,7 +96,7 @@ pub(super) async fn connect_http3(
     let error = match dialed {
         Ok((conn, socket)) => {
             metrics.tls_handshake_time_secs += start.elapsed().as_secs_f64();
-            return Ok(SendRequestWrapper::http3(conn, socket));
+            return Ok(SendRequestWrapper::http3(conn, socket, target.purpose()));
         }
         Err(DialError::Tls(error)) => return Err(ProxyError::TlsConfig(error)),
         Err(DialError::Connection(reason)) if http3::is_tls_failure(&reason) => {

@@ -81,6 +81,14 @@ impl OpenBackendTunnel {
             Self::Http3(upgraded) => upgraded.abort(),
         }
     }
+
+    /// Like [`abort`](Self::abort), because of what the backend sent.
+    pub(super) fn abort_malformed(self) {
+        match self {
+            Self::Hyper(_) => {}
+            Self::Http3(upgraded) => upgraded.abort_malformed(),
+        }
+    }
 }
 
 impl AsyncRead for OpenBackendTunnel {

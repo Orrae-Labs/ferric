@@ -1170,6 +1170,15 @@ fn register_http_server_h2_h3_directives(
         None,
         http,
     );
+    reg(
+        registry,
+        "h3_webtransport",
+        "h3_webtransport [bool]",
+        "This directive specifies whether WebTransport over HTTP/3 is enabled, which includes the extended CONNECT protocol. Default: disabled",
+        false,
+        None,
+        http,
+    );
 }
 
 fn register_http_server_trace_directives(registry: &mut DirectiveRegistry) {

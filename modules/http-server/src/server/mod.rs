@@ -516,6 +516,7 @@ fn resolve_http3_settings(
         )?,
         enable_connect_protocol: http_config
             .is_some_and(|config| config.get_flag("h3_enable_connect_protocol")),
+        webtransport: http_config.is_some_and(|config| config.get_flag("h3_webtransport")),
     })
 }
 
