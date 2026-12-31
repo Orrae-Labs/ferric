@@ -7,8 +7,6 @@
 
 Ferric is a fork of [Ferron](https://github.com/ferronweb/ferron) 3 and is not affiliated with the Ferron project.
 
-English | [Polski](./README.pl.md)
-
 ## Why Ferric?
 
 Built to set up quickly, behave predictably, and hold up reliably in production.
