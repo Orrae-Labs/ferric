@@ -8,6 +8,17 @@ members = [
     "types/*",
     "utils/*",
     "vendor/*",
+    "xtask",
+]
+# All but `xtask`, which would end up in the packages: they take each program that is built
+default-members = [
+    "bin",
+    "core",
+    "entrypoint",
+    "modules/*",
+    "types/*",
+    "utils/*",
+    "vendor/*",
 ]
 exclude = [
     "doctest",

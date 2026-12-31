@@ -89,7 +89,8 @@ kill -HUP $(cat /var/run/ferric.pid)
 Run the full test suite and code checks before you submit changes or when you suspect an issue:
 
 ```sh
-cargo test --workspace                              # run all workspace tests
-cargo fmt --all --check                             # verify code formatting
-cargo clippy --workspace --all-targets -- -D warnings  # run linter with warnings as errors
+cargo xtask check fmt     # verify code formatting
+cargo xtask check clippy  # run linter with warnings as errors
+cargo xtask check test    # run all workspace tests, needs cargo-nextest
+cargo xtask check         # run these and all other checks
 ```

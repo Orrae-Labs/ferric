@@ -10,30 +10,21 @@ This directory contains the end-to-end test suite for the Ferric web server, wri
 
 ## How to run tests?
 
-To run the entire suite, execute the following command in this directory:
+To run the entire suite, execute the following command in the repository. It builds the image of Ferric first:
 
 ```bash
-cargo test
+cargo xtask e2e
 ```
 
 To run a specific test file (e.g., `acme`):
 
 ```bash
-cargo test --test acme
+cargo xtask e2e --test acme
 ```
 
 ## Rebuilding the Ferric test image
 
-The test suite automatically builds a Docker image for Ferric (`e2e-test-ferric`) from the local source code. However, if the image is not rebuilt, the tests will use already-built images, which might not reflect the latest changes.
-
-To force a rebuild of the web server Docker image (e.g., after modifying Ferric's source code), you need to remove the existing containers and the image. On Linux hosts, you can run:
-
-```bash
-docker rm -f $(docker ps -a --filter ancestor=e2e-test-ferric -q)
-docker image rm e2e-test-ferric
-```
-
-The next time you run `cargo test`, the image will be rebuilt.
+`cargo xtask e2e` builds the image of Ferric (`e2e-test-ferric`) from the local source code on each run. `cargo test` in this directory uses the image that exists, which might not have the latest changes, and builds one only if there is none.
 
 ## How to write tests?
 

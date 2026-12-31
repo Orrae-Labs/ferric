@@ -75,9 +75,8 @@ cargo run -p ferric -- daemon -c ferric.conf --pid-file /var/run/ferric.pid  # U
 Run tests and checks:
 
 ```sh
-cargo test --workspace
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo xtask check               # everything, needs the tools that CONTRIBUTING.md names
+cargo xtask check fmt clippy test
 ```
 
 Package Ferric for distribution (requires `just`):

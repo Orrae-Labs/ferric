@@ -37,23 +37,37 @@ Ferric 3 is a Rust workspace (resolver "2"). Key directories include:
 - `docs/`: user-facing docs; sidebar in `docs/links.json`
 - `doctest/`: setup for testing Ferric configurations in doc examples
 - `utils/`: CLI utilities (`fmt`, `passwd`, `precompress`, `serve`)
+- `xtask/`: the checks behind `cargo xtask`
 
 ## Build and check locally
 
 Run from the repository root unless noted:
 
-| Command                                                 | Purpose                                                                              |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `cargo build --workspace`                               | Build all workspace crates                                                           |
-| `cargo test --workspace`                                | Run unit and inline tests                                                            |
-| `cargo test -p <crate>`                                 | Run tests for a single crate                                                         |
-| `cargo fmt --all --check`                               | Check formatting (the repo uses default `rustfmt` settings, no `.rustfmt.toml`)      |
-| `cargo clippy --workspace --all-targets -- -D warnings` | Lint; warnings fail the check                                                        |
-| `cargo shear`                                           | Check for unused dependencies (also runs in CI)                                      |
-| `cargo run --manifest-path doctest/Cargo.toml`          | Test Ferric configurations in doc examples                                           |
-| `cd e2e && cargo test`                                  | Run E2E tests (needs Docker and `protoc`; build the test image first, see below)     |
-| `rumdl fmt docs && rumdl check --fix docs`              | Format and lint docs Markdown (requires `rumdl`)                                     |
-| `npx aislop scan`                                       | Scan for possible AI-generated issues (false positives are possible; requires `npm`) |
+| Command                          | Purpose                                                              |
+| -------------------------------- | -------------------------------------------------------------------- |
+| `cargo build --workspace`        | Build all workspace crates                                           |
+| `cargo nextest run -p <crate>`   | Run tests for a single crate                                         |
+| `cargo xtask check`              | Run all checks below, except the E2E tests                           |
+| `cargo xtask check <step>...`    | Run single checks, e.g. `cargo xtask check fmt clippy`               |
+| `cargo xtask e2e`                | Build the test image and run the E2E tests (needs Docker, `protoc`)  |
+
+The steps of `cargo xtask check`, and the tools that they need besides Rust:
+
+| Step                  | Purpose                                                                  | Tool                                             |
+| --------------------- | ------------------------------------------------------------------------ | ------------------------------------------------ |
+| `fmt`                 | Check formatting (the repo uses default `rustfmt` settings)              |                                                  |
+| `clippy`              | Lint; warnings fail the check                                            |                                                  |
+| `clippy-all-features` | Lint with all features                                                   |                                                  |
+| `clippy-windows`      | Lint for Windows                                                         | Rust target `x86_64-pc-windows-gnu`, MinGW-w64   |
+| `test`                | Run unit and integration tests                                           | [`cargo-nextest`](https://nexte.st/)             |
+| `doc-test`            | Run the examples in Rust docs, which `cargo-nextest` cannot run          |                                                  |
+| `rustdoc`             | Build the Rust docs; warnings fail the check                             |                                                  |
+| `shear`               | Check for unused dependencies                                            | `cargo-shear`                                    |
+| `fuzz`                | Lint the fuzz targets                                                    |                                                  |
+| `configs`             | Test Ferric configurations in doc examples                               |                                                  |
+| `markdown`            | Check the format of the Markdown files in `docs/`                        | `rumdl`                                          |
+| `links`               | Check links between files of the repository, without using the network   | [`lychee`](https://lychee.cli.rs/)               |
+| `aislop`              | Scan for possible AI-generated issues (false positives are possible)     | `npx`                                            |
 
 `just` automates packaging and related tasks. Run `just --list` to see available recipes.
 
@@ -72,13 +86,15 @@ See `docs/` for details and more commands.
 
 There are three tiers:
 
-1. **Inline unit tests**: `#[cfg(test)] mod tests` inside source files. Run them with `cargo test --workspace` or `cargo test -p <crate>`.
-2. **E2E tests**: `e2e/tests/`, each file declared as `[[test]]` in `e2e/Cargo.toml`. They use `testcontainers` and `reqwest` and need a Docker daemon and `protoc` in `PATH`. Build the test image first:
+1. **Inline unit tests**: `#[cfg(test)] mod tests` inside source files. Run them with `cargo xtask check test doc-test` or `cargo nextest run -p <crate>`. `cargo-nextest` runs each test in a process of its own.
+2. **E2E tests**: `e2e/tests/`, each file declared as `[[test]]` in `e2e/Cargo.toml`. They use `testcontainers` and `reqwest` and need a Docker daemon and `protoc` in `PATH`. This builds the test image and runs them, all or those of one file:
 
    ```bash
-   docker build -f e2e/Dockerfile.test -t e2e-test-ferric:latest .
-   cd e2e && cargo test
+   cargo xtask e2e
+   cargo xtask e2e --test acme
    ```
+
+   They run with `cargo test`, because the tests of a file share their images.
 
    If your change affects runtime behavior, networking, modules, container packaging, or config parsing, run the E2E suite.
 
@@ -113,7 +129,7 @@ If behavior, configuration, CLI output, installation steps, or defaults change, 
 
   ```bash
   cargo run -p ferric -- validate -c ferric.conf
-  cargo run --manifest-path doctest/Cargo.toml
+  cargo xtask check configs
   ```
 
 - Keep examples and command snippets aligned with the code and scripts in this repository.

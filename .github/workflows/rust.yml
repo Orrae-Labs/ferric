@@ -42,8 +42,13 @@ jobs:
       - name: Setup cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Run Cargo tests
-        run: cargo test --workspace --verbose
+      - name: Install "cargo nextest"
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall --no-confirm cargo-nextest --force
+
+      - name: Run tests
+        run: cargo xtask check test doc-test
 
       # - name: Build binaries
       #   shell: bash
