@@ -1,7 +1,7 @@
 use core::{cmp, mem};
 use std::collections::VecDeque;
 use std::io;
-use std::io::Read;
+use std::io::Write as _;
 
 use crate::msgs::message::OutboundChunks;
 
@@ -112,16 +112,18 @@ impl ChunkVecBuffer {
     /// Read data out of this object, writing it into `buf`
     /// and returning how many bytes were written there.
     pub(crate) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut offs = 0;
+        let capacity = buf.len();
+        let mut space = buf;
 
-        while offs < buf.len() && !self.is_empty() {
-            let used = (&self.chunks[0][self.prefix_used..]).read(&mut buf[offs..])?;
-
+        while !space.is_empty()
+            && let Some(chunk) = self.chunk()
+        {
+            // writing to a slice advances it past the written bytes
+            let used = space.write(chunk)?;
             self.consume(used);
-            offs += used;
         }
 
-        Ok(offs)
+        Ok(capacity - space.len())
     }
 
     pub(crate) fn consume_first_chunk(&mut self, used: usize) {
@@ -164,10 +166,16 @@ impl ChunkVecBuffer {
         let mut prefix = self.prefix_used;
         let mut bufs = [io::IoSlice::new(&[]); 64];
         for (iov, chunk) in bufs.iter_mut().zip(self.chunks.iter()) {
-            *iov = io::IoSlice::new(&chunk[prefix..]);
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "`prefix` is `prefix_used`, less than the length of the first chunk, then 0"
+            )]
+            let unused = &chunk[prefix..];
+            *iov = io::IoSlice::new(unused);
             prefix = 0;
         }
         let len = cmp::min(bufs.len(), self.chunks.len());
+        #[expect(clippy::indexing_slicing, reason = "`len` is at most `bufs.len()`")]
         let bufs = &bufs[..len];
         let used = wr.write_vectored(bufs)?;
         let available_bytes = bufs.iter().map(|ch| ch.len()).sum();
@@ -188,6 +196,10 @@ impl ChunkVecBuffer {
 
     /// Returns the first contiguous chunk of data, or None if empty.
     pub(crate) fn chunk(&self) -> Option<&[u8]> {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`prefix_used` is less than the length of the first chunk"
+        )]
         self.chunks.front().map(|chunk| &chunk[self.prefix_used..])
     }
 }

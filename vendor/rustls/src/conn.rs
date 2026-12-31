@@ -366,9 +366,9 @@ https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof"
         fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
             self.check_error()?;
             let payload_owner: Vec<&[u8]>;
-            let payload = match bufs.len() {
-                0 => return Ok(0),
-                1 => OutboundChunks::Single(bufs[0].deref()),
+            let payload = match bufs {
+                [] => return Ok(0),
+                [buf] => OutboundChunks::Single(buf),
                 _ => {
                     payload_owner = bufs.iter().map(Deref::deref).collect();
 
@@ -969,7 +969,10 @@ impl<Data> ConnectionCore<Data> {
         let locator = Locator::new(buffer);
 
         loop {
-            let mut iter = DeframerIter::new(&mut buffer[buffer_progress.processed()..]);
+            let unprocessed = buffer
+                .get_mut(buffer_progress.processed()..)
+                .ok_or_else(|| Error::General("deframer offset is out of range".into()))?;
+            let mut iter = DeframerIter::new(unprocessed);
 
             let (message, processed) = loop {
                 let message = match iter.next().transpose() {

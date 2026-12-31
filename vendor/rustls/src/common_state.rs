@@ -892,6 +892,7 @@ impl<'a> HandshakeFlight<'a> {
     pub(crate) fn add(&mut self, hs: &HandshakeMessagePayload<'_>) {
         let start_len = self.body.len();
         hs.encode(&mut self.body);
+        #[expect(clippy::indexing_slicing, reason = "`encode` only appends to `body`")]
         self.transcript.add(&self.body[start_len..]);
     }
 
