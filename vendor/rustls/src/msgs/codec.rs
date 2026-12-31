@@ -279,7 +279,7 @@ impl Codec<'_> for () {
 /// prefixed with a length, the size of which depends on the type of the list elements.
 /// As such, the `Codec` implementation for `Vec<T>` requires an implementation of this trait
 /// for its element type `T`.
-pub(crate) trait TlsListElement {
+pub trait TlsListElement {
     const SIZE_LEN: ListLength;
 }
 
@@ -288,7 +288,7 @@ pub(crate) trait TlsListElement {
 /// The types that appear in lists are limited to three kinds of length prefixes:
 /// 1, 2, and 3 bytes. For the latter kind, we require a `TlsListElement` implementer
 /// to specify a maximum length and error if the actual length is larger.
-pub(crate) enum ListLength {
+pub enum ListLength {
     /// U8 but non-empty
     NonZeroU8 { empty_error: InvalidMessage },
 

@@ -536,7 +536,7 @@ pub(super) fn process_client_hello<'m>(
     Ok((client_hello, sig_schemes.to_owned()))
 }
 
-pub(crate) enum HandshakeHashOrBuffer {
+pub(super) enum HandshakeHashOrBuffer {
     Buffer(HandshakeHashBuffer),
     Hash(HandshakeHash),
 }

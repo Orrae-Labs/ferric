@@ -4,7 +4,7 @@ use crate::{Error, NamedGroup};
 
 /// A generalization of hybrid key exchange.
 #[derive(Debug)]
-pub(crate) struct Hybrid {
+pub(super) struct Hybrid {
     pub(crate) classical: &'static dyn SupportedKxGroup,
     pub(crate) post_quantum: &'static dyn SupportedKxGroup,
     pub(crate) name: NamedGroup,
@@ -120,7 +120,7 @@ impl ActiveKeyExchange for ActiveHybrid {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Layout {
+pub(super) struct Layout {
     /// Length of classical key share.
     pub(crate) classical_share_len: usize,
 

@@ -154,7 +154,7 @@ enum_builder! {
     /// from the various RFCs covering TLS, and are listed by IANA.
     /// The `Unknown` item is used when processing unrecognised ordinals.
     #[repr(u8)]
-    pub(crate) enum ServerNameType {
+    pub enum ServerNameType {
         HostName => 0x00,
     }
 }
@@ -169,7 +169,7 @@ enum_builder! {
     /// Rustls supports. See [`crate::crypto::aws_lc_rs::kx_group`] for the list of supported
     /// elliptic curve groups.
     #[repr(u16)]
-    pub(crate) enum NamedCurve {
+    pub enum NamedCurve {
         sect163k1 => 0x0001,
         sect163r1 => 0x0002,
         sect163r2 => 0x0003,
@@ -381,7 +381,7 @@ enum_builder! {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     // These tests are intended to provide coverage and
     // check panic-safety of relatively unused values.
 
@@ -438,7 +438,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn test_enum8<T: for<'a> Codec<'a>>(first: T, last: T) {
+    pub fn test_enum8<T: for<'a> Codec<'a>>(first: T, last: T) {
         let first_v = get8(&first);
         let last_v = get8(&last);
 
@@ -452,7 +452,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn test_enum16<T: for<'a> Codec<'a>>(first: T, last: T) {
+    pub fn test_enum16<T: for<'a> Codec<'a>>(first: T, last: T) {
         let first_v = get16(&first);
         let last_v = get16(&last);
 

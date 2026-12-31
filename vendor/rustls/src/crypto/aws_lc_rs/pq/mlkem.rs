@@ -5,7 +5,7 @@ use crate::crypto::{ActiveKeyExchange, CompletedKeyExchange, SharedSecret, Suppo
 use crate::{Error, NamedGroup};
 
 #[derive(Debug)]
-pub(crate) struct MlKem {
+pub(super) struct MlKem {
     pub(crate) alg: &'static kem::Algorithm<kem::AlgorithmId>,
     pub(crate) group: NamedGroup,
 }

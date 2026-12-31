@@ -281,7 +281,7 @@ pub enum EchStatus {
 }
 
 /// Contextual data for a TLS client handshake that has offered encrypted client hello (ECH).
-pub(crate) struct EchState {
+pub(super) struct EchState {
     // The public DNS name from the ECH configuration we've chosen - this is included as the SNI
     // value for the "outer" client hello. It can only be a DnsName, not an IP address.
     pub(crate) outer_name: DnsName<'static>,
@@ -813,13 +813,13 @@ const SERVER_HELLO_ECH_CONFIRMATION_SPAN: core::ops::Range<usize> =
 /// Returned from `EchState::check_acceptance` when the server has accepted the ECH offer.
 ///
 /// Holds the state required to continue the handshake with the inner hello from the ECH offer.
-pub(crate) struct EchAccepted {
+pub(super) struct EchAccepted {
     pub(crate) transcript: HandshakeHash,
     pub(crate) random: Random,
     pub(crate) sent_extensions: Vec<ExtensionType>,
 }
 
-pub(crate) fn fatal_alert_required(
+pub(super) fn fatal_alert_required(
     retry_configs: Option<Vec<EchConfigPayload>>,
     common: &mut CommonState,
 ) -> Error {
