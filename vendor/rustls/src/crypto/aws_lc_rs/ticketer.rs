@@ -28,6 +28,10 @@ impl Ticketer {
     /// using AES 256 for encryption and HMAC-SHA256 for ciphertext authentication.
     ///
     /// [RFC 5077 §4]: https://www.rfc-editor.org/rfc/rfc5077#section-4
+    ///
+    /// # Errors
+    ///
+    /// If the first ticket keys cannot be generated.
     pub fn new() -> Result<Arc<dyn ProducesTickets>, Error> {
         Ok(Arc::new(crate::ticketer::TicketRotator::new(
             6 * 60 * 60,

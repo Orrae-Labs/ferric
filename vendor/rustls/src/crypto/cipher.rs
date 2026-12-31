@@ -29,6 +29,10 @@ pub trait Tls13AeadAlgorithm: Send + Sync {
 pub trait MessageDecrypter: Send + Sync {
     /// Decrypt the given TLS message `msg`, using the sequence number
     /// `seq` which can be used to derive a unique [`Nonce`].
+    ///
+    /// # Errors
+    ///
+    /// If the message does not decrypt, or its plaintext is not a valid TLS 1.3 record.
     fn decrypt<'a>(
         &mut self,
         msg: InboundOpaqueMessage<'a>,
@@ -40,6 +44,10 @@ pub trait MessageDecrypter: Send + Sync {
 pub trait MessageEncrypter: Send + Sync {
     /// Encrypt the given TLS message `msg`, using the sequence number
     /// `seq` which can be used to derive a unique [`Nonce`].
+    ///
+    /// # Errors
+    ///
+    /// If the message cannot be encrypted.
     fn encrypt(
         &mut self,
         msg: OutboundPlainMessage<'_>,

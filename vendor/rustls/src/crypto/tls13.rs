@@ -107,6 +107,10 @@ pub trait HkdfExpander: Send + Sync {
     ///
     /// Returns `Err(OutputLengthError)` if `L` is larger than `255 * HashLen`.
     /// Otherwise, writes to `output`.
+    ///
+    /// # Errors
+    ///
+    /// If `output` is longer than `255 * HashLen`.
     fn expand_slice(&self, info: &[&[u8]], output: &mut [u8]) -> Result<(), OutputLengthError>;
 
     /// `HKDF-Expand(PRK, info, L=HashLen)` returned as a value.
@@ -153,6 +157,10 @@ pub trait Hkdf: Send + Sync {
     /// `HKDF-Extract`.
     ///
     /// A `salt` of `None` should be treated as a sequence of `HashLen` zero bytes.
+    ///
+    /// # Errors
+    ///
+    /// If the key exchange cannot be completed with `peer_pub_key`.
     fn extract_from_kx_shared_secret(
         &self,
         salt: Option<&[u8]>,

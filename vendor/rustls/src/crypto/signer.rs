@@ -73,6 +73,10 @@ pub trait Signer: Debug + Send + Sync {
     /// implicit in [`Self::scheme()`].
     ///
     /// The returned signature format is also defined by [`Self::scheme()`].
+    ///
+    /// # Errors
+    ///
+    /// If the message cannot be signed.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error>;
 
     /// Reveals which scheme will be used when you call [`Self::sign()`].
@@ -144,6 +148,11 @@ impl CertifiedKey {
     /// if possible.
     ///
     /// [`KeyProvider`]: crate::crypto::KeyProvider
+    ///
+    /// # Errors
+    ///
+    /// If `key` cannot be loaded, the first certificate cannot be parsed, or the key does not
+    /// match it.
     pub fn from_der(
         cert_chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
@@ -173,6 +182,11 @@ impl CertifiedKey {
 
     /// Verify the consistency of this [`CertifiedKey`]'s public and private keys.
     /// This is done by performing a comparison of `SubjectPublicKeyInfo` bytes.
+    ///
+    /// # Errors
+    ///
+    /// If the key cannot report its public key, the chain is empty, the certificate cannot be
+    /// parsed, or the two public keys differ.
     pub fn keys_match(&self) -> Result<(), Error> {
         let Some(key_spki) = self.key.public_key() else {
             return Err(InconsistentKeys::Unknown.into());
@@ -187,6 +201,10 @@ impl CertifiedKey {
     }
 
     /// The end-entity certificate.
+    ///
+    /// # Errors
+    ///
+    /// If the chain is empty.
     pub fn end_entity_cert(&self) -> Result<&CertificateDer<'_>, Error> {
         self.cert.first().ok_or(Error::NoCertificatesPresented)
     }

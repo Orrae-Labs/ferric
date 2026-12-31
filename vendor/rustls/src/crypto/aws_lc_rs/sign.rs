@@ -14,6 +14,10 @@ use crate::error::Error;
 
 /// Parse `der` as any supported key encoding/type, returning
 /// the first which works.
+///
+/// # Errors
+///
+/// If `der` is not an RSA, ECDSA, `EdDSA` or ML-DSA private key in a supported encoding.
 pub fn any_supported_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
     if let Ok(rsa) = RsaSigningKey::new(der) {
         return Ok(Arc::new(rsa));
@@ -42,6 +46,10 @@ pub fn any_supported_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>
 ///
 /// Both SEC1 (PEM section starting with 'BEGIN EC PRIVATE KEY') and PKCS8
 /// (PEM section starting with 'BEGIN PRIVATE KEY') encodings are supported.
+///
+/// # Errors
+///
+/// If `der` is not a P-256, P-384 or P-521 private key in SEC1 or PKCS#8 form.
 pub fn any_ecdsa_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
     if let Ok(ecdsa_p256) = EcdsaSigningKey::new(
         der,
@@ -81,6 +89,10 @@ pub fn any_ecdsa_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Er
 /// in browsers.  It is also not supported by the `WebPKI`, because the
 /// CA/Browser Forum Baseline Requirements do not support it for publicly
 /// trusted certificates.
+///
+/// # Errors
+///
+/// If `der` is not an Ed25519 private key.
 pub fn any_eddsa_type(der: &PrivatePkcs8KeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
     // TODO: Add support for Ed448
     Ok(Arc::new(Ed25519SigningKey::new(
@@ -111,6 +123,10 @@ static ALL_RSA_SCHEMES: &[(SignatureScheme, &dyn signature::RsaEncoding)] = &[
 impl RsaSigningKey {
     /// Make a new `RsaSigningKey` from a DER encoding, in either
     /// PKCS#1 or PKCS#8 format.
+    ///
+    /// # Errors
+    ///
+    /// If `der` is not PKCS#1 or PKCS#8, or aws-lc-rs rejects the key.
     pub fn new(der: &PrivateKeyDer<'_>) -> Result<Self, Error> {
         let key_pair = match der {
             PrivateKeyDer::Pkcs1(pkcs1) => RsaKeyPair::from_der(pkcs1.secret_pkcs1_der()),

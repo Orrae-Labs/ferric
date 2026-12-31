@@ -27,6 +27,10 @@ pub trait Hpke: Debug + Send + Sync {
     /// Returns ciphertext that can be used with [`Self::open`] by the recipient to recover plaintext
     /// using the same `info` and `aad` and the private key corresponding to `pub_key`. RFC 9180
     /// refers to `pub_key` as `pkR`.
+    ///
+    /// # Errors
+    ///
+    /// If `pub_key` is not valid for this suite, or encryption fails.
     fn seal(
         &self,
         info: &[u8],
@@ -39,6 +43,10 @@ pub trait Hpke: Debug + Send + Sync {
     ///
     /// Returns both an encapsulated ciphertext and a sealer context that can be used to seal
     /// messages to the recipient. RFC 9180 refers to `pub_key` as `pkR`.
+    ///
+    /// # Errors
+    ///
+    /// If `pub_key` is not valid for this suite, or the context cannot be set up.
     fn setup_sealer(
         &self,
         info: &[u8],
@@ -50,6 +58,10 @@ pub trait Hpke: Debug + Send + Sync {
     ///
     /// Returns plaintext if  the `info` and `aad` match those used with [`Self::seal`], and
     /// decryption with `secret_key` succeeds. RFC 9180 refers to `secret_key` as `skR`.
+    ///
+    /// # Errors
+    ///
+    /// If `enc` or `secret_key` is not valid for this suite, or `ciphertext` does not authenticate.
     fn open(
         &self,
         enc: &EncapsulatedSecret,
@@ -63,6 +75,10 @@ pub trait Hpke: Debug + Send + Sync {
     ///
     /// Returns an opener context that can be used to open sealed messages encrypted to the
     /// public key corresponding to `secret_key`. RFC 9180 refers to `secret_key` as `skR`.
+    ///
+    /// # Errors
+    ///
+    /// If `enc` or `secret_key` is not valid for this suite, or the context cannot be set up.
     fn setup_opener(
         &self,
         enc: &EncapsulatedSecret,
@@ -74,6 +90,10 @@ pub trait Hpke: Debug + Send + Sync {
     ///
     /// Key pairs should be encoded as raw big endian fixed length integers sized based
     /// on the suite's DH KEM algorithm.
+    ///
+    /// # Errors
+    ///
+    /// If the key pair cannot be generated.
     fn generate_key_pair(&self) -> Result<(HpkePublicKey, HpkePrivateKey), Error>;
 
     /// Return whether the HPKE instance is FIPS compatible.
@@ -92,6 +112,10 @@ pub trait Hpke: Debug + Send + Sync {
 pub trait HpkeSealer: Debug + Send + Sync + 'static {
     /// Seal the provided `plaintext` with additional data `aad`, returning
     /// ciphertext.
+    ///
+    /// # Errors
+    ///
+    /// If the message limit of the context is reached, or encryption fails.
     fn seal(&mut self, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error>;
 }
 
@@ -101,6 +125,10 @@ pub trait HpkeSealer: Debug + Send + Sync + 'static {
 /// by a sender.
 pub trait HpkeOpener: Debug + Send + Sync + 'static {
     /// Open the provided `ciphertext` with additional data `aad`, returning plaintext.
+    ///
+    /// # Errors
+    ///
+    /// If `ciphertext` does not authenticate, or the message limit of the context is reached.
     fn open(&mut self, aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, Error>;
 }
 

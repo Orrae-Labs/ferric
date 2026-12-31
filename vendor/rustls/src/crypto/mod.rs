@@ -175,6 +175,10 @@ impl CryptoProvider {
     /// Call this early in your process to configure which provider is used for
     /// the provider.  The configuration should happen before any use of
     /// [`ClientConfig::builder()`] or [`ServerConfig::builder()`].
+    ///
+    /// # Errors
+    ///
+    /// Returns this provider if a default is already set.
     pub fn install_default(self) -> Result<(), Arc<Self>> {
         static_default::install_default(self)
     }
@@ -248,6 +252,10 @@ pub trait SecureRandom: Send + Sync + Debug {
     /// [`SupportedKxGroup::start()`] requires random material to generate
     /// an ephemeral key exchange key, but this is not included in the interface with
     /// rustls: it is assumed that the cryptography library provides for this itself.
+    ///
+    /// # Errors
+    ///
+    /// If the random source fails.
     fn fill(&self, buf: &mut [u8]) -> Result<(), GetRandomFailed>;
 
     /// Return `true` if this is backed by a FIPS-approved implementation.
@@ -269,7 +277,9 @@ pub trait KeyProvider: Send + Sync + Debug {
     /// and [`ConfigBuilder::with_single_cert_with_ocsp()`].  The key types and formats supported by this
     /// function directly defines the key types and formats supported in those APIs.
     ///
-    /// Return an error if the key type encoding is not supported, or if the key fails validation.
+    /// # Errors
+    ///
+    /// If the key type or encoding is not supported, or if the key fails validation.
     fn load_private_key(
         &self,
         key_der: PrivateKeyDer<'static>,
@@ -312,6 +322,10 @@ pub trait SupportedKxGroup: Send + Sync + Debug {
     ///
     /// If there is such a data dependency (like key encapsulation mechanisms), this
     /// function should be implemented.
+    ///
+    /// # Errors
+    ///
+    /// If the exchange cannot be started, or `peer_pub_key` is invalid.
     fn start_and_complete(&self, peer_pub_key: &[u8]) -> Result<CompletedKeyExchange, Error> {
         let kx = self.start()?;
 
@@ -349,6 +363,10 @@ pub trait ActiveKeyExchange: Send + Sync {
     /// from a `&[u8]`.
     ///
     /// This consumes and so terminates the [`ActiveKeyExchange`].
+    ///
+    /// # Errors
+    ///
+    /// If `peer_pub_key` is invalid.
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error>;
 
     /// For hybrid key exchanges, returns the [`NamedGroup`] and key share
@@ -432,6 +450,10 @@ pub trait ActiveKeyExchange: Send + Sync {
     /// from a `&[u8]`.
     ///
     /// See the documentation on [`Self::hybrid_component()`] for explanation.
+    ///
+    /// # Errors
+    ///
+    /// If `peer_pub_key` is invalid. The default implementation always fails.
     fn complete_hybrid_component(
         self: Box<Self>,
         _peer_pub_key: &[u8],
