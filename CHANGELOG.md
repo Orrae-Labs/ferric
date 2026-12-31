@@ -114,7 +114,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### HTTP server
 
 - **`io_uring` by default**: on Linux 6.1 and later, Ferric now uses `io_uring` unless `io_uring false` is set in the `runtime` block. Older versions of Linux always get `epoll`. So do systems that forbid `io_uring`, such as containers with the default seccomp profile of Docker.
-- **Less work for each read with `io_uring`**: the kernel now puts data that a connection waits for into a shared buffer, and reports what has finished in batches. On Linux 6.18 with 2 CPUs, the reverse proxy answered 12% more requests per second than with `epoll` for 64 connections, and 28% more for 1,000.
+- **Less work for each read with `io_uring`**: the kernel now puts data that a connection waits for into a shared buffer, and reports what has finished in batches. On Linux 6.18 with 2 CPUs, the reverse proxy answered 12% more requests per second than with `epoll` for 64 connections, and 28% more for 1,000. This was measured on one machine without a network in between, so expect less over a real network.
 - **Less work for each new connection on Linux**: connections now take their options from the listener, instead of five system calls each. In a test with a new connection for each request, this took 3% to 6% less processor time.
 - **Files in memory are read directly with `io_uring`**: the size of a file and content that the system has in memory no longer go through a thread of the kernel. Small static files are now as fast as with `epoll`. Before, they were up to 37% slower over HTTP/2.
 - **No more HTTP/3 draft 29**: Ferric offers HTTP/3 (`h3`) with version 1 of QUIC only. It no longer offers `h3-29`, in TLS or in `Alt-Svc`, nor accepts the draft versions of QUIC.
