@@ -157,7 +157,7 @@ impl WebPkiServerVerifier {
     pub fn builder(roots: Arc<RootCertStore>) -> ServerCertVerifierBuilder {
         Self::builder_with_provider(
             roots,
-            CryptoProvider::get_default_or_install_from_crate_features().clone(),
+            CryptoProvider::get_default_or_install().clone(),
         )
     }
 
@@ -305,15 +305,15 @@ impl ServerCertVerifier for WebPkiServerVerifier {
 }
 
 #[cfg(test)]
-#[macro_rules_attribute::apply(test_for_each_provider)]
 mod tests {
+    use crate::crypto::aws_lc_rs as provider;
     use std::prelude::v1::*;
     use std::{println, vec};
 
     use pki_types::pem::PemObject;
     use pki_types::{CertificateDer, CertificateRevocationListDer};
 
-    use super::{VerifierBuilderError, WebPkiServerVerifier, provider};
+    use super::{VerifierBuilderError, WebPkiServerVerifier};
     use crate::RootCertStore;
     use crate::sync::Arc;
 

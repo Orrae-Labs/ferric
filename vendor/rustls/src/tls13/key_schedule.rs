@@ -1039,14 +1039,14 @@ impl SecretKind {
 }
 
 #[cfg(test)]
-#[macro_rules_attribute::apply(test_for_each_provider)]
 mod tests {
+    use crate::crypto::aws_lc_rs as provider;
     use core::fmt::Debug;
     use std::prelude::v1::*;
     use std::vec;
 
-    use super::provider::ring_like::aead;
-    use super::provider::tls13::{
+    use aws_lc_rs::aead;
+    use provider::tls13::{
         TLS13_AES_128_GCM_SHA256_INTERNAL, TLS13_CHACHA20_POLY1305_SHA256_INTERNAL,
     };
     use super::{KeySchedule, SecretKind, derive_traffic_iv, derive_traffic_key};
@@ -1055,12 +1055,12 @@ mod tests {
 
     #[test]
     fn empty_hash() {
-        let sha256 = super::provider::tls13::TLS13_AES_128_GCM_SHA256
+        let sha256 = provider::tls13::TLS13_AES_128_GCM_SHA256
             .tls13()
             .unwrap()
             .common
             .hash_provider;
-        let sha384 = super::provider::tls13::TLS13_AES_256_GCM_SHA384
+        let sha384 = provider::tls13::TLS13_AES_256_GCM_SHA384
             .tls13()
             .unwrap()
             .common

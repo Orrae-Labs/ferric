@@ -544,7 +544,7 @@ impl ServerConfig {
         // 1. that the provider has been installed (explicitly or implicitly)
         // 2. that the process-level default provider is usable with the supplied protocol versions.
         Self::builder_with_provider(
-            CryptoProvider::get_default_or_install_from_crate_features().clone(),
+            CryptoProvider::get_default_or_install().clone(),
         )
         .with_protocol_versions(versions)
         .unwrap()
@@ -868,7 +868,6 @@ mod connection {
     /// # Example
     ///
     /// ```no_run
-    /// # #[cfg(feature = "aws_lc_rs")] {
     /// # fn choose_server_config(
     /// #     _: rustls::server::ClientHello,
     /// # ) -> std::sync::Arc<rustls::ServerConfig> {
@@ -896,7 +895,6 @@ mod connection {
     ///
     ///     // Proceed with handling the ServerConnection.
     /// }
-    /// # }
     /// # }
     /// ```
     pub struct Acceptor {

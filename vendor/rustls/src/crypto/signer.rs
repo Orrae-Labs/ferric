@@ -26,9 +26,6 @@ use crate::x509;
 ///  - [`KeyProvider::load_private_key()`], or
 ///  - some other method outside of the `KeyProvider` extension trait,
 ///    for instance:
-///    - [`crypto::ring::sign::any_ecdsa_type()`]
-///    - [`crypto::ring::sign::any_eddsa_type()`]
-///    - [`crypto::ring::sign::any_supported_type()`]
 ///    - [`crypto::aws_lc_rs::sign::any_ecdsa_type()`]
 ///    - [`crypto::aws_lc_rs::sign::any_eddsa_type()`]
 ///    - [`crypto::aws_lc_rs::sign::any_supported_type()`]
@@ -47,9 +44,6 @@ use crate::x509;
 /// [`ConfigBuilder::with_single_cert()`]: crate::ConfigBuilder::with_single_cert
 /// [`ConfigBuilder::with_single_cert_with_ocsp()`]: crate::ConfigBuilder::with_single_cert_with_ocsp
 /// [`ConfigBuilder::with_client_auth_cert()`]: crate::ConfigBuilder::with_client_auth_cert
-/// [`crypto::ring::sign::any_ecdsa_type()`]: crate::crypto::ring::sign::any_ecdsa_type
-/// [`crypto::ring::sign::any_eddsa_type()`]: crate::crypto::ring::sign::any_eddsa_type
-/// [`crypto::ring::sign::any_supported_type()`]: crate::crypto::ring::sign::any_supported_type
 /// [`crypto::aws_lc_rs::sign::any_ecdsa_type()`]: crate::crypto::aws_lc_rs::sign::any_ecdsa_type
 /// [`crypto::aws_lc_rs::sign::any_eddsa_type()`]: crate::crypto::aws_lc_rs::sign::any_eddsa_type
 /// [`crypto::aws_lc_rs::sign::any_supported_type()`]: crate::crypto::aws_lc_rs::sign::any_supported_type

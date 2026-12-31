@@ -339,9 +339,9 @@ pub(crate) fn decode_kx_params<'a, T: KxDecode<'a>>(
 pub(crate) const DOWNGRADE_SENTINEL: [u8; 8] = [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x01];
 
 #[cfg(test)]
-#[macro_rules_attribute::apply(test_for_each_provider)]
 mod tests {
-    use super::provider::kx_group::X25519;
+    use crate::crypto::aws_lc_rs as provider;
+    use provider::kx_group::X25519;
     use super::*;
     use crate::common_state::{CommonState, Side};
     use crate::msgs::handshake::{ServerEcdhParams, ServerKeyExchangeParams};

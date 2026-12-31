@@ -62,11 +62,11 @@ fn test_process_client_hello(hello: ClientHelloPayload) -> Result<(), Error> {
     .map(|_| ())
 }
 
-#[macro_rules_attribute::apply(test_for_each_provider)]
 mod tests {
+    use crate::crypto::aws_lc_rs as provider;
     use alloc::vec::Vec;
 
-    use super::super::*;
+    use super::*;
     use crate::common_state::KxState;
     use crate::crypto::{
         ActiveKeyExchange, CryptoProvider, KeyExchangeAlgorithm, SupportedKxGroup,
@@ -91,7 +91,7 @@ mod tests {
     #[cfg(feature = "tls12")]
     #[test]
     fn test_server_rejects_no_extended_master_secret_extension_when_require_ems_or_fips() {
-        let provider = super::provider::default_provider();
+        let provider = provider::default_provider();
         let mut config = ServerConfig::builder_with_provider(provider.into())
             .with_protocol_versions(&[&version::TLS12])
             .unwrap()
@@ -255,8 +255,8 @@ mod tests {
     #[test]
     fn second_client_hello_can_withdraw_psk_offer() {
         let provider = CryptoProvider {
-            kx_groups: vec![super::provider::kx_group::X25519],
-            ..super::provider::default_provider()
+            kx_groups: vec![provider::kx_group::X25519],
+            ..provider::default_provider()
         };
         let config = ServerConfig::builder_with_provider(provider.into())
             .with_protocol_versions(&[&version::TLS13])
@@ -307,10 +307,10 @@ mod tests {
         // offer, so a second hello that withdraws the retried suite cannot be honoured.
         let provider = CryptoProvider {
             cipher_suites: vec![
-                super::provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
+                provider::cipher_suite::TLS13_AES_128_GCM_SHA256,
                 TLS13_AES_128_GCM_SHA256_ALT,
             ],
-            ..super::provider::default_provider()
+            ..provider::default_provider()
         };
         let config = ServerConfig::builder_with_provider(provider.into())
             .with_protocol_versions(&[&version::TLS13])
@@ -375,8 +375,8 @@ mod tests {
         // ensures X25519 is offered irrespective of cfg(feature = "fips"), to match
         // `minimal_client_hello()`
         let provider = CryptoProvider {
-            kx_groups: vec![super::provider::kx_group::X25519],
-            ..super::provider::default_provider()
+            kx_groups: vec![provider::kx_group::X25519],
+            ..provider::default_provider()
         };
         let mut config = ServerConfig::builder_with_provider(provider.into())
             .with_protocol_versions(&[&version::TLS13])
@@ -387,7 +387,7 @@ mod tests {
         config.max_early_data_size = 1024;
 
         let SupportedCipherSuite::Tls13(suite) =
-            super::provider::cipher_suite::TLS13_AES_128_GCM_SHA256
+            provider::cipher_suite::TLS13_AES_128_GCM_SHA256
         else {
             unreachable!();
         };
@@ -473,7 +473,7 @@ mod tests {
 
     /// Differs from `TLS13_AES_128_GCM_SHA256` only in its code point: same hash, same everything else.
     static TLS13_AES_128_GCM_SHA256_ALT_INNER: Tls13CipherSuite =
-        match &super::provider::cipher_suite::TLS13_AES_128_GCM_SHA256 {
+        match &provider::cipher_suite::TLS13_AES_128_GCM_SHA256 {
             SupportedCipherSuite::Tls13(provider) => Tls13CipherSuite {
                 common: CipherSuiteCommon {
                     suite: CipherSuite::Unknown(0xff14),
@@ -486,8 +486,8 @@ mod tests {
 
     fn server_config_for_rpk() -> ServerConfig {
         let x25519_provider = CryptoProvider {
-            kx_groups: vec![super::provider::kx_group::X25519],
-            ..super::provider::default_provider()
+            kx_groups: vec![provider::kx_group::X25519],
+            ..provider::default_provider()
         };
         ServerConfig::builder_with_provider(x25519_provider.into())
             .with_protocol_versions(&[&version::TLS13])
@@ -499,7 +499,7 @@ mod tests {
     }
 
     fn server_certified_key() -> CertifiedKey {
-        let key = super::provider::default_provider()
+        let key = provider::default_provider()
             .key_provider
             .load_private_key(server_key())
             .unwrap();
@@ -530,7 +530,7 @@ mod tests {
         CryptoProvider {
             kx_groups: vec![FAKE_FFDHE_GROUP],
             cipher_suites: vec![TLS_DHE_RSA_WITH_AES_128_GCM_SHA256],
-            ..super::provider::default_provider()
+            ..provider::default_provider()
         }
     }
 
@@ -574,7 +574,7 @@ mod tests {
         SupportedCipherSuite::Tls12(&TLS12_DHE_RSA_WITH_AES_128_GCM_SHA256);
 
     static TLS12_DHE_RSA_WITH_AES_128_GCM_SHA256: Tls12CipherSuite =
-        match &super::provider::cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 {
+        match &provider::cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 {
             SupportedCipherSuite::Tls12(provider) => Tls12CipherSuite {
                 common: CipherSuiteCommon {
                     suite: CipherSuite::TLS_DHE_RSA_WITH_AES_128_GCM_SHA256,

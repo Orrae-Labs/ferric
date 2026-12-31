@@ -262,7 +262,7 @@ impl AsRef<[u8]> for OkmBlock {
 #[derive(Debug)]
 pub struct OutputLengthError;
 
-#[cfg(all(test, feature = "aws_lc_rs"))]
+#[cfg(test)]
 mod tests {
     use std::prelude::v1::*;
 

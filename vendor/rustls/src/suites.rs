@@ -244,15 +244,15 @@ pub enum ConnectionTrafficSecrets {
 }
 
 #[cfg(test)]
-#[macro_rules_attribute::apply(test_for_each_provider)]
 mod tests {
+    use crate::crypto::aws_lc_rs as provider;
     use std::println;
 
-    use super::provider::tls13::*;
+    use provider::tls13::*;
 
     #[test]
     fn test_scs_is_debug() {
-        println!("{:?}", super::provider::ALL_CIPHER_SUITES);
+        println!("{:?}", provider::ALL_CIPHER_SUITES);
     }
 
     #[test]

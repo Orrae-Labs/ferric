@@ -263,8 +263,8 @@ impl client::ResolvesClientCert for AlwaysResolvesClientRawPublicKeys {
 }
 
 #[cfg(test)]
-#[macro_rules_attribute::apply(test_for_each_provider)]
 mod tests {
+    use crate::crypto::aws_lc_rs as provider;
     use core::time::Duration;
     use std::prelude::v1::*;
     use std::{format, vec};
@@ -274,7 +274,7 @@ mod tests {
     #[cfg(feature = "std")]
     use super::ClientSessionMemoryCache;
     use super::NoClientSessionStorage;
-    use super::provider::cipher_suite;
+    use provider::cipher_suite;
     use crate::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use crate::client::{ClientSessionStore, ResolvesClientCert};
     use crate::msgs::base::PayloadU16;

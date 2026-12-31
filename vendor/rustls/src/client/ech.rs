@@ -969,8 +969,8 @@ mod tests {
         }
     }
 
-    #[macro_rules_attribute::apply(test_for_each_provider)]
     mod hello_retry_request {
+        use crate::crypto::aws_lc_rs as provider;
         use super::*;
         use crate::common_state::Side;
         use crate::crypto::SharedSecret;

@@ -1,8 +1,6 @@
-#![allow(clippy::duplicate_mod)]
-
 use alloc::boxed::Box;
 
-use super::ring_like::aead;
+use aws_lc_rs::aead;
 use crate::crypto::cipher::{AeadKey, Iv, Nonce};
 use crate::error::Error;
 use crate::quic;
@@ -249,11 +247,11 @@ impl quic::Algorithm for KeyBuilder {
 }
 
 #[cfg(test)]
-#[macro_rules_attribute::apply(test_for_each_provider)]
 mod tests {
+    use crate::crypto::aws_lc_rs as provider;
     use std::dbg;
 
-    use super::provider::tls13::{
+    use provider::tls13::{
         TLS13_AES_128_GCM_SHA256_INTERNAL, TLS13_CHACHA20_POLY1305_SHA256_INTERNAL,
     };
     use crate::common_state::Side;

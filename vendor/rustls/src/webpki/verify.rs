@@ -279,7 +279,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "aws_lc_rs")]
     #[test]
     fn webpki_supported_algorithms_is_debug() {
         assert_eq!(

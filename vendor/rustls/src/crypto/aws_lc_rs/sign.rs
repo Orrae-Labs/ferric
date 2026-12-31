@@ -1,5 +1,3 @@
-#![allow(clippy::duplicate_mod)]
-
 use alloc::boxed::Box;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -11,8 +9,8 @@ use pki_types::{
     AlgorithmIdentifier, PrivateKeyDer, PrivatePkcs8KeyDer, SubjectPublicKeyInfoDer, alg_id,
 };
 
-use super::ring_like::rand::SystemRandom;
-use super::ring_like::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair};
 use crate::crypto::signer::{Signer, SigningKey, public_key_to_spki};
 use crate::enums::{SignatureAlgorithm, SignatureScheme};
 use crate::error::Error;
@@ -212,7 +210,7 @@ impl Debug for RsaSigner {
 }
 
 /// A SigningKey that uses exactly one TLS-level SignatureScheme
-/// and one ring-level signature::SigningAlgorithm.
+/// and one aws-lc-rs-level signature::SigningAlgorithm.
 ///
 /// Compare this to RsaSigningKey, which for a particular key is
 /// willing to sign with several algorithms.  This is quite poor
@@ -448,7 +446,7 @@ impl PqdsaKeyKind {
 }
 
 /// A SigningKey that uses exactly one TLS-level SignatureScheme
-/// and one ring-level signature::SigningAlgorithm.
+/// and one aws-lc-rs-level signature::SigningAlgorithm.
 ///
 /// Compare this to RsaSigningKey, which for a particular key is
 /// willing to sign with several algorithms.  This is quite poor

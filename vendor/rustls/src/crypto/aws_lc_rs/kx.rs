@@ -1,21 +1,19 @@
-#![allow(clippy::duplicate_mod)]
-
 use alloc::boxed::Box;
 use core::fmt;
 
-use super::ring_like::agreement;
-use super::ring_like::rand::SystemRandom;
+use aws_lc_rs::agreement;
+use aws_lc_rs::rand::SystemRandom;
 use crate::crypto::{ActiveKeyExchange, FfdheGroup, SharedSecret, SupportedKxGroup};
 use crate::error::{Error, PeerMisbehaved};
 use crate::msgs::enums::NamedGroup;
 use crate::rand::GetRandomFailed;
 
-/// A key-exchange group supported by *ring*.
+/// A key-exchange group supported by aws-lc-rs.
 struct KxGroup {
     /// The IANA "TLS Supported Groups" name of the group
     name: NamedGroup,
 
-    /// The corresponding ring agreement::Algorithm
+    /// The corresponding aws-lc-rs agreement::Algorithm
     agreement_algorithm: &'static agreement::Algorithm,
 
     /// Whether the algorithm is allowed by FIPS
@@ -35,7 +33,7 @@ struct KxGroup {
     /// This function should return `true` if the basic shape of its argument
     /// is consistent with an uncompressed point encoding.  It does not need
     /// to verify that the point is on the curve (if the curve requires that
-    /// for security); aws-lc-rs/ring must do that.
+    /// for security); aws-lc-rs must do that.
     pub_key_validator: fn(&[u8]) -> bool,
 }
 
@@ -132,8 +130,12 @@ impl ActiveKeyExchange for KeyExchange {
             return Err(PeerMisbehaved::InvalidKeyShare.into());
         }
         let peer_key = agreement::UnparsedPublicKey::new(self.agreement_algorithm, peer);
-        super::ring_shim::agree_ephemeral(self.priv_key, &peer_key)
-            .map_err(|_| PeerMisbehaved::InvalidKeyShare.into())
+        agreement::agree_ephemeral(
+            self.priv_key,
+            &peer_key,
+            PeerMisbehaved::InvalidKeyShare.into(),
+            |secret| Ok(SharedSecret::from(secret)),
+        )
     }
 
     fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {

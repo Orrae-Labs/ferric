@@ -56,7 +56,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
     ///
     /// `cert_chain` is a vector of DER-encoded certificates.
     /// `key_der` is a DER-encoded private key as PKCS#1, PKCS#8, or SEC1. The
-    /// `aws-lc-rs` and `ring` [`CryptoProvider`][crate::CryptoProvider]s support
+    /// `aws-lc-rs` [`CryptoProvider`][crate::CryptoProvider] supports
     /// all three encodings, but other `CryptoProviders` may not.
     ///
     /// This function fails if `key_der` is invalid, or if the
@@ -77,7 +77,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
     ///
     /// `cert_chain` is a vector of DER-encoded certificates.
     /// `key_der` is a DER-encoded private key as PKCS#1, PKCS#8, or SEC1. The
-    /// `aws-lc-rs` and `ring` [`CryptoProvider`][crate::CryptoProvider]s support
+    /// `aws-lc-rs` [`CryptoProvider`][crate::CryptoProvider] supports
     /// all three encodings, but other `CryptoProviders` may not.
     /// `ocsp` is a DER-encoded OCSP response.  Ignored if zero length.
     ///

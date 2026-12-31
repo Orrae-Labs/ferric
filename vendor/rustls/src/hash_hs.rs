@@ -184,9 +184,9 @@ impl Clone for HandshakeHash {
 }
 
 #[cfg(test)]
-#[macro_rules_attribute::apply(test_for_each_provider)]
 mod tests {
-    use super::provider::hash::SHA256;
+    use crate::crypto::aws_lc_rs as provider;
+    use provider::hash::SHA256;
     use super::*;
     use crate::crypto::hash::Hash;
     use crate::enums::ProtocolVersion;

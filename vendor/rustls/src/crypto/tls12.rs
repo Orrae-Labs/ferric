@@ -85,7 +85,7 @@ pub(crate) fn prf(out: &mut [u8], hmac_key: &dyn hmac::Key, label: &[u8], seed: 
     }
 }
 
-#[cfg(all(test, feature = "aws_lc_rs"))]
+#[cfg(test)]
 mod tests {
     use crate::crypto::aws_lc_rs::hmac;
     use crate::crypto::hmac::Hmac;
@@ -147,7 +147,7 @@ mod tests {
     }
 }
 
-#[cfg(all(bench, feature = "aws_lc_rs"))]
+#[cfg(bench)]
 mod benchmarks {
     #[bench]
     fn bench_sha256(b: &mut test::Bencher) {

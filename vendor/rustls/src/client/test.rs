@@ -1,4 +1,3 @@
-#![cfg(any(feature = "ring", feature = "aws_lc_rs"))]
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -22,11 +21,11 @@ use crate::msgs::message::{Message, MessagePayload, OutboundOpaqueMessage};
 use crate::sync::Arc;
 use crate::{Error, PeerIncompatible, PeerMisbehaved, RootCertStore};
 
-#[macro_rules_attribute::apply(test_for_each_provider)]
 mod tests {
+    use crate::crypto::aws_lc_rs as provider;
     use std::sync::OnceLock;
 
-    use super::super::*;
+    use super::*;
     use crate::client::AlwaysResolvesClientRawPublicKeys;
     use crate::crypto::cipher::MessageEncrypter;
     use crate::crypto::tls13::OkmBlock;
@@ -52,7 +51,7 @@ mod tests {
     #[test]
     fn test_no_session_ticket_request_on_tls_1_3() {
         let mut config =
-            ClientConfig::builder_with_provider(super::provider::default_provider().into())
+            ClientConfig::builder_with_provider(provider::default_provider().into())
                 .with_protocol_versions(&[&version::TLS13])
                 .unwrap()
                 .with_root_certificates(roots())
@@ -66,7 +65,7 @@ mod tests {
     #[test]
     fn test_no_renegotiation_scsv_on_tls_1_3() {
         let ch = client_hello_sent_for_config(
-            ClientConfig::builder_with_provider(super::provider::default_provider().into())
+            ClientConfig::builder_with_provider(provider::default_provider().into())
                 .with_protocol_versions(&[&version::TLS13])
                 .unwrap()
                 .with_root_certificates(roots())
@@ -83,7 +82,7 @@ mod tests {
     fn test_client_does_not_offer_sha1() {
         for version in crate::ALL_VERSIONS {
             let config =
-                ClientConfig::builder_with_provider(super::provider::default_provider().into())
+                ClientConfig::builder_with_provider(provider::default_provider().into())
                     .with_protocol_versions(&[version])
                     .unwrap()
                     .with_root_certificates(roots())
@@ -103,7 +102,7 @@ mod tests {
     #[test]
     fn test_client_rejects_hrr_with_varied_session_id() {
         let config =
-            ClientConfig::builder_with_provider(super::provider::default_provider().into())
+            ClientConfig::builder_with_provider(provider::default_provider().into())
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_root_certificates(roots())
@@ -142,7 +141,7 @@ mod tests {
     #[test]
     fn test_client_rejects_no_extended_master_secret_extension_when_require_ems_or_fips() {
         let mut config =
-            ClientConfig::builder_with_provider(super::provider::default_provider().into())
+            ClientConfig::builder_with_provider(provider::default_provider().into())
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_root_certificates(roots())
@@ -191,7 +190,7 @@ mod tests {
             [(&version::TLS12, false), (&version::TLS13, true)]
         {
             let client_hello = client_hello_sent_for_config(
-                ClientConfig::builder_with_provider(super::provider::default_provider().into())
+                ClientConfig::builder_with_provider(provider::default_provider().into())
                     .with_protocol_versions(&[protocol_version])
                     .unwrap()
                     .dangerous()
@@ -520,7 +519,7 @@ mod tests {
     }
 
     fn client_certified_key() -> CertifiedKey {
-        let key = super::provider::default_provider()
+        let key = provider::default_provider()
             .key_provider
             .load_private_key(client_key())
             .unwrap();
@@ -544,8 +543,8 @@ mod tests {
         // ensures X25519 is offered irrespective of cfg(feature = "fips"), which eases
         // creation of fake server messages.
         CryptoProvider {
-            kx_groups: vec![super::provider::kx_group::X25519],
-            ..super::provider::default_provider()
+            kx_groups: vec![provider::kx_group::X25519],
+            ..provider::default_provider()
         }
     }
 
@@ -652,7 +651,7 @@ mod tests {
         }
 
         fn server_handshake_encrypter(&self) -> Box<dyn MessageEncrypter> {
-            let cipher_suite = super::provider::cipher_suite::TLS13_AES_128_GCM_SHA256
+            let cipher_suite = provider::cipher_suite::TLS13_AES_128_GCM_SHA256
                 .tls13()
                 .unwrap();
 
@@ -687,7 +686,6 @@ mod tests {
     }
 }
 
-#[cfg(feature = "aws-lc-rs")]
 #[test]
 fn hybrid_kx_component_share_not_offered_by_default() {
     let ch = client_hello_sent_for_config(
@@ -709,7 +707,6 @@ fn hybrid_kx_component_share_not_offered_by_default() {
     assert_eq!(key_shares[1].group, NamedGroup::secp384r1);
 }
 
-#[cfg(feature = "aws-lc-rs")]
 #[test]
 fn hybrid_kx_component_share_not_offered_unless_supported_separately() {
     use crate::crypto::aws_lc_rs;
@@ -756,7 +753,7 @@ fn test_key_share_selection() {
     );
 }
 
-#[cfg(all(feature = "aws-lc-rs", not(feature = "fips")))]
+#[cfg(not(feature = "fips"))]
 mod key_shares {
     use super::*;
     use crate::client::{KeyShareSelection, KeyShareSelector};

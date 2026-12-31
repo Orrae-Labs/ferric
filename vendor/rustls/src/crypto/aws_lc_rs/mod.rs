@@ -1,10 +1,5 @@
 use alloc::vec::Vec;
 
-// aws-lc-rs has a -- roughly -- ring-compatible API, so we just reuse all that
-// glue here.  The shared files should always use `super::ring_like` to access a
-// ring-compatible crate, and `super::ring_shim` to bridge the gaps where they are
-// small.
-pub(crate) use aws_lc_rs as ring_like;
 use pki_types::PrivateKeyDer;
 use webpki::aws_lc_rs as webpki_algs;
 use zeroize::Zeroizing;
@@ -25,13 +20,9 @@ pub(crate) mod pq;
 /// Using software keys for authentication.
 pub mod sign;
 
-#[path = "../ring/hash.rs"]
 pub(crate) mod hash;
-#[path = "../ring/hmac.rs"]
 pub(crate) mod hmac;
-#[path = "../ring/kx.rs"]
 pub(crate) mod kx;
-#[path = "../ring/quic.rs"]
 pub(crate) mod quic;
 #[cfg(feature = "std")]
 pub(crate) mod ticketer;
@@ -70,9 +61,9 @@ struct AwsLcRs;
 
 impl SecureRandom for AwsLcRs {
     fn fill(&self, buf: &mut [u8]) -> Result<(), GetRandomFailed> {
-        use ring_like::rand::SecureRandom;
+        use aws_lc_rs::rand::SecureRandom;
 
-        ring_like::rand::SystemRandom::new()
+        aws_lc_rs::rand::SystemRandom::new()
             .fill(buf)
             .map_err(|_| GetRandomFailed)
     }
@@ -274,21 +265,6 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 
 #[cfg(feature = "std")]
 pub use ticketer::Ticketer;
-
-/// Compatibility shims between ring 0.16.x and 0.17.x API
-mod ring_shim {
-    use super::ring_like;
-    use crate::crypto::SharedSecret;
-
-    pub(super) fn agree_ephemeral(
-        priv_key: ring_like::agreement::EphemeralPrivateKey,
-        peer_key: &ring_like::agreement::UnparsedPublicKey<&[u8]>,
-    ) -> Result<SharedSecret, ()> {
-        ring_like::agreement::agree_ephemeral(priv_key, peer_key, (), |secret| {
-            Ok(SharedSecret::from(secret))
-        })
-    }
-}
 
 /// Are we in FIPS mode?
 pub(super) fn fips() -> bool {
