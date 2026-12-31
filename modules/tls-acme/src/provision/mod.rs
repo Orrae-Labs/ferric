@@ -491,7 +491,7 @@ async fn load_or_create_account(
         ],
     );
     account_builder
-        .from_credentials(credentials)
+        .restore(&credentials)
         .await
         .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
 }
@@ -587,8 +587,7 @@ async fn provision_certificate_inner(
         .certified_key_lock
         .read()
         .as_deref()
-        .and_then(|certified_key| cert_id_from_cert(certified_key.cert.first()?).ok())
-        .map(CertificateIdentifier::into_owned);
+        .and_then(|certified_key| cert_id_from_cert(certified_key.cert.first()?).ok());
     let order_request = OrderRequest {
         identifiers: &acme_identifiers,
         profile: config.profile.as_deref(),
@@ -638,7 +637,7 @@ struct OrderRequest<'a> {
     identifiers: &'a [Identifier],
     profile: Option<&'a str>,
     /// The certificate that the new one replaces.
-    predecessor: Option<&'a CertificateIdentifier<'a>>,
+    predecessor: Option<&'a CertificateIdentifier>,
 }
 
 impl OrderRequest<'_> {
@@ -691,8 +690,7 @@ fn may_be_about_predecessor(error: &instant_acme::Error) -> bool {
         | instant_acme::Error::Http(_)
         | instant_acme::Error::Json(_)
         | instant_acme::Error::Timeout(_)
-        | instant_acme::Error::Str(_)
-        | _ => false,
+        | instant_acme::Error::Str(_) => false,
     }
 }
 
@@ -722,7 +720,7 @@ async fn create_order(
                 cached_credentials_unless(config, account_cache_key, acme_account.id(), event_sink)
                     .await?
             {
-                account_builder.from_credentials(credentials).await?
+                account_builder.restore(&credentials).await?
             } else {
                 emit_log(
                     event_sink,
@@ -790,7 +788,7 @@ async fn complete_authorizations(
     let mut authorizations = order.authorizations();
     while let Some(auth) = authorizations.next().await {
         let mut auth = auth?;
-        match auth.status {
+        match auth.status() {
             AuthorizationStatus::Pending => {}
             AuthorizationStatus::Valid => continue,
             AuthorizationStatus::Invalid
@@ -803,7 +801,7 @@ async fn complete_authorizations(
                     "ACME authorization failed",
                     &format!(
                         "ACME authorization failed — status: {:?}, domains: {domains}, provider: {provider_name}",
-                        auth.status,
+                        auth.status(),
                     ),
                     "ferric-tls-acme",
                     vec![
@@ -815,7 +813,7 @@ async fn complete_authorizations(
                             "ferric.acme.auth_status",
                             ferric_observability::LogAttributeValue::String(format!(
                                 "{:?}",
-                                auth.status
+                                auth.status()
                             )),
                         ),
                         (
@@ -829,7 +827,7 @@ async fn complete_authorizations(
         }
 
         let mut challenge = auth
-            .challenge(config.challenge_type.into())
+            .challenge(&config.challenge_type.into())
             .ok_or_else(|| unsupported_challenge_type(config, log))?;
 
         let identifier = authorized_identifier(&challenge);
@@ -886,11 +884,11 @@ async fn publish_dns_records(
     let mut authorizations = order.authorizations();
     while let Some(authorization) = authorizations.next().await {
         let mut authorization = authorization?;
-        if authorization.status != AuthorizationStatus::Pending {
+        if authorization.status() != AuthorizationStatus::Pending {
             continue;
         }
         let challenge = authorization
-            .challenge(config.challenge_type.into())
+            .challenge(&config.challenge_type.into())
             .ok_or_else(|| unsupported_challenge_type(config, log))?;
         let identifier = authorized_identifier(&challenge);
         records
@@ -1026,7 +1024,7 @@ async fn publish_challenge(
         }
         ConfiguredChallenge::Http01 => {
             *config.http_01_data_lock.write() = Some(Http01Challenge {
-                token: challenge.token.clone(),
+                token: challenge.token().to_owned(),
                 key_authorization: key_authorization.as_str().to_string(),
             });
             // Share with peers so any node can answer the CA validation.
@@ -1034,7 +1032,7 @@ async fn publish_challenge(
                 Some(dir) => {
                     crate::challenge_sync::publish_http01_challenge(
                         &dir,
-                        &challenge.token,
+                        challenge.token(),
                         key_authorization.as_str(),
                     )
                     .await

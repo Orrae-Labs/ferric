@@ -1,12 +1,12 @@
 //! `Link` header fields (RFC 8288).
 
-use http::header::LINK;
 use http::HeaderMap;
+use http::header::LINK;
 use url::Url;
 
 /// The target of the first link in `headers` with the relation type `relation`. A relative target
 /// is resolved with `base`, the URL of the response.
-pub(crate) fn find(headers: &HeaderMap, relation: &str, base: &str) -> Option<String> {
+pub(super) fn find(headers: &HeaderMap, relation: &str, base: &str) -> Option<String> {
     headers
         .get_all(LINK)
         .into_iter()

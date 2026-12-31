@@ -24,7 +24,6 @@ exclude = [
     "doctest",
     "e2e",
     "fuzz",
-    "vendor/instant-acme",
     "vendor/rustls",
 ]
 

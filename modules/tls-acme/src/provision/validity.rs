@@ -171,9 +171,9 @@ pub(super) async fn check_certificate_validity_or_install_cached(
 }
 
 /// The identifier of a certificate for the ACME server (RFC 9773 section 4.1).
-pub(super) fn cert_id_from_cert<'a>(
-    certificate: &CertificateDer<'a>,
-) -> Result<instant_acme::CertificateIdentifier<'a>, String> {
+pub(super) fn cert_id_from_cert(
+    certificate: &CertificateDer<'_>,
+) -> Result<instant_acme::CertificateIdentifier, String> {
     let parsed = rasn::der::decode::<rasn_pkix::Certificate>(certificate.as_ref())
         .map_err(|e| format!("failed to parse x509 certificate: {e}"))?;
 
@@ -193,7 +193,7 @@ pub(super) fn cert_id_from_cert<'a>(
             let ki = aki_parsed.key_identifier?;
             // Use raw key identifier bytes (without OCTET STRING tag/length) per RFC 9773 §4.1.
             // This is the DER-encoded OCTET STRING value without the tag and length bytes.
-            Some(rustls_pki_types::Der::from(ki.as_ref().to_vec()))
+            Some(ki)
         } else {
             None
         }
@@ -204,14 +204,14 @@ pub(super) fn cert_id_from_cert<'a>(
     let serial_number = raw_x509_serial(certificate.as_ref())
         .ok_or("x509 certificate does not have a readable serial number")?;
     Ok(instant_acme::CertificateIdentifier::new(
-        authority_key_identifier,
-        rustls_pki_types::Der::from(serial_number.to_vec()),
+        authority_key_identifier.as_ref(),
+        serial_number,
     ))
 }
 
 async fn get_ari_renewal_info(
     config: &AcmeConfig,
-    certificate_id: &instant_acme::CertificateIdentifier<'_>,
+    certificate_id: &instant_acme::CertificateIdentifier,
     event_sink: &Arc<ferric_observability::CompositeEventSink>,
 ) -> Option<(instant_acme::RenewalInfo, std::time::Duration)> {
     for acme_account in accounts(config, event_sink).await {
@@ -254,7 +254,7 @@ pub(crate) async fn accounts(
                 && let Ok(account) = instant_acme::Account::builder(https_client(
                     config.rustls_client_config.clone(),
                 ))
-                .from_credentials(credentials)
+                .restore(&credentials)
                 .await
             {
                 acme_accounts.push(account);

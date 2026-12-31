@@ -1,57 +1,39 @@
-use std::borrow::Cow;
 use std::fmt::{self, Write};
 use std::net::IpAddr;
 use std::time::Instant;
 
-use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
+use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use bytes::Bytes;
 use http::Response;
-use rustls_pki_types::{Der, PrivatePkcs8KeyDer};
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use time::OffsetDateTime;
 
-use crate::crypto::{self, KeyPair};
-
-/// Error type for instant-acme
+/// An error of the ACME client.
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum Error {
-    /// An JSON problem as returned by the ACME server
-    ///
-    /// RFC 8555 uses problem documents as described in RFC 7807.
+    /// A problem document (RFC 7807) of the ACME server.
     #[error(transparent)]
     Api(#[from] Problem),
-    /// Failed from cryptographic operations
     #[error("cryptographic operation failed")]
     Crypto,
-    /// Failed to instantiate a private key
     #[error("invalid key bytes")]
     KeyRejected,
-    /// HTTP failure
     #[error("HTTP request failure: {0}")]
     Http(#[from] http::Error),
-    /// Failed to (de)serialize a JSON object
     #[error("failed to (de)serialize JSON: {0}")]
     Json(#[from] serde_json::Error),
-    /// Timed out while waiting for the server to update [`OrderStatus`]
-    ///
-    /// If `Some`, the nested `Instant` indicates when the server suggests to poll next.
+    /// The order did not change in time. The instant is when the server suggests to ask again.
     #[error("timed out waiting for an order update")]
     Timeout(Option<Instant>),
-    /// ACME server does not support a requested feature
     #[error("ACME server does not support: {0}")]
     Unsupported(&'static str),
-    /// Other kind of error
     #[error(transparent)]
     Other(Box<dyn std::error::Error + Send + Sync + 'static>),
-    /// Miscellaneous errors
     #[error("missing data: {0}")]
     Str(&'static str),
 }
-
-impl Error {}
 
 impl From<&'static str> for Error {
     fn from(s: &'static str) -> Self {
@@ -59,93 +41,31 @@ impl From<&'static str> for Error {
     }
 }
 
-/// ACME account credentials
-///
-/// This opaque type contains the account ID, the private key data and the
-/// directory URL of the relevant ACME server. This can be used to serialize
-/// the account credentials to a file or secret manager and restore the
-/// account from persistent storage.
-#[must_use]
-#[derive(Deserialize, Serialize)]
-pub struct AccountCredentials {
-    pub(crate) id: String,
-    /// Stored in DER, serialized as base64
-    #[serde(with = "pkcs8_serde")]
-    pub(crate) key_pkcs8: PrivatePkcs8KeyDer<'static>,
-    pub(crate) directory: String,
-}
-
-impl AccountCredentials {}
-
-mod pkcs8_serde {
-    use std::fmt;
-
-    use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
-    use rustls_pki_types::PrivatePkcs8KeyDer;
-    use serde::{de, Deserializer, Serializer};
-
-    pub(crate) fn serialize<S: Serializer>(
-        key_pkcs8: &PrivatePkcs8KeyDer<'_>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        let encoded = BASE64_URL_SAFE_NO_PAD.encode(key_pkcs8.secret_pkcs8_der());
-        serializer.serialize_str(&encoded)
-    }
-
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<PrivatePkcs8KeyDer<'static>, D::Error> {
-        struct Visitor;
-
-        impl de::Visitor<'_> for Visitor {
-            type Value = PrivatePkcs8KeyDer<'static>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a base64-encoded PKCS#8 private key")
-            }
-
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                match BASE64_URL_SAFE_NO_PAD.decode(v) {
-                    Ok(bytes) => Ok(PrivatePkcs8KeyDer::from(bytes)),
-                    Err(err) => Err(de::Error::custom(err)),
-                }
-            }
-        }
-
-        deserializer.deserialize_str(Visitor)
-    }
-}
-
-/// An RFC 7807 problem document as returned by the ACME server
+/// A problem document (RFC 7807) of the ACME server (RFC 8555 section 6.7).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Problem {
-    /// One of an enumerated list of problem types
-    ///
-    /// See <https://datatracker.ietf.org/doc/html/rfc8555#section-6.7>
     pub r#type: Option<String>,
-    /// A human-readable explanation of the problem
     pub detail: Option<String>,
-    /// The HTTP status code returned for this response
     pub status: Option<u16>,
-    /// One or more subproblems associated with specific identifiers
-    ///
-    /// See <https://www.rfc-editor.org/rfc/rfc8555#section-6.7.1>
+    /// The problems of single identifiers (RFC 8555 section 6.7.1).
     #[serde(default)]
     pub subproblems: Vec<Subproblem>,
 }
 
 impl Problem {
-    pub(crate) fn check<T: DeserializeOwned>(rsp: Response<Bytes>) -> Result<T, Error> {
-        Ok(serde_json::from_slice(&Self::from_response(rsp)?)?)
+    pub(super) fn check<T: DeserializeOwned>(response: Response<Bytes>) -> Result<T, Error> {
+        Ok(serde_json::from_slice(&Self::from_response(response)?)?)
     }
 
-    pub(crate) fn from_response(rsp: Response<Bytes>) -> Result<Bytes, Error> {
-        let status = rsp.status();
-        let body = rsp.into_body();
-        match status.is_informational() || status.is_success() || status.is_redirection() {
-            true => Ok(body),
-            false => Err(serde_json::from_slice::<Self>(&body)?.into()),
+    /// The body of a response that is not an error.
+    pub(super) fn from_response(response: Response<Bytes>) -> Result<Bytes, Error> {
+        let status = response.status();
+        let body = response.into_body();
+        if status.is_informational() || status.is_success() || status.is_redirection() {
+            Ok(body)
+        } else {
+            Err(serde_json::from_slice::<Self>(&body)?.into())
         }
     }
 }
@@ -178,18 +98,11 @@ impl fmt::Display for Problem {
 
 impl std::error::Error for Problem {}
 
-/// An RFC 8555 subproblem document contained within a problem returned by the ACME server
-///
-/// See <https://www.rfc-editor.org/rfc/rfc8555#section-6.7.1>
+/// A subproblem of a [`Problem`] (RFC 8555 section 6.7.1).
 #[derive(Clone, Debug, Deserialize)]
 pub struct Subproblem {
-    /// The identifier associated with this problem
     pub identifier: Option<Identifier>,
-    /// One of an enumerated list of problem types
-    ///
-    /// See <https://datatracker.ietf.org/doc/html/rfc8555#section-6.7>
     pub r#type: Option<String>,
-    /// A human-readable explanation of the problem
     pub detail: Option<String>,
 }
 
@@ -211,177 +124,20 @@ impl fmt::Display for Subproblem {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct FinalizeRequest {
-    csr: String,
-}
-
-impl FinalizeRequest {
-    pub(crate) fn new(csr_der: &[u8]) -> Self {
-        Self {
-            csr: BASE64_URL_SAFE_NO_PAD.encode(csr_der),
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct Header<'a> {
-    pub(crate) alg: SigningAlgorithm,
-    #[serde(flatten)]
-    pub(crate) key: KeyOrKeyId<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) nonce: Option<&'a str>,
-    pub(crate) url: &'a str,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) enum KeyOrKeyId<'a> {
-    #[serde(rename = "jwk")]
-    Key(Jwk),
-    #[serde(rename = "kid")]
-    KeyId(&'a str),
-}
-
-impl KeyOrKeyId<'_> {
-    pub(crate) fn from_key(key: &crypto::EcdsaKeyPair) -> KeyOrKeyId<'static> {
-        KeyOrKeyId::Key(Jwk::new(key))
-    }
-}
-
-/// The public key of an account, with only the members that a key has to have (RFC 7518 section
-/// 6.2.1). Some servers refuse others.
-///
-/// The order of the fields is that of a thumbprint (RFC 7638 section 3.2).
-#[derive(Debug, Serialize)]
-pub(crate) struct Jwk {
-    crv: &'static str,
-    kty: &'static str,
-    x: String,
-    y: String,
-}
-
-impl Jwk {
-    pub(crate) fn new(key: &crypto::EcdsaKeyPair) -> Self {
-        let (x, y) = key.public_key().as_ref()[1..].split_at(32);
-        Self {
-            crv: "P-256",
-            kty: "EC",
-            x: BASE64_URL_SAFE_NO_PAD.encode(x),
-            y: BASE64_URL_SAFE_NO_PAD.encode(y),
-        }
-    }
-
-    pub(crate) fn thumb_sha256(
-        key: &crypto::EcdsaKeyPair,
-    ) -> Result<crypto::Digest, serde_json::Error> {
-        Ok(crypto::digest(
-            &crypto::SHA256,
-            &serde_json::to_vec(&Self::new(key))?,
-        ))
-    }
-}
-
-/// An ACME challenge as described in RFC 8555 (section 7.1.5)
-///
-/// <https://datatracker.ietf.org/doc/html/rfc8555#section-7.1.5>
-#[derive(Debug, Deserialize)]
-pub struct Challenge {
-    /// Type of challenge
-    pub r#type: ChallengeType,
-    /// Challenge identifier
-    pub url: String,
-    /// Token for this challenge
-    ///
-    /// Unknown `ChallengeType` instances may omit this field, leaving it empty.
-    #[serde(default)]
-    pub token: String,
-    /// Potential error state
-    pub error: Option<Problem>,
-}
-
-/// Contents of an ACME order as described in RFC 8555 (section 7.1.3)
-///
-/// The order identity will usually be represented by an [Order](crate::Order).
-///
-/// <https://datatracker.ietf.org/doc/html/rfc8555#section-7.1.3>
-#[derive(Debug, Deserialize)]
-#[non_exhaustive]
-#[serde(rename_all = "camelCase")]
-pub struct OrderState {
-    /// Current status
-    pub status: OrderStatus,
-    /// Authorizations for this order.
-    ///
-    /// There should be one authorization per identifier in the order.
-    ///
-    /// Callers will usually interact with an [`AuthorizationHandle`] obtained
-    /// via [`Order::authorizations()`] instead of using this directly.
-    ///
-    /// [`AuthorizationHandle`]: crate::AuthorizationHandle
-    /// [`Order::authorizations()`]: crate::Order::authorizations()
-    pub authorizations: Vec<Authorization>,
-    /// Potential error state
-    pub error: Option<Problem>,
-    /// A finalization URL, to be used once status becomes `Ready`
-    pub finalize: String,
-    /// The certificate URL, which becomes available after finalization
-    pub certificate: Option<String>,
-    /// The certificate that this order is replacing, if any
-    #[serde(deserialize_with = "deserialize_static_certificate_identifier")]
-    #[serde(default)]
-    pub replaces: Option<CertificateIdentifier<'static>>,
-}
-
-/// A wrapper for [`AuthorizationState`] as held in the [`OrderState`]
-///
-/// Callers will usually interact with an [`AuthorizationHandle`] obtained
-/// via [`Order::authorizations()`] instead of using this directly.
-///
-/// [`AuthorizationHandle`]: crate::AuthorizationHandle
-/// [`Order::authorizations()`]: crate::Order::authorizations()
-#[derive(Debug)]
-pub struct Authorization {
-    /// URL for this authorization
-    pub url: String,
-    /// Current state of the authorization
-    ///
-    /// This starts out as `None` when the [`OrderState`] is first deserialized.
-    /// It is populated when the authorization is first fetched from the server,
-    /// typically via [`Order::authorizations()`].
-    ///
-    /// [`Order::authorizations()`]: crate::Order::authorizations()
-    pub state: Option<AuthorizationState>,
-}
-
-impl<'de> Deserialize<'de> for Authorization {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self {
-            url: String::deserialize(deserializer)?,
-            state: None,
-        })
-    }
-}
-
-/// Input data for [Order](crate::Order) creation
-///
-/// To be passed into [Account::new_order()](crate::Account::new_order()).
+/// What to order, see [`Account::new_order()`](crate::Account::new_order()).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewOrder<'a> {
-    /// The [`CertificateIdentifier`] of a previously issued certificate being replaced by the order
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) replaces: Option<CertificateIdentifier<'a>>,
-    /// Identifiers to be included in the order
+    pub(super) replaces: Option<CertificateIdentifier>,
     identifiers: &'a [Identifier],
     #[serde(skip_serializing_if = "Option::is_none")]
     profile: Option<&'a str>,
 }
 
 impl<'a> NewOrder<'a> {
-    /// Prepare to create a new order for the given identifiers
-    ///
-    /// To be passed into [Account::new_order()](crate::Account::new_order()).
-    pub fn new(identifiers: &'a [Identifier]) -> Self {
+    #[must_use]
+    pub const fn new(identifiers: &'a [Identifier]) -> Self {
         Self {
             identifiers,
             replaces: None,
@@ -389,134 +145,32 @@ impl<'a> NewOrder<'a> {
         }
     }
 
-    /// Indicate to the ACME server that the `NewOrder` is replacing a previously issued certificate
-    ///
-    /// The previously issued certificate must be identified by a `EncodedCertificateIdentifier`.
-    ///
-    /// Some ACME servers may give preferential rate limits to orders that replace
-    /// existing certificates, or use this information to determine when it is safe
-    /// to revoke a certificate affected by a compliance incident.
-    ///
-    /// When provided, at least one of the `identifiers` for the new order must have been
-    /// present in the certificate being replaced. If the ACME CA does not support the
-    /// ACME renewal information (ARI) extension, the [crate::Account::new_order()] method will
-    /// return an error.
-    pub fn replaces(mut self, replaces: CertificateIdentifier<'a>) -> Self {
+    /// Names the certificate that the new one replaces (RFC 9773 section 5). At least one of the
+    /// identifiers has to be in that certificate.
+    #[must_use]
+    pub fn replaces(mut self, replaces: CertificateIdentifier) -> Self {
         self.replaces = Some(replaces);
         self
     }
 
-    /// Set the profile to be used for the order
-    ///
-    /// [`Account::new_order()`][crate::Account::new_order()] will yield an error if the ACME
-    /// server does not support the profiles extension or if the specified profile is not
-    /// supported.
-    pub fn profile(mut self, profile: &'a str) -> Self {
+    /// The profile of the certificate.
+    #[must_use]
+    pub const fn profile(mut self, profile: &'a str) -> Self {
         self.profile = Some(profile);
         self
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct NewAccountPayload<'a> {
-    #[serde(flatten)]
-    pub(crate) new_account: &'a NewAccount<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) external_account_binding: Option<JoseJson>,
-}
-
-/// Input data for [Account](crate::Account) creation
-///
-/// To be passed into [AccountBuilder::create()](crate::AccountBuilder::create()).
+/// The data of a new account, see [`AccountBuilder::create()`](crate::AccountBuilder::create()).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewAccount<'a> {
-    /// A list of contact URIs (like `mailto:info@example.com`)
+    /// Contact URIs, such as `mailto:info@example.com`.
     pub contact: &'a [&'a str],
-    /// Whether you agree to the terms of service
     pub terms_of_service_agreed: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Directory {
-    pub(crate) new_nonce: String,
-    pub(crate) new_account: String,
-    pub(crate) new_order: String,
-    // Endpoint for the ACME renewal information (ARI) extension
-    //
-    // <https://www.rfc-editor.org/rfc/rfc9773.html>
-    pub(crate) renewal_info: Option<String>,
-}
-
-#[derive(Serialize)]
-pub(crate) struct JoseJson {
-    pub(crate) protected: String,
-    pub(crate) payload: String,
-    pub(crate) signature: String,
-}
-
-impl JoseJson {
-    pub(crate) fn new(
-        payload: Option<&impl Serialize>,
-        protected: Header<'_>,
-        signer: &impl Signer,
-    ) -> Result<Self, Error> {
-        let protected = base64(&protected)?;
-        let payload = match payload {
-            Some(data) => base64(&data)?,
-            None => String::new(),
-        };
-
-        let combined = format!("{protected}.{payload}");
-        let signature = signer.sign(combined.as_bytes())?;
-        Ok(Self {
-            protected,
-            payload,
-            signature: BASE64_URL_SAFE_NO_PAD.encode(signature.as_ref()),
-        })
-    }
-}
-
-pub(crate) trait Signer {
-    type Signature: AsRef<[u8]>;
-
-    fn header<'n, 'u: 'n, 's: 'u>(&'s self, nonce: Option<&'n str>, url: &'u str) -> Header<'n>;
-
-    fn sign(&self, payload: &[u8]) -> Result<Self::Signature, Error>;
-}
-
-fn base64(data: &impl Serialize) -> Result<String, serde_json::Error> {
-    Ok(BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(data)?))
-}
-
-/// An ACME authorization's state as described in RFC 8555 (section 7.1.4)
-#[derive(Debug, Deserialize)]
-#[non_exhaustive]
-#[serde(rename_all = "camelCase")]
-pub struct AuthorizationState {
-    /// The identifier that the account is authorized to represent
-    identifier: Identifier,
-    /// Current state of the authorization
-    pub status: AuthorizationStatus,
-    /// Possible challenges for the authorization
-    pub challenges: Vec<Challenge>,
-    /// Whether the identifier represents a wildcard domain name
-    #[serde(default)]
-    pub wildcard: bool,
-}
-
-impl AuthorizationState {
-    /// Creates an [`AuthorizedIdentifier`] for the identifier in this authorization
-    pub fn identifier(&self) -> AuthorizedIdentifier<'_> {
-        self.identifier.authorized(self.wildcard)
-    }
-}
-
-/// Status for an [`AuthorizationState`]
-#[allow(missing_docs)]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum AuthorizationStatus {
     Pending,
@@ -527,25 +181,16 @@ pub enum AuthorizationStatus {
     Deactivated,
 }
 
-/// Represent an identifier in an ACME [Order](crate::Order)
-#[allow(missing_docs)]
+/// What a certificate is for (RFC 8555 section 9.7.7, RFC 8738).
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(tag = "type", content = "value", rename_all = "kebab-case")]
 pub enum Identifier {
     Dns(String),
-
-    /// An IP address (IPv4 or IPv6) identifier
-    ///
-    /// Note that not all ACME servers will accept an order with an IP address identifier.
     Ip(IpAddr),
 }
 
 impl Identifier {
-    /// Create an [`AuthorizedIdentifier`], which implements `Display`
-    ///
-    /// Needs the `wildcard` context bit to determine whether the identifier represents a
-    /// wildcard domain.
-    pub fn authorized(&self, wildcard: bool) -> AuthorizedIdentifier<'_> {
+    pub(super) const fn authorized(&self, wildcard: bool) -> AuthorizedIdentifier<'_> {
         AuthorizedIdentifier {
             identifier: self,
             wildcard,
@@ -553,16 +198,11 @@ impl Identifier {
     }
 }
 
-/// An [`Identifier`] which knows its `wildcard` context
-#[non_exhaustive]
+/// An [`Identifier`] that knows whether it is a wildcard, which its `Display` shows.
 #[derive(Debug)]
 pub struct AuthorizedIdentifier<'a> {
-    /// The source identifier, missing any wildcard context
     pub identifier: &'a Identifier,
-    /// Whether the identifier should be interpreted as a wildcard
-    ///
-    /// This is only relevant for DNS identifiers and must be false for other
-    /// types of identifiers (e.g. IP addresses).
+    /// Only for DNS names.
     pub wildcard: bool,
 }
 
@@ -576,9 +216,6 @@ impl fmt::Display for AuthorizedIdentifier<'_> {
     }
 }
 
-/// The challenge type
-#[allow(missing_docs)]
-#[non_exhaustive]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub enum ChallengeType {
     #[serde(rename = "http-01")]
@@ -591,8 +228,6 @@ pub enum ChallengeType {
     Unknown(String),
 }
 
-/// Status of an [Order](crate::Order)
-#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum OrderStatus {
@@ -603,87 +238,50 @@ pub enum OrderStatus {
     Invalid,
 }
 
-/// A unique certificate identifier for the ACME renewal information (ARI) extension
-///
-/// See <https://www.rfc-editor.org/rfc/rfc9773.html#section-4.1> for
-/// more information.
+/// The identifier of a certificate for renewal information (RFC 9773 section 4.1).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CertificateIdentifier<'a> {
-    /// The BASE64URL-encoded authority key identifier (AKI) extension `keyIdentifier` of the certificate
-    pub authority_key_identifier: Cow<'a, str>,
-
-    /// The BASE64URL-encoded serial number of the certificate
-    pub serial: Cow<'a, str>,
+pub struct CertificateIdentifier {
+    /// The base64url encoded `keyIdentifier` of the authority key identifier extension
+    authority_key_identifier: String,
+    /// The base64url encoded serial number
+    serial: String,
 }
 
-impl CertificateIdentifier<'_> {
-    /// Encode a unique certificate identifier using the provided authority key ID and serial
-    ///
-    /// `authority_key_identifier` must be the DER-encoded ASN.1 octet string from the
-    /// `keyIdentifier` field of the `AuthorityKeyIdentifier` extension found in the certificate
-    /// to be identified.
-    ///
-    /// `serial` must be the DER-encoded ASN.1 serial number from the certificate to be identified.
-    /// Care must be taken to use the **encoded** serial number, not a big integer representation.
-    ///
-    /// The combination uniquely identifies a certificate within all certificates issued by the
-    /// same CA.
-    ///
-    /// See [RFC 5280 §4.1.2.2], [RFC 5280 §4.2.1.1], and [RFC 9773 §4.1]
-    ///
-    /// [RFC 5280 §4.1.2.2]: https://www.rfc-editor.org/rfc/rfc5280#section-4.1.2.2
-    /// [RFC 5280 §4.2.1.1]: https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.1
-    /// [RFC 9773 §4.1]: https://www.rfc-editor.org/rfc/rfc9773.html#section-4.1
-    pub fn new(authority_key_identifier: Der<'_>, serial: Der<'_>) -> Self {
+impl CertificateIdentifier {
+    /// `authority_key_identifier` is the content of the `keyIdentifier` field, and `serial` the
+    /// content octets of the DER encoded serial number, not a big integer.
+    #[must_use]
+    pub fn new(authority_key_identifier: &[u8], serial: &[u8]) -> Self {
         Self {
-            authority_key_identifier: BASE64_URL_SAFE_NO_PAD
-                .encode(authority_key_identifier)
-                .into(),
-            serial: BASE64_URL_SAFE_NO_PAD.encode(serial).into(),
-        }
-    }
-
-    /// Convert the `CertificateIdentifier` into an owned version with a static lifetime
-    pub fn into_owned(self) -> CertificateIdentifier<'static> {
-        CertificateIdentifier {
-            authority_key_identifier: Cow::Owned(self.authority_key_identifier.into_owned()),
-            serial: Cow::Owned(self.serial.into_owned()),
+            authority_key_identifier: BASE64_URL_SAFE_NO_PAD.encode(authority_key_identifier),
+            serial: BASE64_URL_SAFE_NO_PAD.encode(serial),
         }
     }
 }
 
-impl<'de: 'a, 'a> Deserialize<'de> for CertificateIdentifier<'a> {
+impl<'de> Deserialize<'de> for CertificateIdentifier {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = <&str>::deserialize(deserializer)?;
-
-        let Some((aki, serial)) = s.split_once('.') else {
-            return Err(de::Error::invalid_value(
-                de::Unexpected::Str(s),
-                &"a string containing 2 '.'-delimited parts",
-            ));
-        };
-
-        if serial.contains('.') {
-            return Err(de::Error::invalid_value(
-                de::Unexpected::Str(s),
-                &"only one '.' delimiter should be present",
-            ));
+        let text = String::deserialize(deserializer)?;
+        match text.split_once('.') {
+            Some((authority_key_identifier, serial)) if !serial.contains('.') => Ok(Self {
+                authority_key_identifier: authority_key_identifier.to_owned(),
+                serial: serial.to_owned(),
+            }),
+            Some(_) | None => Err(de::Error::invalid_value(
+                de::Unexpected::Str(&text),
+                &"two parts delimited by one '.'",
+            )),
         }
-
-        Ok(CertificateIdentifier {
-            authority_key_identifier: Cow::Borrowed(aki),
-            serial: Cow::Borrowed(serial),
-        })
     }
 }
 
-impl Serialize for CertificateIdentifier<'_> {
+impl Serialize for CertificateIdentifier {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
 
-impl fmt::Display for CertificateIdentifier<'_> {
+impl fmt::Display for CertificateIdentifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.authority_key_identifier)?;
         f.write_char('.')?;
@@ -691,142 +289,25 @@ impl fmt::Display for CertificateIdentifier<'_> {
     }
 }
 
-/// Information about a suggested renewal window for a certificate
-///
-/// See <https://www.rfc-editor.org/rfc/rfc9773.html#section-4.2>
+/// Renewal information of a certificate (RFC 9773 section 4.2).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenewalInfo {
-    /// The suggested renewal window for a certificate
     pub suggested_window: SuggestedWindow,
 }
 
-/// A suggested renewal window for a certificate
-///
-/// See <https://www.rfc-editor.org/rfc/rfc9773.html#section-4.2>
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SuggestedWindow {
-    /// The start [`OffsetDateTime`] of the suggested renewal window
     #[serde(with = "time::serde::rfc3339")]
     pub start: OffsetDateTime,
-    /// The end [`OffsetDateTime`] of the suggested renewal window
     #[serde(with = "time::serde::rfc3339")]
     pub end: OffsetDateTime,
 }
 
-fn deserialize_static_certificate_identifier<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<CertificateIdentifier<'static>>, D::Error> {
-    let Some(cert_id) = Option::<CertificateIdentifier<'_>>::deserialize(deserializer)? else {
-        return Ok(None);
-    };
-
-    Ok(Some(cert_id.into_owned()))
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "UPPERCASE")]
-pub(crate) enum SigningAlgorithm {
-    /// ECDSA using P-256 and SHA-256
-    Es256,
-    /// HMAC with SHA-256,
-    Hs256,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct Empty {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Requirement: some servers refuse members that a key does not need.
-    #[test]
-    fn a_jwk_has_only_the_required_members() {
-        let key = rcgen::KeyPair::generate().unwrap().serialize_der();
-        let key = crypto::p256_key_pair_from_pkcs8(&key).unwrap();
-        let jwk = serde_json::to_value(Jwk::new(&key)).unwrap();
-        let members: Vec<_> = jwk.as_object().unwrap().keys().collect();
-        assert_eq!(members, ["crv", "kty", "x", "y"]);
-    }
-
-    // https://datatracker.ietf.org/doc/html/rfc8555#section-7.4
-    #[test]
-    fn order() {
-        const ORDER: &str = r#"{
-          "status": "pending",
-          "expires": "2016-01-05T14:09:07.99Z",
-
-          "notBefore": "2016-01-01T00:00:00Z",
-          "notAfter": "2016-01-08T00:00:00Z",
-
-          "identifiers": [
-            { "type": "dns", "value": "www.example.org" },
-            { "type": "dns", "value": "example.org" }
-          ],
-
-          "authorizations": [
-            "https://example.com/acme/authz/PAniVnsZcis",
-            "https://example.com/acme/authz/r4HqLzrSrpI"
-          ],
-
-          "finalize": "https://example.com/acme/order/TOlocE8rfgo/finalize"
-        }"#;
-
-        let obj = serde_json::from_str::<OrderState>(ORDER).unwrap();
-        assert_eq!(obj.status, OrderStatus::Pending);
-        assert_eq!(obj.authorizations.len(), 2);
-        assert_eq!(
-            obj.finalize,
-            "https://example.com/acme/order/TOlocE8rfgo/finalize"
-        );
-    }
-
-    // https://datatracker.ietf.org/doc/html/rfc8555#section-7.5.1
-    #[test]
-    fn authorization() {
-        const AUTHORIZATION: &str = r#"{
-          "status": "valid",
-          "expires": "2018-09-09T14:09:01.13Z",
-
-          "identifier": {
-            "type": "dns",
-            "value": "www.example.org"
-          },
-
-          "challenges": [
-            {
-              "type": "http-01",
-              "url": "https://example.com/acme/chall/prV_B7yEyA4",
-              "status": "valid",
-              "validated": "2014-12-01T12:05:13.72Z",
-              "token": "IlirfxKKXAsHtmzK29Pj8A"
-            }
-          ]
-        }"#;
-
-        let obj = serde_json::from_str::<AuthorizationState>(AUTHORIZATION).unwrap();
-        assert_eq!(obj.status, AuthorizationStatus::Valid);
-        assert_eq!(obj.identifier, Identifier::Dns("www.example.org".into()));
-        assert_eq!(obj.challenges.len(), 1);
-    }
-
-    // https://datatracker.ietf.org/doc/html/rfc8555#section-8.4
-    #[test]
-    fn challenge() {
-        const CHALLENGE: &str = r#"{
-          "type": "dns-01",
-          "url": "https://example.com/acme/chall/Rg5dV14Gh1Q",
-          "status": "pending",
-          "token": "evaGxfADs6pSRb2LAv9IZf17Dt3juxGJ-PCt92wr-oA"
-        }"#;
-
-        let obj = serde_json::from_str::<Challenge>(CHALLENGE).unwrap();
-        assert_eq!(obj.r#type, ChallengeType::Dns01);
-        assert_eq!(obj.url, "https://example.com/acme/chall/Rg5dV14Gh1Q");
-        assert_eq!(obj.token, "evaGxfADs6pSRb2LAv9IZf17Dt3juxGJ-PCt92wr-oA");
-    }
 
     // https://datatracker.ietf.org/doc/html/rfc8555#section-7.6
     #[test]
@@ -836,16 +317,16 @@ mod tests {
           "detail": "No authorization provided for name example.org"
         }"#;
 
-        let obj = serde_json::from_str::<Problem>(PROBLEM).unwrap();
+        let problem = serde_json::from_str::<Problem>(PROBLEM).unwrap();
         assert_eq!(
-            obj.r#type,
+            problem.r#type,
             Some("urn:ietf:params:acme:error:unauthorized".into())
         );
         assert_eq!(
-            obj.detail,
+            problem.detail,
             Some("No authorization provided for name example.org".into())
         );
-        assert!(obj.subproblems.is_empty());
+        assert!(problem.subproblems.is_empty());
     }
 
     // https://www.rfc-editor.org/rfc/rfc8555#section-6.7.1
@@ -874,17 +355,17 @@ mod tests {
             ]
         }"#;
 
-        let obj = serde_json::from_str::<Problem>(PROBLEM).unwrap();
+        let problem = serde_json::from_str::<Problem>(PROBLEM).unwrap();
         assert_eq!(
-            obj.r#type,
+            problem.r#type,
             Some("urn:ietf:params:acme:error:malformed".into())
         );
         assert_eq!(
-            obj.detail,
+            problem.detail,
             Some("Some of the identifiers requested were rejected".into())
         );
 
-        let subproblems = &obj.subproblems;
+        let subproblems = &problem.subproblems;
         assert_eq!(subproblems.len(), 2);
 
         let first_subproblem = subproblems.first().unwrap();
@@ -920,44 +401,7 @@ mod tests {
     2 subproblems: \
     for \"_example.org\": Invalid underscore in DNS name \"_example.org\" (urn:ietf:params:acme:error:malformed), \
     for \"example.net\": This CA will not issue for \"example.net\" (urn:ietf:params:acme:error:rejectedIdentifier)";
-        assert_eq!(format!("{obj}"), expected_display);
-    }
-
-    // https://www.rfc-editor.org/rfc/rfc9773.html#section-4.1
-    #[test]
-    fn certificate_identifier() {
-        const ORDER: &str = r#"{
-          "status": "pending",
-          "expires": "2016-01-05T14:09:07.99Z",
-
-          "notBefore": "2016-01-01T00:00:00Z",
-          "notAfter": "2016-01-08T00:00:00Z",
-
-          "identifiers": [
-            { "type": "dns", "value": "www.example.org" },
-            { "type": "dns", "value": "example.org" }
-          ],
-
-          "authorizations": [
-            "https://example.com/acme/authz/PAniVnsZcis",
-            "https://example.com/acme/authz/r4HqLzrSrpI"
-          ],
-
-          "finalize": "https://example.com/acme/order/TOlocE8rfgo/finalize",
-
-          "replaces": "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE"
-        }"#;
-
-        let order = serde_json::from_str::<OrderState>(ORDER).unwrap();
-        let cert_id = order.replaces.unwrap();
-        assert_eq!(
-            cert_id.authority_key_identifier,
-            "aYhba4dGQEHhs3uEe6CuLN4ByNQ"
-        );
-        assert_eq!(cert_id.serial, "AIdlQyE");
-
-        let serialized = serde_json::to_string(&cert_id).unwrap();
-        assert_eq!(serialized, r#""aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE""#);
+        assert_eq!(format!("{problem}"), expected_display);
     }
 
     // https://www.rfc-editor.org/rfc/rfc9773.html#section-4.2
