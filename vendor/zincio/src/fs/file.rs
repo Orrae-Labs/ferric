@@ -196,7 +196,7 @@ impl File {
     ///
     /// # Platform-specific behavior
     ///
-    /// - On Linux with `io_uring` support, this uses the `readv` syscall directly.
+    /// - On Linux with `io_uring` support, this uses `io_uring` for data that is not in memory.
     /// - On other platforms, this either offloads to a blocking thread pool or falls back
     ///   to synchronous reading.
     ///
@@ -227,6 +227,10 @@ impl File {
         }
 
         if let Some(handle) = self.completion_handle() {
+            #[cfg(target_os = "linux")]
+            if let Some(read) = read_cached_at(&self.inner, iobufmut_to_slice(&mut buf), offset) {
+                return (Ok(read), buf);
+            }
             let mut op = ReadAtOp::new(handle, buf, offset);
             let result = poll_fn(|cx| handle.poll_op(cx, &mut op)).await;
             (result, op.take_bufs())
@@ -507,11 +511,9 @@ impl File {
     ///
     /// This is the async version of [`std::fs::File::metadata`].
     ///
-    /// # Platform-specific behavior
-    ///
-    /// - On Linux with `io_uring` support and glibc/musl v1.2.3+, this uses the `statx` syscall directly.
-    /// - On other platforms, this either offloads to a blocking thread pool or falls back
-    ///   to [`std::fs::File::metadata`].
+    /// This either offloads to a blocking thread pool or falls back to
+    /// [`std::fs::File::metadata`]. `io_uring` is not used: it gives every `statx` to a thread of
+    /// the kernel, and the metadata of an open file is almost always in memory.
     ///
     /// # Errors
     ///
@@ -527,35 +529,13 @@ impl File {
     /// let metadata = file.metadata().await?;
     /// println!("File size: {} bytes", metadata.len());
     /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics on platforms where the `statx` syscall is used and the empty path
-    /// cannot be converted into a C string (which is never expected to happen).
     #[inline]
     #[expect(
         clippy::future_not_send,
         reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
     )]
     pub async fn metadata(&self) -> io::Result<Metadata> {
-        if let Some(handle) = self.completion_handle() {
-            #[cfg(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3)))]
-            {
-                let mut op = crate::op::StatxOp::new(
-                    handle.handle,
-                    c"".to_owned(),
-                    libc::AT_EMPTY_PATH,
-                    libc::STATX_ALL,
-                );
-                let statx = poll_fn(move |cx| handle.poll_op(cx, &mut op)).await?;
-                Ok(Metadata::from_statx(statx))
-            }
-            #[cfg(not(all(target_os = "linux", any(target_env = "gnu", musl_v1_2_3))))]
-            {
-                let _ = handle;
-                metadata_in_blocking_pool(&self.inner).await
-            }
-        } else if crate::executor::offload_fs() && current_driver().is_some() {
+        if crate::executor::offload_fs() && current_driver().is_some() {
             metadata_in_blocking_pool(&self.inner).await
         } else {
             metadata_blocking(&self.inner)
@@ -568,6 +548,37 @@ impl File {
 fn read_at_blocking(file: &std::fs::File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     use std::os::unix::fs::FileExt;
     file.read_at(buf, offset)
+}
+
+/// Reads data that the system has in memory, without waiting for the disk.
+///
+/// `None` if there is none. That is also the end of the file, because kernels before Linux 5.11
+/// can report it where there is data.
+#[cfg(target_os = "linux")]
+#[inline]
+#[expect(
+    unsafe_code,
+    reason = "system call through libc, which has no safe wrapper"
+)]
+fn read_cached_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> Option<usize> {
+    let iovec = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    // SAFETY: `iovec` is one buffer that is valid for writes of its length, and `file` is open. The
+    // kernel takes the offset as two halves, of which it ignores the high one if a long has 64 bits.
+    let read = unsafe {
+        libc::syscall(
+            libc::SYS_preadv2,
+            file.as_raw_fd(),
+            &raw const iovec,
+            1 as libc::c_ulong,
+            offset as libc::c_ulong,
+            (offset >> 32) as libc::c_ulong,
+            libc::RWF_NOWAIT,
+        )
+    };
+    usize::try_from(read).ok().filter(|read| *read > 0)
 }
 
 #[cfg(windows)]

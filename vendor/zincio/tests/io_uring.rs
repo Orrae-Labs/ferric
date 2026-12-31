@@ -419,3 +419,30 @@ fn a_large_file_is_sent_whole() {
         assert!(received.join().unwrap() == content[SKIPPED..]);
     }
 }
+
+// Requirement: reads at an offset return what the file has there, also at and behind its end,
+// whether the system has the data in memory or not.
+#[test]
+fn a_file_is_read_at_any_offset() {
+    let Some(runtime) = runtime() else { return };
+    let directory = Directory::new("read-at");
+    let path = directory.0.join("file");
+    let content: Vec<u8> = (0..=250_u8).cycle().take(10_000).collect();
+    std::fs::write(&path, &content).unwrap();
+    runtime.block_on(async move {
+        let opened = zincio::fs::File::open(&path).await.unwrap();
+        for offset in [0, 1, 4095, 9_999, 10_000, 20_000] {
+            let expected = content.get(offset..).unwrap_or_default();
+            let mut read = Vec::new();
+            loop {
+                let at = u64::try_from(offset + read.len()).unwrap();
+                let (len, buf) = opened.read_at(vec![0; 3000], at).await;
+                match len.unwrap() {
+                    0 => break,
+                    len => read.extend_from_slice(&buf[..len]),
+                }
+            }
+            assert_eq!(read, expected, "from {offset}");
+        }
+    });
+}
