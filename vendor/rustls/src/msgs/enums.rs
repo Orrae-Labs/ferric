@@ -40,7 +40,12 @@ impl HashAlgorithm {
                   \x27\x4e\xde\xbf\xe7\x6f\x65\xfb\
                   \xd5\x1a\xd2\xf1\x48\x98\xb9\x5b",
             )),
-            _ => None,
+            Self::NONE
+            | Self::MD5
+            | Self::SHA1
+            | Self::SHA224
+            | Self::SHA512
+            | Self::Unknown(_) => None,
         }
     }
 }
@@ -367,7 +372,7 @@ impl HpkeAead {
             // for the algorithm.
             // https://www.rfc-editor.org/rfc/rfc9180.html#section-7.3
             Self::AES_128_GCM | Self::AES_256_GCM | Self::CHACHA20_POLY_1305 => Some(16),
-            _ => None,
+            Self::EXPORT_ONLY | Self::Unknown(_) => None,
         }
     }
 }

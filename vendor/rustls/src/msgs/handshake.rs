@@ -657,7 +657,7 @@ impl Codec<'_> for PskKeyExchangeModes {
             match ke? {
                 PskKeyExchangeMode::PSK_DHE_KE => psk_dhe = true,
                 PskKeyExchangeMode::PSK_KE => psk = true,
-                _ => continue,
+                PskKeyExchangeMode::Unknown(_) => {}
             }
         }
 
@@ -1296,7 +1296,7 @@ impl ClientHelloPayload {
         match purpose {
             // SessionID is required to be empty in the encoded inner client hello.
             Encoding::EchInnerHello { .. } => SessionId::empty().encode(bytes),
-            _ => self.session_id.encode(bytes),
+            Encoding::Standard | Encoding::EchConfirmation => self.session_id.encode(bytes),
         }
 
         self.cipher_suites.encode(bytes);
@@ -1304,7 +1304,7 @@ impl ClientHelloPayload {
 
         let to_compress = match purpose {
             Encoding::EchInnerHello { to_compress } if !to_compress.is_empty() => to_compress,
-            _ => {
+            Encoding::EchInnerHello { .. } | Encoding::Standard | Encoding::EchConfirmation => {
                 self.extensions.encode(bytes);
                 return;
             }
@@ -1518,7 +1518,9 @@ impl HelloRetryRequest {
                 }
                 .encode(bytes);
             }
-            _ => self.extensions.encode(bytes),
+            Encoding::Standard | Encoding::EchConfirmation | Encoding::EchInnerHello { .. } => {
+                self.extensions.encode(bytes);
+            }
         }
     }
 }
@@ -2095,7 +2097,7 @@ impl<'a> Codec<'a> for CertificateStatus<'a> {
             CertificateStatusType::OCSP => Ok(Self {
                 ocsp_response: PayloadU24::read(r)?,
             }),
-            _ => Err(InvalidMessage::InvalidCertificateStatusType),
+            CertificateStatusType::Unknown(_) => Err(InvalidMessage::InvalidCertificateStatusType),
         }
     }
 }
@@ -2225,6 +2227,10 @@ impl HandshakePayload<'_> {
         match self.handshake_type() {
             // A `HelloRetryRequest` appears on the wire as a `ServerHello` with a magic `random` value.
             HandshakeType::HelloRetryRequest => HandshakeType::ServerHello,
+            #[expect(
+                clippy::wildcard_enum_match_arm,
+                reason = "every other type is the same on the wire"
+            )]
             other => other,
         }
     }
@@ -2333,6 +2339,11 @@ impl<'a> HandshakeMessagePayload<'a> {
                 // not legal on wire
                 return Err(InvalidMessage::UnexpectedMessage("HelloRetryRequest"));
             }
+            // Also the types that have a TLS 1.3 form only, when `vers` is older.
+            #[expect(
+                clippy::wildcard_enum_match_arm,
+                reason = "all types that are not parsed stay opaque"
+            )]
             _ => HandshakePayload::Unknown((typ, Payload::read(&mut sub))),
         };
 
@@ -2348,16 +2359,15 @@ impl<'a> HandshakeMessagePayload<'a> {
     }
 
     pub(crate) fn total_binder_length(&self) -> usize {
-        match &self.0 {
-            HandshakePayload::ClientHello(ch) => {
-                ch.preshared_key_offer.as_ref().map_or(0, |offer| {
-                    let mut binders_encoding = Vec::new();
-                    offer.binders.encode(&mut binders_encoding);
-                    binders_encoding.len()
-                })
-            }
-            _ => 0,
-        }
+        let HandshakePayload::ClientHello(ch) = &self.0 else {
+            return 0;
+        };
+
+        ch.preshared_key_offer.as_ref().map_or(0, |offer| {
+            let mut binders_encoding = Vec::new();
+            offer.binders.encode(&mut binders_encoding);
+            binders_encoding.len()
+        })
     }
 
     pub(crate) fn payload_encode(&self, bytes: &mut Vec<u8>, encoding: Encoding) {
@@ -2381,7 +2391,18 @@ impl<'a> HandshakeMessagePayload<'a> {
             }
 
             // All other payload types are encoded the same regardless of purpose.
-            _ => self.0.encode(nested.buf),
+            HandshakePayload::ClientHello(_)
+            | HandshakePayload::CertificateTls13(_)
+            | HandshakePayload::CompressedCertificate(_)
+            | HandshakePayload::CertificateRequestTls13(_)
+            | HandshakePayload::CertificateVerify(_)
+            | HandshakePayload::EndOfEarlyData
+            | HandshakePayload::NewSessionTicketTls13(_)
+            | HandshakePayload::EncryptedExtensions(_)
+            | HandshakePayload::KeyUpdate(_)
+            | HandshakePayload::Finished(_)
+            | HandshakePayload::MessageHash(_)
+            | HandshakePayload::Unknown(_) => self.0.encode(nested.buf),
         }
     }
 
@@ -2624,7 +2645,7 @@ impl Codec<'_> for EncryptedClientHello {
                 Ok(Self::Outer(EncryptedClientHelloOuter::read(r)?))
             }
             EchClientHelloType::ClientHelloInner => Ok(Self::Inner),
-            _ => Err(InvalidMessage::InvalidContentType),
+            EchClientHelloType::Unknown(_) => Err(InvalidMessage::InvalidContentType),
         }
     }
 }

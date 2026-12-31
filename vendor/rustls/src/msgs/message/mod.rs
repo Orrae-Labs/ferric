@@ -66,7 +66,9 @@ impl<'a> MessagePayload<'a> {
             ContentType::ChangeCipherSpec => {
                 ChangeCipherSpecPayload::read(&mut r).map(MessagePayload::ChangeCipherSpec)
             }
-            _ => Err(InvalidMessage::InvalidContentType),
+            ContentType::Heartbeat | ContentType::Unknown(_) => {
+                Err(InvalidMessage::InvalidContentType)
+            }
         }
     }
 

@@ -303,11 +303,10 @@ pub(in crate::msgs) fn read_opaque_message_header(
 
     let version = ProtocolVersion::read(r).map_err(|_| MessageError::TooShortForHeader)?;
     // Accept only versions 0x03XX for any XX.
-    match &version {
-        ProtocolVersion::Unknown(v) if (v & 0xff00) != 0x0300 => {
-            return Err(MessageError::UnknownProtocolVersion);
-        }
-        _ => {}
+    if let ProtocolVersion::Unknown(v) = version
+        && (v & 0xff00) != 0x0300
+    {
+        return Err(MessageError::UnknownProtocolVersion);
     }
 
     let len = u16::read(r).map_err(|_| MessageError::TooShortForHeader)?;
