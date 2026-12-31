@@ -12,6 +12,6 @@ What Ferric does not use is left out:
 - the deprecated API, except `ClientConfig::builder()`, which `hyper-rustls` calls
 - the manual, the examples, the benchmarks and the integration tests
 
-The test data in `src/testdata` was made for this copy with OpenSSL, except for the HPKE vectors, which are from [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180).
+The test data in `src/testdata` was made for this copy with OpenSSL, except for the HPKE vectors. Those are from [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180) and, for X-Wing, from [draft-ietf-hpke-pq-05](https://datatracker.ietf.org/doc/html/draft-ietf-hpke-pq-05), with the private key in expanded form.
 
 `git log -- vendor/rustls` shows every change since the import.

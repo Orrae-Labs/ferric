@@ -18,6 +18,11 @@ use crate::msgs::enums::{HpkeAead, HpkeKdf, HpkeKem};
 use crate::msgs::handshake::HpkeSymmetricCipherSuite;
 use crate::{Error, OtherError};
 
+#[cfg(not(feature = "fips"))]
+mod x_wing;
+#[cfg(not(feature = "fips"))]
+use x_wing::XWing;
+
 /// Default [RFC 9180] Hybrid Public Key Encryption (HPKE) suites supported by aws-lc-rs cryptography.
 pub static ALL_SUPPORTED_SUITES: &[&dyn Hpke] = &[
     DH_KEM_P256_HKDF_SHA256_AES_128,
@@ -38,6 +43,12 @@ pub static ALL_SUPPORTED_SUITES: &[&dyn Hpke] = &[
     DH_KEM_X25519_HKDF_SHA256_AES_256,
     #[cfg(not(feature = "fips"))]
     DH_KEM_X25519_HKDF_SHA256_CHACHA20_POLY1305,
+    #[cfg(not(feature = "fips"))]
+    X_WING_HKDF_SHA256_AES_128,
+    #[cfg(not(feature = "fips"))]
+    X_WING_HKDF_SHA256_AES_256,
+    #[cfg(not(feature = "fips"))]
+    X_WING_HKDF_SHA256_CHACHA20_POLY1305,
 ];
 
 /// HPKE suite using ECDH P-256 for agreement, HKDF SHA-256 for key derivation, and AEAD AES-128-GCM
@@ -51,7 +62,7 @@ pub static DH_KEM_P256_HKDF_SHA256_AES_128: &HpkeAwsLcRs<AES_128_KEY_LEN, SHA256
                 aead_id: HpkeAead::AES_128_GCM,
             },
         },
-        dh_kem: DH_KEM_P256_HKDF_SHA256,
+        kem: DH_KEM_P256_HKDF_SHA256,
         hkdf: RING_HKDF_HMAC_SHA256,
         aead: &aead::AES_128_GCM,
     };
@@ -67,7 +78,7 @@ pub static DH_KEM_P256_HKDF_SHA256_AES_256: &HpkeAwsLcRs<AES_256_KEY_LEN, SHA256
                 aead_id: HpkeAead::AES_256_GCM,
             },
         },
-        dh_kem: DH_KEM_P256_HKDF_SHA256,
+        kem: DH_KEM_P256_HKDF_SHA256,
         hkdf: RING_HKDF_HMAC_SHA256,
         aead: &aead::AES_256_GCM,
     };
@@ -85,7 +96,7 @@ pub static DH_KEM_P256_HKDF_SHA256_CHACHA20_POLY1305: &HpkeAwsLcRs<
             aead_id: HpkeAead::CHACHA20_POLY_1305,
         },
     },
-    dh_kem: DH_KEM_P256_HKDF_SHA256,
+    kem: DH_KEM_P256_HKDF_SHA256,
     hkdf: RING_HKDF_HMAC_SHA256,
     aead: &aead::CHACHA20_POLY1305,
 };
@@ -101,7 +112,7 @@ pub static DH_KEM_P384_HKDF_SHA384_AES_128: &HpkeAwsLcRs<AES_128_KEY_LEN, SHA384
                 aead_id: HpkeAead::AES_128_GCM,
             },
         },
-        dh_kem: DH_KEM_P384_HKDF_SHA384,
+        kem: DH_KEM_P384_HKDF_SHA384,
         hkdf: RING_HKDF_HMAC_SHA384,
         aead: &aead::AES_128_GCM,
     };
@@ -117,7 +128,7 @@ pub static DH_KEM_P384_HKDF_SHA384_AES_256: &HpkeAwsLcRs<AES_256_KEY_LEN, SHA384
                 aead_id: HpkeAead::AES_256_GCM,
             },
         },
-        dh_kem: DH_KEM_P384_HKDF_SHA384,
+        kem: DH_KEM_P384_HKDF_SHA384,
         hkdf: RING_HKDF_HMAC_SHA384,
         aead: &aead::AES_256_GCM,
     };
@@ -135,7 +146,7 @@ pub static DH_KEM_P384_HKDF_SHA384_CHACHA20_POLY1305: &HpkeAwsLcRs<
             aead_id: HpkeAead::CHACHA20_POLY_1305,
         },
     },
-    dh_kem: DH_KEM_P384_HKDF_SHA384,
+    kem: DH_KEM_P384_HKDF_SHA384,
     hkdf: RING_HKDF_HMAC_SHA384,
     aead: &aead::CHACHA20_POLY1305,
 };
@@ -151,7 +162,7 @@ pub static DH_KEM_P521_HKDF_SHA512_AES_128: &HpkeAwsLcRs<AES_128_KEY_LEN, SHA512
                 aead_id: HpkeAead::AES_128_GCM,
             },
         },
-        dh_kem: DH_KEM_P521_HKDF_SHA512,
+        kem: DH_KEM_P521_HKDF_SHA512,
         hkdf: RING_HKDF_HMAC_SHA512,
         aead: &aead::AES_128_GCM,
     };
@@ -167,7 +178,7 @@ pub static DH_KEM_P521_HKDF_SHA512_AES_256: &HpkeAwsLcRs<AES_256_KEY_LEN, SHA512
                 aead_id: HpkeAead::AES_256_GCM,
             },
         },
-        dh_kem: DH_KEM_P521_HKDF_SHA512,
+        kem: DH_KEM_P521_HKDF_SHA512,
         hkdf: RING_HKDF_HMAC_SHA512,
         aead: &aead::AES_256_GCM,
     };
@@ -185,7 +196,7 @@ pub static DH_KEM_P521_HKDF_SHA512_CHACHA20_POLY1305: &HpkeAwsLcRs<
             aead_id: HpkeAead::CHACHA20_POLY_1305,
         },
     },
-    dh_kem: DH_KEM_P521_HKDF_SHA512,
+    kem: DH_KEM_P521_HKDF_SHA512,
     hkdf: RING_HKDF_HMAC_SHA512,
     aead: &aead::CHACHA20_POLY1305,
 };
@@ -201,7 +212,7 @@ pub static DH_KEM_X25519_HKDF_SHA256_AES_128: &HpkeAwsLcRs<AES_128_KEY_LEN, SHA2
                 aead_id: HpkeAead::AES_128_GCM,
             },
         },
-        dh_kem: DH_KEM_X25519_HKDF_SHA256,
+        kem: DH_KEM_X25519_HKDF_SHA256,
         hkdf: RING_HKDF_HMAC_SHA256,
         aead: &aead::AES_128_GCM,
     };
@@ -217,7 +228,7 @@ pub static DH_KEM_X25519_HKDF_SHA256_AES_256: &HpkeAwsLcRs<AES_256_KEY_LEN, SHA2
                 aead_id: HpkeAead::AES_256_GCM,
             },
         },
-        dh_kem: DH_KEM_X25519_HKDF_SHA256,
+        kem: DH_KEM_X25519_HKDF_SHA256,
         hkdf: RING_HKDF_HMAC_SHA256,
         aead: &aead::AES_256_GCM,
     };
@@ -235,15 +246,66 @@ pub static DH_KEM_X25519_HKDF_SHA256_CHACHA20_POLY1305: &HpkeAwsLcRs<
             aead_id: HpkeAead::CHACHA20_POLY_1305,
         },
     },
-    dh_kem: DH_KEM_X25519_HKDF_SHA256,
+    kem: DH_KEM_X25519_HKDF_SHA256,
     hkdf: RING_HKDF_HMAC_SHA256,
     aead: &aead::CHACHA20_POLY1305,
 };
 
+/// Post-quantum hybrid HPKE suite using X-Wing (ML-KEM-768 and X25519) for key encapsulation, HKDF
+/// SHA-256 for key derivation, and AEAD AES-128-GCM for symmetric encryption.
+#[cfg(not(feature = "fips"))]
+pub static X_WING_HKDF_SHA256_AES_128: &HpkeAwsLcRs<AES_128_KEY_LEN, SHA256_OUTPUT_LEN> =
+    &HpkeAwsLcRs {
+        suite: HpkeSuite {
+            kem: HpkeKem::MLKEM768_X25519,
+            sym: HpkeSymmetricCipherSuite {
+                kdf_id: HpkeKdf::HKDF_SHA256,
+                aead_id: HpkeAead::AES_128_GCM,
+            },
+        },
+        kem: &XWing,
+        hkdf: RING_HKDF_HMAC_SHA256,
+        aead: &aead::AES_128_GCM,
+    };
+
+/// Post-quantum hybrid HPKE suite using X-Wing (ML-KEM-768 and X25519) for key encapsulation, HKDF
+/// SHA-256 for key derivation, and AEAD AES-256-GCM for symmetric encryption.
+#[cfg(not(feature = "fips"))]
+pub static X_WING_HKDF_SHA256_AES_256: &HpkeAwsLcRs<AES_256_KEY_LEN, SHA256_OUTPUT_LEN> =
+    &HpkeAwsLcRs {
+        suite: HpkeSuite {
+            kem: HpkeKem::MLKEM768_X25519,
+            sym: HpkeSymmetricCipherSuite {
+                kdf_id: HpkeKdf::HKDF_SHA256,
+                aead_id: HpkeAead::AES_256_GCM,
+            },
+        },
+        kem: &XWing,
+        hkdf: RING_HKDF_HMAC_SHA256,
+        aead: &aead::AES_256_GCM,
+    };
+
+/// Post-quantum hybrid HPKE suite using X-Wing (ML-KEM-768 and X25519) for key encapsulation, HKDF
+/// SHA-256 for key derivation, and AEAD CHACHA20-POLY-1305 for symmetric encryption.
+#[cfg(not(feature = "fips"))]
+pub static X_WING_HKDF_SHA256_CHACHA20_POLY1305: &HpkeAwsLcRs<CHACHA_KEY_LEN, SHA256_OUTPUT_LEN> =
+    &HpkeAwsLcRs {
+        suite: HpkeSuite {
+            kem: HpkeKem::MLKEM768_X25519,
+            sym: HpkeSymmetricCipherSuite {
+                kdf_id: HpkeKdf::HKDF_SHA256,
+                aead_id: HpkeAead::CHACHA20_POLY_1305,
+            },
+        },
+        kem: &XWing,
+        hkdf: RING_HKDF_HMAC_SHA256,
+        aead: &aead::CHACHA20_POLY1305,
+    };
+
 /// `HpkeAwsLcRs` holds the concrete instantiations of the algorithms specified by the [`HpkeSuite`].
 pub struct HpkeAwsLcRs<const KEY_SIZE: usize, const KDF_SIZE: usize> {
     suite: HpkeSuite,
-    dh_kem: &'static DhKem<KDF_SIZE>,
+    kem: &'static dyn Kem<KDF_SIZE>,
     hkdf: &'static dyn HkdfPrkExtract,
     aead: &'static aead::Algorithm,
 }
@@ -372,7 +434,7 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Hpke for HpkeAwsLcRs<KEY_SIZE
     }
 
     fn generate_key_pair(&self) -> Result<(HpkePublicKey, HpkePrivateKey), Error> {
-        (self.dh_kem.key_generator)()
+        self.kem.generate_key_pair()
     }
 
     fn suite(&self) -> HpkeSuite {
@@ -405,7 +467,7 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Sealer<KEY_SIZE, KDF_SIZE> {
         //   return enc, KeyScheduleS(mode_base, shared_secret, info,
         //                            default_psk, default_psk_id)
 
-        let (shared_secret, enc) = suite.dh_kem.encap(pub_key)?;
+        let (shared_secret, enc) = suite.kem.encap(pub_key)?;
         let key_schedule = suite.key_schedule(&shared_secret, info);
         Ok((enc, Self { key_schedule }))
     }
@@ -419,7 +481,7 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Sealer<KEY_SIZE, KDF_SIZE> {
         pub_key: &HpkePublicKey,
         sk_e: &[u8],
     ) -> Result<(EncapsulatedSecret, Self), Error> {
-        let (shared_secret, enc) = suite.dh_kem.test_only_encap(pub_key, sk_e)?;
+        let (shared_secret, enc) = suite.kem.test_only_encap(pub_key, sk_e)?;
         let key_schedule = suite.key_schedule(&shared_secret, info);
         Ok((enc, Self { key_schedule }))
     }
@@ -476,7 +538,7 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Opener<KEY_SIZE, KDF_SIZE> {
         //   return KeyScheduleR(mode_base, shared_secret, info,
         //                       default_psk, default_psk_id)
         Ok(Self {
-            key_schedule: suite.key_schedule(&suite.dh_kem.decap(enc, secret_key)?, info),
+            key_schedule: suite.key_schedule(&suite.kem.decap(enc, secret_key)?, info),
         })
     }
 }
@@ -516,6 +578,30 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Debug for Opener<KEY_SIZE, KD
     }
 }
 
+/// A Key Encapsulation Mechanism (KEM) with a shared secret of `KDF_SIZE` bytes.
+trait Kem<const KDF_SIZE: usize>: Send + Sync {
+    fn encap(
+        &self,
+        recipient: &HpkePublicKey,
+    ) -> Result<(KemSharedSecret<KDF_SIZE>, EncapsulatedSecret), Error>;
+
+    /// Like `encap`, with a fixed ephemeral private key instead of a random one.
+    #[cfg(test)]
+    fn test_only_encap(
+        &self,
+        recipient: &HpkePublicKey,
+        test_only_ske: &[u8],
+    ) -> Result<(KemSharedSecret<KDF_SIZE>, EncapsulatedSecret), Error>;
+
+    fn decap(
+        &self,
+        enc: &EncapsulatedSecret,
+        recipient: &HpkePrivateKey,
+    ) -> Result<KemSharedSecret<KDF_SIZE>, Error>;
+
+    fn generate_key_pair(&self) -> Result<(HpkePublicKey, HpkePrivateKey), Error>;
+}
+
 /// A Diffie-Hellman (DH) based Key Encapsulation Mechanism (KEM).
 ///
 /// See [RFC 9180 §4.1 "DH-Based KEM (DHKEM)"][0].
@@ -529,7 +615,7 @@ struct DhKem<const KDF_SIZE: usize> {
     hkdf: &'static dyn HkdfPrkExtract,
 }
 
-impl<const KDF_SIZE: usize> DhKem<KDF_SIZE> {
+impl<const KDF_SIZE: usize> Kem<KDF_SIZE> for DhKem<KDF_SIZE> {
     /// See [RFC 9180 §4.1 "DH-Based KEM (DHKEM)"][0].
     ///
     /// [0]: https://www.rfc-editor.org/rfc/rfc9180.html#section-4.1
@@ -557,37 +643,6 @@ impl<const KDF_SIZE: usize> DhKem<KDF_SIZE> {
         let sk_e = agreement::PrivateKey::from_private_key(self.agreement_algorithm, test_only_ske)
             .map_err(key_rejected_err)?;
         self.encap_impl(recipient, &sk_e)
-    }
-
-    fn encap_impl(
-        &self,
-        recipient: &HpkePublicKey,
-        sk_e: &agreement::PrivateKey,
-    ) -> Result<(KemSharedSecret<KDF_SIZE>, EncapsulatedSecret), Error> {
-        // def Encap(pkR):
-        //   skE, pkE = GenerateKeyPair()
-        //   dh = DH(skE, pkR)
-        //   enc = SerializePublicKey(pkE)
-        //
-        //   pkRm = SerializePublicKey(pkR)
-        //   kem_context = concat(enc, pkRm)
-        //
-        //   shared_secret = ExtractAndExpand(dh, kem_context)
-        //   return shared_secret, enc
-
-        let enc = sk_e.compute_public_key().map_err(unspecified_err)?;
-        let pk_r = agreement::UnparsedPublicKey::new(self.agreement_algorithm, &recipient.0);
-        let kem_context = [enc.as_ref(), pk_r.bytes()].concat();
-
-        let shared_secret = agreement::agree(sk_e, pk_r, aws_lc_rs::error::Unspecified, |dh| {
-            Ok(self.extract_and_expand(dh, &kem_context))
-        })
-        .map_err(unspecified_err)?;
-
-        Ok((
-            KemSharedSecret(shared_secret),
-            EncapsulatedSecret(enc.as_ref().into()),
-        ))
     }
 
     /// See [RFC 9180 §4.1 "DH-Based KEM (DHKEM)"][0].
@@ -623,6 +678,43 @@ impl<const KDF_SIZE: usize> DhKem<KDF_SIZE> {
         .map_err(unspecified_err)?;
 
         Ok(KemSharedSecret(shared_secret))
+    }
+
+    fn generate_key_pair(&self) -> Result<(HpkePublicKey, HpkePrivateKey), Error> {
+        (self.key_generator)()
+    }
+}
+
+impl<const KDF_SIZE: usize> DhKem<KDF_SIZE> {
+    fn encap_impl(
+        &self,
+        recipient: &HpkePublicKey,
+        sk_e: &agreement::PrivateKey,
+    ) -> Result<(KemSharedSecret<KDF_SIZE>, EncapsulatedSecret), Error> {
+        // def Encap(pkR):
+        //   skE, pkE = GenerateKeyPair()
+        //   dh = DH(skE, pkR)
+        //   enc = SerializePublicKey(pkE)
+        //
+        //   pkRm = SerializePublicKey(pkR)
+        //   kem_context = concat(enc, pkRm)
+        //
+        //   shared_secret = ExtractAndExpand(dh, kem_context)
+        //   return shared_secret, enc
+
+        let enc = sk_e.compute_public_key().map_err(unspecified_err)?;
+        let pk_r = agreement::UnparsedPublicKey::new(self.agreement_algorithm, &recipient.0);
+        let kem_context = [enc.as_ref(), pk_r.bytes()].concat();
+
+        let shared_secret = agreement::agree(sk_e, pk_r, aws_lc_rs::error::Unspecified, |dh| {
+            Ok(self.extract_and_expand(dh, &kem_context))
+        })
+        .map_err(unspecified_err)?;
+
+        Ok((
+            KemSharedSecret(shared_secret),
+            EncapsulatedSecret(enc.as_ref().into()),
+        ))
     }
 
     /// See [RFC 9180 §4.1 "DH-Based KEM (DHKEM)"][0].
@@ -908,7 +1000,7 @@ impl<const KEY_LEN: usize> Drop for AeadKey<KEY_LEN> {
     }
 }
 
-/// A newtype wrapper for a DH KEM shared secret.
+/// A newtype wrapper for a KEM shared secret.
 struct KemSharedSecret<const KDF_LEN: usize>([u8; KDF_LEN]);
 
 impl<const KDF_LEN: usize> Drop for KemSharedSecret<KDF_LEN> {
@@ -1021,6 +1113,9 @@ mod tests {
             (DH_KEM_X25519_HKDF_SHA256_AES_128, false),
             (DH_KEM_X25519_HKDF_SHA256_AES_256, false),
             (DH_KEM_X25519_HKDF_SHA256_CHACHA20_POLY1305, false),
+            (X_WING_HKDF_SHA256_AES_128, false),
+            (X_WING_HKDF_SHA256_AES_256, false),
+            (X_WING_HKDF_SHA256_CHACHA20_POLY1305, false),
         ];
         for (suite, expected) in testcases {
             assert_eq!(suite.fips(), *expected);

@@ -328,6 +328,8 @@ enum_builder! {
         DHKEM_P521_HKDF_SHA512 => 0x0012,
         DHKEM_X25519_HKDF_SHA256 => 0x0020,
         DHKEM_X448_HKDF_SHA512 => 0x0021,
+        // X-Wing, from draft-ietf-hpke-pq.
+        MLKEM768_X25519 => 0x647a,
     }
 }
 
