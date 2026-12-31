@@ -24,11 +24,13 @@ exclude = [
     "doctest",
     "e2e",
     "fuzz",
+    "vendor/rustls",
 ]
 
-# For the crates from crates.io that use zincio or quinn
+# For the crates from crates.io that use zincio, quinn or rustls
 [patch.crates-io]
 quinn = { path = "vendor/quinn" }
+rustls = { path = "vendor/rustls" }
 zincio = { path = "vendor/zincio" }
 
 [profile.release]
