@@ -1,5 +1,5 @@
 #!/bin/busybox sh
-# The first process of the emulated machine: runs the tests in /tests that need IPv6
+# The first process of the emulated machine: runs the tests in /tests
 /bin/busybox --install -s /bin
 export PATH=/bin HOME=/tmp
 mount -t proc proc /proc
@@ -7,19 +7,19 @@ mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 mount -t tmpfs tmpfs /tmp
 ln -s /proc/self/fd /dev/fd
+# The kernel loads the algorithms that it needs with this
+echo /bin/modprobe > /proc/sys/kernel/modprobe
+modprobe tls
 ip link set lo up
 ulimit -n 65536
 cd /tmp
-# Parts of the names. The other tests also run without IPv6, and the emulation is too slow for the
-# time limits of some.
-names="v6 dualstack endpoint::local_addr"
 failed=0
 for test in /tests/*; do
-    "$test" $names > output 2>&1 || failed=1
+    "$test" $(cat /arguments) > output 2>&1 || failed=1
     cat output
     cat output >> outputs
 done
-for name in $names; do
+for name in $(cat /required); do
     grep -q "$name.* ok$" outputs || { echo "no test with $name passed"; failed=1; }
 done
 [ "$failed" = 0 ] && echo ALL-TESTS-PASSED

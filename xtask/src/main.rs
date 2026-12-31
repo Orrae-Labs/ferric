@@ -8,7 +8,7 @@
 
 mod cross;
 mod installer;
-mod ipv6;
+mod machine;
 mod nix;
 mod package;
 mod process;
@@ -46,6 +46,9 @@ enum Command {
     /// Run the tests that need IPv6 in an emulated machine that has it. Needs Docker and Linux on
     /// x86-64.
     Ipv6,
+    /// Run the tests that need TLS in the kernel in an emulated machine that has it. Needs Docker
+    /// and Linux on x86-64.
+    KernelTls,
     /// Put a release build into a package in `dist`
     Package(package::Options),
     /// Build the installer for Linux, `dist/install.sh`
@@ -77,7 +80,8 @@ fn execute(command: Command) -> anyhow::Result<()> {
     match command {
         Command::Check { steps } => check(root, &steps),
         Command::E2e { args } => steps::run_e2e(root, &args),
-        Command::Ipv6 => ipv6::test(root),
+        Command::Ipv6 => machine::test_ipv6(root),
+        Command::KernelTls => machine::test_kernel_tls(root),
         Command::Package(options) => package::package(root, options),
         Command::Installer => installer::build(root),
         Command::Sysroot(options) => cross::prepare_sysroots(root, &options),

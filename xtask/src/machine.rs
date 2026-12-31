@@ -1,7 +1,7 @@
-//! Runs the tests that need IPv6 in a machine that has it.
+//! Runs tests that need something of the kernel in a machine that has it.
 //!
-//! A container shares the kernel of its host, which can lack IPv6, as that of many build services
-//! does. So the container emulates a machine, which has a kernel of its own.
+//! A container shares the kernel of its host, which can lack IPv6 or TLS, as those of many build
+//! services do. So the container emulates a machine, which has a kernel of its own.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
@@ -13,20 +13,23 @@ use serde::Deserialize;
 
 use crate::process::{command, output, run};
 
-const IMAGE: &str = "ferric-ipv6-test";
-const INIT: &str = include_str!("ipv6/init");
+const IMAGE: &str = "ferric-test-machine";
+const INIT: &str = include_str!("machine/init");
 /// What `init` writes at the end if no test failed.
 const PASSED: &str = "ALL-TESTS-PASSED";
-const PACKAGES: [&str; 2] = ["quinn", "quinn-udp"];
+/// The directory of the executables in the machine, apart from the programs that a test starts by
+/// the path that they have here.
+const TESTS: &str = "/tests";
 
 /// Puts the files into the memory of the machine and starts it.
 const START: &str = r#"set -e
 cp -r /files /root/files
 cd /root/files
-mkdir -p bin dev proc sys tmp
+mkdir -p bin dev proc sys tmp lib/modules
+cp -r /lib/modules/. lib/modules/
 cp "$(command -v busybox)" bin/
 find . | cpio --create --format newc --quiet | gzip -1 > /initrd.gz
-exec timeout 300 qemu-system-x86_64 -accel tcg,thread=multi -cpu max -smp 4 -m 3G \
+exec timeout 600 qemu-system-x86_64 -accel tcg,thread=multi -cpu max -smp 4 -m 3G \
     -nographic -no-reboot -kernel /boot/vmlinuz-* -initrd /initrd.gz \
     -append 'console=ttyS0 quiet panic=-1 rdinit=/init'
 "#;
@@ -35,13 +38,69 @@ exec timeout 300 qemu-system-x86_64 -accel tcg,thread=multi -cpu max -smp 4 -m 3
 #[derive(Deserialize)]
 struct Artifact {
     executable: Option<PathBuf>,
+    #[serde(default)]
+    profile: Profile,
 }
 
-pub(crate) fn test(root: &Path) -> anyhow::Result<()> {
+#[derive(Default, Deserialize)]
+struct Profile {
+    test: bool,
+}
+
+/// Which tests to run in the machine.
+struct Tests {
+    /// Selects the packages and targets for `cargo test`.
+    targets: &'static [&'static str],
+    /// Arguments for the tests, such as parts of their names.
+    arguments: &'static str,
+    /// Parts of names. A test with each must have passed.
+    required: &'static str,
+}
+
+/// Runs the tests that need IPv6.
+pub(crate) fn test_ipv6(root: &Path) -> anyhow::Result<()> {
+    // The other tests also run without IPv6, and the emulation is too slow for the time limits of
+    // some.
+    let names = "v6 dualstack endpoint::local_addr";
+    test(
+        root,
+        &Tests {
+            targets: &["--package=quinn", "--package=quinn-udp"],
+            arguments: names,
+            required: names,
+        },
+    )
+}
+
+/// Runs the tests that need TLS in the kernel, which are ignored elsewhere.
+pub(crate) fn test_kernel_tls(root: &Path) -> anyhow::Result<()> {
+    test(
+        root,
+        &Tests {
+            targets: &[
+                "--package=ferric",
+                "--package=ferric-http-server",
+                "--package=zincio",
+                "--lib",
+                "--test=mtls",
+            ],
+            arguments: "kernel_tls --include-ignored --test-threads=1",
+            required: "server::kernel_tls net::kernel_tls ^test.kernel_tls",
+        },
+    )
+}
+
+fn test(root: &Path, tests: &Tests) -> anyhow::Result<()> {
     let files = tempfile::tempdir().context("cannot create a temporary directory")?;
-    for executable in build_tests(root)? {
-        add_test(files.path(), &executable)
+    for artifact in build_tests(root, tests.targets)? {
+        let Some(executable) = artifact.executable else {
+            continue;
+        };
+        add_executable(files.path(), &executable, artifact.profile.test)
             .with_context(|| format!("cannot copy {}", executable.display()))?;
+    }
+    for (name, content) in [("arguments", tests.arguments), ("required", tests.required)] {
+        std::fs::write(files.path().join(name), format!("{content}\n"))?;
     }
     add_file(files.path(), Path::new("/etc/hosts"), |path| {
         std::fs::write(path, "127.0.0.1 localhost\n::1 localhost\n")
@@ -50,7 +109,7 @@ pub(crate) fn test(root: &Path) -> anyhow::Result<()> {
     std::fs::write(&init, INIT)?;
     run(command("chmod", root).arg("755").arg(&init))?;
 
-    run(command("docker", root).args(["build", "-t", IMAGE, "xtask/src/ipv6"]))?;
+    run(command("docker", root).args(["build", "-t", IMAGE, "xtask/src/machine"]))?;
     let mut machine = command("docker", root)
         .args(["run", "--rm", "--volume"])
         .arg(format!("{}:/files:ro", files.path().display()))
@@ -67,31 +126,34 @@ pub(crate) fn test(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Builds the tests, and returns their executables.
-fn build_tests(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let packages = PACKAGES.map(|package| format!("--package={package}"));
+/// Builds the tests, and the programs that they start.
+fn build_tests(root: &Path, targets: &[&str]) -> anyhow::Result<Vec<Artifact>> {
     let messages = output(
         command("cargo", root)
             .args(["test", "--locked", "--no-run", "--message-format=json"])
-            .args(packages)
+            .args(targets)
             .stderr(Stdio::inherit()),
     )?;
-    let mut executables = Vec::new();
-    for message in messages.lines() {
-        let artifact: Artifact =
-            serde_json::from_str(message).context("cannot read the output of cargo test")?;
-        executables.extend(artifact.executable);
-    }
-    Ok(executables)
+    messages
+        .lines()
+        .map(|message| {
+            serde_json::from_str(message).context("cannot read the output of cargo test")
+        })
+        .collect()
 }
 
 /// Adds an executable without its debug information, and the libraries that it loads.
-fn add_test(files: &Path, executable: &Path) -> anyhow::Result<()> {
-    let name = executable.file_name().context("it has no name")?;
-    add_file(files, &Path::new("/tests").join(name), |path| {
+fn add_executable(files: &Path, executable: &Path, is_test: bool) -> anyhow::Result<()> {
+    let target = if is_test {
+        let name = executable.file_name().context("it has no name")?;
+        Path::new(TESTS).join(name)
+    } else {
+        executable.to_owned()
+    };
+    add_file(files, &target, |path| {
         std::fs::copy(executable, path).map(drop)
     })?;
-    run(command("strip", files).arg(Path::new("tests").join(name)))?;
+    run(command("strip", files).arg(target.strip_prefix("/")?))?;
 
     let libraries = output(command("ldd", files).arg(executable))?;
     let libraries: BTreeSet<&str> = libraries
