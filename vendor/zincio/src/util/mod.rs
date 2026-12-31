@@ -3,12 +3,15 @@
 //! This module provides supporting infrastructure for the library:
 //! - `AsyncWrap`: a wrapper that adapts `AsyncRead`/`AsyncWrite` implementations
 //!   to the `tokio::io` traits, enabling interoperability with tokio-based code.
+//! - `ThreadBound`: keeps a value to the thread that made it, for libraries that want `Send` types.
 //! - `supports_completion`: check if the current driver supports completion-based I/O.
 //! - `supports_io_uring`: check if the system supports `io_uring` with required operations.
 
 mod async_wrap;
+mod thread_bound;
 
 pub use async_wrap::*;
+pub use thread_bound::ThreadBound;
 
 use crate::current_driver;
 #[cfg(target_os = "linux")]

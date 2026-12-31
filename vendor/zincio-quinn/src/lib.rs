@@ -36,11 +36,6 @@
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches the crate root; `pub` would trip `unreachable_pub`"
 )]
-mod thread_bound;
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches the crate root; `pub` would trip `unreachable_pub`"
-)]
 mod wakers;
 
 use std::{
@@ -59,8 +54,8 @@ use quinn::{AsyncTimer, AsyncUdpSocket, Runtime, UdpPoller};
 use zincio::io::{AsyncReadPoll, AsyncWritePoll};
 use zincio::net::PollUdpSocket;
 
-use thread_bound::ThreadBound;
 use wakers::{WaiterId, WriteWakers};
+use zincio::util::ThreadBound;
 
 /// The `zincio` runtime of the current thread, for [`quinn`].
 ///

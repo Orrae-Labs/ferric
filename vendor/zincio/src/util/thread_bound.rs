@@ -1,52 +1,72 @@
-use std::{
-    mem::ManuallyDrop,
-    thread::{self, ThreadId},
-};
+use std::mem::ManuallyDrop;
+use std::thread::{self, ThreadId};
 
 /// A value that only the thread that made it can use and drop.
 ///
 /// The I/O handles of `zincio` share the driver of their thread without atomics, so they are not
-/// `Send`. `quinn` wants its sockets and timers to be `Send`, since a connection can be used from
-/// any thread. This type can go to any thread, and gives out the value on the right one only.
-pub(crate) struct ThreadBound<T> {
+/// `Send`. Libraries such as `quinn` and `hyper` want `Send` types, since a connection can be used
+/// from any thread. This type can go to any thread, and gives out the value on the right one only.
+///
+/// Dropped on another thread, it leaks the value and logs an error.
+///
+/// # Invariants
+///
+/// `value` is used, and dropped, by the thread `owner` alone, and not used after its drop.
+pub struct ThreadBound<T> {
     owner: ThreadId,
     value: ManuallyDrop<T>,
 }
 
-// SAFETY: `get`, `get_mut` and `drop` are the only ways to the value, and touch it on the thread
-// that made it alone. Every other thread sees only the `ThreadId`.
+// SAFETY: only `new`, `get`, `get_mut` and `drop` touch the value. `new` runs on the thread
+// `owner`, and the others compare the current thread with it first. Every other thread sees only
+// the `ThreadId`, which is `Send`.
 #[expect(
     unsafe_code,
     clippy::non_send_fields_in_send_ty,
     reason = "the compiler cannot see the check of the thread"
 )]
 unsafe impl<T> Send for ThreadBound<T> {}
-// SAFETY: as above.
+// SAFETY: `get` is the only way to the value through a shared reference, and gives it to the
+// thread `owner` alone. The `ThreadId` is `Sync`.
 #[expect(
     unsafe_code,
     reason = "the compiler cannot see the check of the thread"
 )]
 unsafe impl<T> Sync for ThreadBound<T> {}
 
+/// The ID of this thread. Each use of a value needs it, and `thread::current()` also counts a
+/// reference to the thread.
+fn current_thread_id() -> ThreadId {
+    thread_local! {
+        static THREAD_ID: ThreadId = thread::current().id();
+    }
+    THREAD_ID.with(|id| *id)
+}
+
 impl<T> ThreadBound<T> {
-    pub(crate) fn new(value: T) -> Self {
+    /// Binds `value` to this thread.
+    #[inline]
+    pub fn new(value: T) -> Self {
         Self {
-            owner: thread::current().id(),
+            owner: current_thread_id(),
             value: ManuallyDrop::new(value),
         }
     }
 
     fn is_owner(&self) -> bool {
-        thread::current().id() == self.owner
+        current_thread_id() == self.owner
     }
 
     /// The value, or `None` on another thread than the one that made it.
-    pub(crate) fn get(&self) -> Option<&T> {
+    #[inline]
+    #[must_use]
+    pub fn get(&self) -> Option<&T> {
         self.is_owner().then(|| &*self.value)
     }
 
     /// The value, or `None` on another thread than the one that made it.
-    pub(crate) fn get_mut(&mut self) -> Option<&mut T> {
+    #[inline]
+    pub fn get_mut(&mut self) -> Option<&mut T> {
         self.is_owner().then(|| &mut *self.value)
     }
 }
@@ -54,7 +74,7 @@ impl<T> ThreadBound<T> {
 impl<T> Drop for ThreadBound<T> {
     fn drop(&mut self) {
         if self.is_owner() {
-            // SAFETY: the value is dropped here only, and not used after `drop`.
+            // SAFETY: the value is dropped here only, and nothing can use it after `drop`.
             #[expect(
                 unsafe_code,
                 reason = "a value must be kept from its drop on another thread"

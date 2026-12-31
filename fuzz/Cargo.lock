@@ -3772,6 +3772,7 @@ dependencies = [
  "slab",
  "smallvec",
  "tokio",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -3821,7 +3822,6 @@ version = "0.2.30"
 dependencies = [
  "parking_lot",
  "quinn",
- "tracing",
  "zincio",
 ]
 
