@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod groups;
 mod lscache;
 mod policy;
 mod stage;
 mod store;
+mod structured;
 mod validator;
 
 /// Items the fuzz targets in `fuzz/` reach. Built only with the `fuzz` feature; not a stable API.

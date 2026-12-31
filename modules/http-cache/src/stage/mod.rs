@@ -124,15 +124,18 @@ impl RequestState {
     /// `Content-Location` are not followed, so an answer never removes entries of
     /// another URL.
     fn invalidated_host(&self, status: StatusCode) -> Option<&str> {
+        self.written_host()
+            .filter(|_| status.is_success() || status.is_redirection())
+    }
+
+    /// The host of a write request, unless a `handle_error` block answers it.
+    fn written_host(&self) -> Option<&str> {
         let is_unsafe = !matches!(
             self.method.as_str(),
             "GET" | "HEAD" | "OPTIONS" | "TRACE" | "QUERY" | "CONNECT"
         );
         let is_error_page = matches!(self.request_policy.reason, RequestReason::ErrorHandling);
-        if !is_unsafe || is_error_page || !(status.is_success() || status.is_redirection()) {
-            return None;
-        }
-        self.host.name()
+        self.host.name().filter(|_| is_unsafe && !is_error_page)
     }
 }
 

@@ -1,9 +1,10 @@
 use http::{HeaderMap, header};
 
+use crate::groups::groups_of;
 use crate::lscache::{PurgeMode, PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
 
-use super::key::requested_url;
+use super::key::{origin_of, requested_url};
 use super::types::StoredEntry;
 
 /// Whose private entries a purge may remove.
@@ -85,6 +86,11 @@ fn entry_matches_purge(
             .tags
             .iter()
             .any(|entry_tag| entry_tag.scope == operation.scope && entry_tag.name == *tag),
+        PurgeSelector::Groups { origin, names } => {
+            let groups = groups_of(&entry.headers);
+            groups.iter().any(|group| names.contains(group))
+                && origin_of(&entry.base_key).as_ref() == Some(origin)
+        }
     })
 }
 

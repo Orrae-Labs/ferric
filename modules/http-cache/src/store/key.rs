@@ -25,6 +25,32 @@ pub(super) fn requested_url(base_key: &str) -> &str {
         .map_or(base_key, |(_, url)| url)
 }
 
+/// The origin of a base key with its port, or `None` for a key of another form.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) fn origin_of(base_key: &str) -> Option<String> {
+    let mut parts = base_key.split(PART_END);
+    let connection = parts.next()?;
+    // The target of a request to a forward proxy, if it is absolute.
+    let origin = parts
+        .nth(3)
+        .filter(|target| !target.is_empty())
+        .unwrap_or(connection);
+    let (scheme, authority) = origin.split_once("://")?;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => (host, port),
+        _ => (authority, ""),
+    };
+    let port = match (port, scheme) {
+        ("", "https") => "443",
+        ("", _) => "80",
+        (port, _) => port,
+    };
+    Some(format!("{scheme}://{}:{port}", host.trim_end_matches('.')))
+}
+
 /// Maximum length of a resolved vary value admitted into a cache key.
 ///
 /// Values are operator-controlled `set_var` outputs and must stay

@@ -1437,6 +1437,7 @@ dependencies = [
  "quick_cache",
  "rustc-hash",
  "serde_json",
+ "sfv",
  "tempfile",
  "tokio",
  "typemap_rev",

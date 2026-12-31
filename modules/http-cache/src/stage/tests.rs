@@ -21,6 +21,7 @@ use crate::policy::CacheScope;
 
 use super::key::{KeyContext, RequestHost, build_base_key, build_private_cache_key};
 
+mod equivalents;
 mod revalidation;
 
 /// The identity of the only host block of most tests.

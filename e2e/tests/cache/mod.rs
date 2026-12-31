@@ -9,6 +9,7 @@ use testcontainers::{
 use e2e::common;
 
 mod dictionary;
+mod equivalents;
 mod lscache;
 mod persistence;
 mod revalidation;

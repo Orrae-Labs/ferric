@@ -39,7 +39,7 @@ use self::index::KeyIndex;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) use self::key::{PART_END, key_text, normalize_key_value};
+pub(crate) use self::key::{PART_END, key_text, normalize_key_value, origin_of};
 use self::key::{build_entry_key, requested_url};
 #[expect(
     clippy::redundant_pub_crate,

@@ -39,7 +39,7 @@ use super::outcome::{
     CacheOutcome, CacheResult, emit_eviction_metrics, emit_request_metric,
     emit_singleflight_metrics, report,
 };
-use super::purge::{PURGE_SOURCE_HEADER, invalidate_url, purge};
+use super::purge::{PURGE_SOURCE_HEADER, invalidate_groups, invalidate_url, purge};
 use super::response_helpers::{
     BufferedBody, CacheHeaderState, CollectBodyOutcome, ForwardReason, annotate_response_headers,
     append_lsc_cookies_as_set_cookie, collect_body_with_limit, response_from_parts,
@@ -873,6 +873,20 @@ pub(super) async fn run_inverse_handler(
 
     if let Some(host) = state.invalidated_host(response.status()) {
         invalidate_url(ctx, &state.zone_id, &state.store, host, &state.base_key);
+    }
+    // Whatever the status is: a write that failed can have changed something before.
+    if let Some(host) = state.written_host() {
+        let groups = crate::groups::invalidated_groups(response.headers());
+        if !groups.is_empty() {
+            invalidate_groups(
+                ctx,
+                &state.zone_id,
+                &state.store,
+                host,
+                &state.base_key,
+                groups,
+            );
+        }
     }
 
     let ls_control = parse_litespeed_cache_control(response.headers());

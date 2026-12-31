@@ -47,6 +47,8 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### HTTP cache
 
 - **HTTP cache revalidation**: when a stored response has expired, Ferric asks the upstream with its `ETag` and `Last-Modified` whether it changed, and on `304 Not Modified` uses it for another lifetime. It fetched the whole response again before. Expired responses with one of these headers stay stored for up to an hour, and a full zone removes them before others.
+- **Cache groups**: when the answer to a write has `Cache-Group-Invalidation` (RFC 9875), Ferric removes the stored responses that name one of these groups in `Cache-Groups`.
+
 #### TLS
 
 - **Revocation of client certificates**: the new `client_auth_crl <path>` directive names a PEM file with certificate revocation lists. Ferric refuses client certificates that a list revokes, that no list covers, or whose list has expired, and does the same for intermediate CA certificates. A changed file counts from the next handshake, without a reload.

@@ -151,7 +151,7 @@ Ferric only sends the outbound webhook and handles inbound `PURGE` broadcasts. T
 - Only `GET` and `HEAD` requests trigger cache lookups.
 - `HEAD` reuses cached `GET` representations and returns headers only.
 - Non-`GET` responses are not stored. They may still trigger LSCache-compatible purge headers.
-- A `2xx` or `3xx` answer to a write request, such as `POST`, `PUT`, `PATCH` or `DELETE`, or to a method that Ferric doesn't know, removes the stored responses for the same path and query of the same host: public and private, for all clients and variants. A response to a request that began before that answer isn't stored either, since it may show the old page. Its `detail` in `Cache-Status` is `written-meanwhile`. `GET`, `HEAD`, `OPTIONS`, `TRACE` and `QUERY` don't. Ferric doesn't remove the URLs in `Location` or `Content-Location`, and the removal isn't sent to other instances. Use `X-LiteSpeed-Purge` when a write changes other pages too.
+- A `2xx` or `3xx` answer to a write request, such as `POST`, `PUT`, `PATCH` or `DELETE`, or to a method that Ferric doesn't know, removes the stored responses for the same path and query of the same host: public and private, for all clients and variants. A response to a request that began before that answer isn't stored either, since it may show the old page. Its `detail` in `Cache-Status` is `written-meanwhile`. `GET`, `HEAD`, `OPTIONS`, `TRACE` and `QUERY` don't. Ferric doesn't remove the URLs in `Location` or `Content-Location`, and the removal isn't sent to other instances. Use [cache groups](#cache-groups) or `X-LiteSpeed-Purge` when a write changes other pages too.
 - A response isn't stored either when a purge that would remove it came after its request began, from `PURGE` or from the `X-LiteSpeed-Purge` of another response, since it may show the page as it was before the purge. Its `detail` in `Cache-Status` is `purged-meanwhile`. A `304 Not Modified` to a request that began before a `stale` purge leaves the entry stale. The purge that a response asks for itself doesn't stop Ferric from storing that response.
 - RFC 9111 section 4.4 requires this removal, and it doesn't depend on who sends the write. If the upstream answers `POST` for a page with `2xx` or `3xx`, any client can remove that page from the cache, and the next request goes to the upstream. Let the upstream refuse methods that a page doesn't need, for example with `405`, and limit how often a client can send requests with [`rate_limit`](/docs/configuration/content/rate-limit), which runs before the cache.
 - A zone with `max_entries 0` stores nothing. The `detail` in `Cache-Status` is then `zone-without-capacity`.
@@ -175,6 +175,25 @@ Trailers aren't stored either. Only the client whose request fetched the respons
 A response without `Date` gets the time when Ferric received it.
 
 When Ferric answers a conditional request from the cache, `If-None-Match` follows RFC 9110 section 13.1.2. Entity tags may contain commas, every header line counts, and comparison is weak. An `If-None-Match` that is not a valid list of entity tags never produces a `304`, and `*` counts only on its own. `If-Modified-Since` counts only for `GET` and `HEAD`, only without `If-None-Match`, and only when it holds a single valid date. It is compared with the stored `Last-Modified`, or with the time that the response was made when there is none. Both apply to every answer from the cache, also to a stale one and to one that the upstream has just confirmed. They count only for a stored `2xx` response: a stored `404` or redirect is sent as it is.
+
+### Cache groups
+
+With `Cache-Groups` and `Cache-Group-Invalidation` (RFC 9875), a write can remove other pages than its own. Both headers are lists of quoted strings:
+
+```http
+Cache-Groups: "products", "product-17"
+```
+
+A `POST`, or another request with a method that isn't safe, removes every stored response of a group when its answer has the group in this header:
+
+```http
+Cache-Group-Invalidation: "product-17"
+```
+
+- This works for any status, and removes public and private entries for all clients.
+- Groups belong to one origin: scheme, host and port. Names are case-sensitive.
+- Ferric ignores `Cache-Group-Invalidation` in the answers to `GET`, `HEAD`, `OPTIONS`, `TRACE` and `QUERY`. A `PURGE`, or a write without the header, doesn't remove the other members of a group.
+- The removal isn't sent to other instances. Use `X-LiteSpeed-Tag` and `X-LiteSpeed-Purge` for that.
 
 ### `Cache-Control` parsing
 

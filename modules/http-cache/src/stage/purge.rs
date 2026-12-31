@@ -7,7 +7,7 @@ use ferric_observability::{Event, LogAttributeValue, LogEvent, LogLevel};
 use http::header::HeaderName;
 
 use crate::config::{CacheZoneId, PurgePropagationConfig};
-use crate::lscache::{PurgeOperation, PurgeSelector};
+use crate::lscache::{PurgeMode, PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
 use crate::store::{CacheStore, PrivatePurge, Purged, ScopeCounts};
 use ferric_observability::{
@@ -208,6 +208,36 @@ pub(super) fn invalidate_url(
     }));
 }
 
+/// Removes the stored responses in the cache groups that the answer to a write request names
+/// (RFC 9875 section 3), for all clients. Like [`invalidate_url`], this stays local.
+pub(super) fn invalidate_groups(
+    ctx: &HttpContext,
+    zone_id: &CacheZoneId,
+    store: &CacheStore,
+    host: &str,
+    base_key: &str,
+    names: Vec<String>,
+) {
+    let Some(origin) = crate::store::origin_of(base_key) else {
+        return;
+    };
+    let operation = PurgeOperation {
+        // The groups of private responses count too.
+        scope: CacheScope::Public,
+        selectors: vec![PurgeSelector::Groups { origin, names }],
+        mode: PurgeMode::Delete,
+    };
+    purge(
+        ctx,
+        zone_id,
+        store,
+        &[operation],
+        PrivatePurge::AllClients,
+        Some(host),
+        None,
+    );
+}
+
 /// Map purge selectors to the paths sent to the control-plane, deduplicated.
 ///
 /// Operations on private entries are left out. They are about one client, which
@@ -224,6 +254,8 @@ pub(super) fn collect_propagation_paths(operations: &[PurgeOperation]) -> Vec<St
                 PurgeSelector::Url(url) => url.clone(),
                 PurgeSelector::UrlPath(path) => path.clone(),
                 PurgeSelector::Tag(tag) => format!("tag={tag}"),
+                // Other nodes have not seen the write, see `invalidate_url`.
+                PurgeSelector::Groups { .. } => continue,
             };
             if !paths.contains(&path) {
                 paths.push(path);

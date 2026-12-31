@@ -134,6 +134,11 @@ pub enum PurgeSelector {
     Tag(String),
     Url(String),
     UrlPath(String),
+    /// Those of an origin that belong to any of these cache groups (RFC 9875).
+    Groups {
+        origin: String,
+        names: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
