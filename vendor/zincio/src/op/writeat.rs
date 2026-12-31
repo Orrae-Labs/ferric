@@ -87,11 +87,12 @@ impl<B: IoBuf> Op for WriteAtOp<'_, B> {
             )
         })?;
 
+        // SAFETY: the driver has made `overlapped` for this operation, which has not started yet.
+        unsafe { set_offset(overlapped, self.offset) };
         // SAFETY: an `IoBuf` is valid for reads of its length. This operation, or the driver
         // after `abandon`, keeps the buffer until the system is done, and the driver has made
         // `overlapped` for this operation.
         file_submitted(unsafe {
-            set_offset(overlapped, self.offset);
             WriteFile(
                 handle as HANDLE,
                 buf.as_buf_ptr().cast(),

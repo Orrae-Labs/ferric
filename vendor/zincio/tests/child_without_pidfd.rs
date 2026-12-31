@@ -18,11 +18,11 @@ fn a_child_is_reaped_without_free_descriptors() {
             rlim_cur: 0,
             rlim_max: 0,
         };
-        // SAFETY: `limit` is valid for reads during the call.
         #[expect(
             unsafe_code,
             reason = "system call through libc, which has no safe wrapper"
         )]
+        // SAFETY: `limit` is valid for reads during the call.
         let result = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
         assert_eq!(result, 0);
         let is_early = timeout(Duration::from_millis(20), child.wait())

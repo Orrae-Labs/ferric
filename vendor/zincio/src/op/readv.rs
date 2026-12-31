@@ -34,9 +34,9 @@ fn fill_buffers<B: IoVectoredBufMut>(bufs: &mut B, bytes: &[u8]) {
     let mut rest = bytes;
     for buffer in bufs.as_iovecs_mut() {
         let (chunk, tail) = rest.split_at(rest.len().min(buffer.len));
+        #[expect(unsafe_code, reason = "a buffer gives its memory as a pointer")]
         // SAFETY: the buffer has room for `buffer.len` bytes, and `bytes` are in a buffer of the
         // operation, not in one of the caller.
-        #[expect(unsafe_code, reason = "a buffer gives its memory as a pointer")]
         unsafe {
             std::ptr::copy_nonoverlapping(chunk.as_ptr(), buffer.ptr, chunk.len());
         }
@@ -163,10 +163,10 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
         match self.handle.handle {
             RawOsHandle::Socket(socket) => {
                 let buffers = socket_buffers(&bufs.as_iovecs_mut())?;
+                #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
                 // SAFETY: the entries of `as_iovecs_mut` are valid for writes of their length.
                 // This operation, or the driver after `abandon`, keeps `bufs` and `buffers` until
                 // the system is done.
-                #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
                 let result =
                     unsafe { start_socket_recv(to_socket(socket), &buffers, 0, overlapped) };
                 self.completion_wsabufs = result.is_ok().then_some(buffers);
@@ -179,9 +179,9 @@ impl<B: IoVectoredBufMut> Op for ReadvOp<'_, B> {
                     "readv total length is too large for Windows file I/O",
                 )?;
                 let mut staging = vec![0u8; total_len as usize];
+                #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
                 // SAFETY: `staging` has `total_len` bytes. This operation, or the driver after
                 // `abandon`, keeps it until the system is done.
-                #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
                 let result = read_submitted(unsafe {
                     ReadFile(
                         handle as HANDLE,

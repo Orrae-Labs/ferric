@@ -17,21 +17,21 @@ pub struct ThreadBound<T> {
     value: ManuallyDrop<T>,
 }
 
-// SAFETY: only `new`, `get`, `get_mut` and `drop` touch the value. `new` runs on the thread
-// `owner`, and the others compare the current thread with it first. Every other thread sees only
-// the `ThreadId`, which is `Send`.
 #[expect(
     unsafe_code,
     clippy::non_send_fields_in_send_ty,
     reason = "the compiler cannot see the check of the thread"
 )]
+// SAFETY: only `new`, `get`, `get_mut` and `drop` touch the value. `new` runs on the thread
+// `owner`, and the others compare the current thread with it first. Every other thread sees only
+// the `ThreadId`, which is `Send`.
 unsafe impl<T> Send for ThreadBound<T> {}
-// SAFETY: `get` is the only way to the value through a shared reference, and gives it to the
-// thread `owner` alone. The `ThreadId` is `Sync`.
 #[expect(
     unsafe_code,
     reason = "the compiler cannot see the check of the thread"
 )]
+// SAFETY: `get` is the only way to the value through a shared reference, and gives it to the
+// thread `owner` alone. The `ThreadId` is `Sync`.
 unsafe impl<T> Sync for ThreadBound<T> {}
 
 /// The ID of this thread. Each use of a value needs it, and `thread::current()` also counts a
@@ -74,11 +74,11 @@ impl<T> ThreadBound<T> {
 impl<T> Drop for ThreadBound<T> {
     fn drop(&mut self) {
         if self.is_owner() {
-            // SAFETY: the value is dropped here only, and nothing can use it after `drop`.
             #[expect(
                 unsafe_code,
                 reason = "a value must be kept from its drop on another thread"
             )]
+            // SAFETY: the value is dropped here only, and nothing can use it after `drop`.
             unsafe {
                 ManuallyDrop::drop(&mut self.value);
             }

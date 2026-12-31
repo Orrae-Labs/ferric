@@ -45,17 +45,21 @@ unsafe fn socket_sendto(socket: SOCKET, buffer: &WSABUF, addr: SocketAddr) -> io
     let (_, raw_addr, raw_addr_len) = socket_addr_to_raw(addr);
     let mut sent: u32 = 0;
 
-    socket_result(WinSock::WSASendTo(
-        socket,
-        std::ptr::from_ref(buffer),
-        1,
-        &raw mut sent,
-        0,
-        (&raw const raw_addr).cast::<SOCKADDR>(),
-        raw_addr_len,
-        std::ptr::null_mut(),
-        None,
-    ))?;
+    // SAFETY: the caller promises that the buffer is valid. The other pointers are to locals, which
+    // outlive the call, since it does not overlap.
+    socket_result(unsafe {
+        WinSock::WSASendTo(
+            socket,
+            std::ptr::from_ref(buffer),
+            1,
+            &raw mut sent,
+            0,
+            (&raw const raw_addr).cast::<SOCKADDR>(),
+            raw_addr_len,
+            std::ptr::null_mut(),
+            None,
+        )
+    })?;
 
     Ok(sent as usize)
 }
@@ -209,9 +213,9 @@ impl<B: IoBuf> Op for SendtoOp<'_, B> {
                 addr_len,
             }));
 
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         // SAFETY: an `IoBuf` is valid for reads of its length. This operation, or the driver
         // after `abandon`, keeps the buffer and `completion` until the system is done.
-        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let result = socket_submitted(unsafe {
             WinSock::WSASendTo(
                 to_socket(socket),

@@ -15,6 +15,8 @@ use windows_sys::Win32::Networking::WinSock::{
     SOCKET_ERROR, WSABUF, WSA_IO_PENDING,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
+#[cfg(feature = "fs")]
+use windows_sys::Win32::System::IO::{OVERLAPPED_0, OVERLAPPED_0_0};
 
 /// An error code in the type that `io::Error` has it in.
 #[expect(
@@ -178,8 +180,14 @@ pub(crate) fn new_stream_socket(family: i32) -> io::Result<OwnedSocket> {
 )]
 pub(crate) unsafe fn set_offset(overlapped: *mut OVERLAPPED, offset: u64) {
     let [b0, b1, b2, b3, b4, b5, b6, b7] = offset.to_le_bytes();
-    (*overlapped).Anonymous.Anonymous.Offset = u32::from_le_bytes([b0, b1, b2, b3]);
-    (*overlapped).Anonymous.Anonymous.OffsetHigh = u32::from_le_bytes([b4, b5, b6, b7]);
+    let offset = OVERLAPPED_0 {
+        Anonymous: OVERLAPPED_0_0 {
+            Offset: u32::from_le_bytes([b0, b1, b2, b3]),
+            OffsetHigh: u32::from_le_bytes([b4, b5, b6, b7]),
+        },
+    };
+    // SAFETY: the caller promises that `overlapped` is valid for writes and not in use.
+    unsafe { (*overlapped).Anonymous = offset };
 }
 
 /// Describes a buffer to Winsock. `error` is the message if it is too large.
@@ -229,15 +237,20 @@ pub(crate) unsafe fn socket_recv(
 ) -> io::Result<usize> {
     let mut received: u32 = 0;
     let mut flags = flags.cast_unsigned();
-    socket_result(WSARecv(
-        socket,
-        buffers.as_ptr(),
-        buffer_count(buffers)?,
-        &raw mut received,
-        &raw mut flags,
-        std::ptr::null_mut(),
-        None,
-    ))?;
+    let count = buffer_count(buffers)?;
+    // SAFETY: the caller promises that the buffers are valid, and `count` is their number. The other
+    // pointers are to locals, which outlive the call, since it does not overlap.
+    socket_result(unsafe {
+        WSARecv(
+            socket,
+            buffers.as_ptr(),
+            count,
+            &raw mut received,
+            &raw mut flags,
+            std::ptr::null_mut(),
+            None,
+        )
+    })?;
     Ok(received as usize)
 }
 
@@ -263,15 +276,21 @@ pub(crate) unsafe fn start_socket_recv(
     overlapped: *mut OVERLAPPED,
 ) -> io::Result<()> {
     let mut flags = flags.cast_unsigned();
-    socket_submitted(WSARecv(
-        socket,
-        buffers.as_ptr(),
-        buffer_count(buffers)?,
-        std::ptr::null_mut(),
-        &raw mut flags,
-        overlapped,
-        None,
-    ))
+    let count = buffer_count(buffers)?;
+    // SAFETY: the caller promises that the buffers and `overlapped` stay valid until the end of the
+    // operation, and `count` is the number of buffers.
+    // `flags` is only used during the call.
+    socket_submitted(unsafe {
+        WSARecv(
+            socket,
+            buffers.as_ptr(),
+            count,
+            std::ptr::null_mut(),
+            &raw mut flags,
+            overlapped,
+            None,
+        )
+    })
 }
 
 /// Sends what the socket has room for, without waiting for more on a nonblocking socket.
@@ -290,15 +309,20 @@ pub(crate) unsafe fn start_socket_recv(
 )]
 pub(crate) unsafe fn socket_send(socket: SOCKET, buffers: &[WSABUF]) -> io::Result<usize> {
     let mut sent: u32 = 0;
-    socket_result(WSASend(
-        socket,
-        buffers.as_ptr(),
-        buffer_count(buffers)?,
-        &raw mut sent,
-        0,
-        std::ptr::null_mut(),
-        None,
-    ))?;
+    let count = buffer_count(buffers)?;
+    // SAFETY: the caller promises that the buffers are valid, and `count` is their number. The other
+    // pointers are to locals, which outlive the call, since it does not overlap.
+    socket_result(unsafe {
+        WSASend(
+            socket,
+            buffers.as_ptr(),
+            count,
+            &raw mut sent,
+            0,
+            std::ptr::null_mut(),
+            None,
+        )
+    })?;
     Ok(sent as usize)
 }
 
@@ -322,15 +346,20 @@ pub(crate) unsafe fn start_socket_send(
     buffers: &[WSABUF],
     overlapped: *mut OVERLAPPED,
 ) -> io::Result<()> {
-    socket_submitted(WSASend(
-        socket,
-        buffers.as_ptr(),
-        buffer_count(buffers)?,
-        std::ptr::null_mut(),
-        0,
-        overlapped,
-        None,
-    ))
+    let count = buffer_count(buffers)?;
+    // SAFETY: the caller promises that the buffers and `overlapped` stay valid until the end of the
+    // operation, and `count` is the number of buffers.
+    socket_submitted(unsafe {
+        WSASend(
+            socket,
+            buffers.as_ptr(),
+            count,
+            std::ptr::null_mut(),
+            0,
+            overlapped,
+            None,
+        )
+    })
 }
 
 /// Looks up a function that Winsock does not export, `name`.
@@ -353,17 +382,21 @@ pub(crate) unsafe fn extension_function<F>(
 ) -> io::Result<F> {
     let mut function: Option<F> = None;
     let mut written: u32 = 0;
-    socket_result(WSAIoctl(
-        socket,
-        SIO_GET_EXTENSION_FUNCTION_POINTER,
-        (&raw const guid).cast::<c_void>(),
-        size_u32::<GUID>(),
-        (&raw mut function).cast::<c_void>(),
-        size_u32::<Option<F>>(),
-        &raw mut written,
-        std::ptr::null_mut(),
-        None,
-    ))?;
+    // SAFETY: the pointers are to locals of the sizes beside them, which outlive the call. The system
+    // writes the function of `guid`, which the caller promises to be an `F`.
+    socket_result(unsafe {
+        WSAIoctl(
+            socket,
+            SIO_GET_EXTENSION_FUNCTION_POINTER,
+            (&raw const guid).cast::<c_void>(),
+            size_u32::<GUID>(),
+            (&raw mut function).cast::<c_void>(),
+            size_u32::<Option<F>>(),
+            &raw mut written,
+            std::ptr::null_mut(),
+            None,
+        )
+    })?;
     function.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,

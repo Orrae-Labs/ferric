@@ -274,9 +274,9 @@ impl RegisteredWait {
         let mut wait_handle: HANDLE = std::ptr::null_mut();
         let process = child.lock().as_raw_handle();
         let context = Box::into_raw(Box::new(Some(exited)));
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         // SAFETY: the process handle and the context stay valid until `drop` has unregistered the
         // wait. The system stores the wait handle before the call returns.
-        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let is_registered = unsafe {
             RegisterWaitForSingleObject(
                 &raw mut wait_handle,
@@ -288,11 +288,11 @@ impl RegisteredWait {
             )
         } != 0;
         if !is_registered {
-            // SAFETY: the callback is not registered, so nothing else has the context.
             #[expect(
                 unsafe_code,
                 reason = "the context was given away as a raw pointer, and has to be freed"
             )]
+            // SAFETY: the callback is not registered, so nothing else has the context.
             drop(unsafe { Box::from_raw(context) });
             return None;
         }
@@ -307,18 +307,18 @@ impl RegisteredWait {
 #[cfg(windows)]
 impl Drop for RegisteredWait {
     fn drop(&mut self) {
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         // SAFETY: the wait is registered, and this is not its callback. The call returns once the
         // callback has ended or cannot start any more.
-        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let is_unregistered =
             unsafe { UnregisterWaitEx(self.wait_handle, INVALID_HANDLE_VALUE) } != 0;
         // The callback could still use the context otherwise.
         if is_unregistered {
-            // SAFETY: the context comes from `Box::into_raw`, and the callback is done with it.
             #[expect(
                 unsafe_code,
                 reason = "the context was given away as a raw pointer, and has to be freed"
             )]
+            // SAFETY: the context comes from `Box::into_raw`, and the callback is done with it.
             drop(unsafe { Box::from_raw(self.context) });
         }
     }
@@ -333,7 +333,10 @@ impl Drop for RegisteredWait {
     reason = "the system calls this function with a raw pointer"
 )]
 unsafe extern "system" fn report_exit(context: *mut std::ffi::c_void, _timed_out: bool) {
-    if let Some(exited) = (*context.cast::<ExitSender>()).take() {
+    // SAFETY: the caller promises that this is the context of a `RegisteredWait`, which is an
+    // `ExitSender`, and that nothing else uses it now.
+    let context = unsafe { &mut *context.cast::<ExitSender>() };
+    if let Some(exited) = context.take() {
         let _the_task_may_be_gone = exited.send(());
     }
 }

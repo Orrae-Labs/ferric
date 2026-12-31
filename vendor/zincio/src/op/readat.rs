@@ -60,11 +60,11 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
     ) -> Poll<io::Result<Self::Output>> {
         let read = read_completion_result(ready!(poll_submitted(self, cx, driver))?)?;
         let buf = self.buf.get_mut().as_mut();
-        // SAFETY: the system has written `read` bytes, and it was told the capacity.
         #[expect(
             unsafe_code,
             reason = "only the caller knows how many bytes the system has written"
         )]
+        // SAFETY: the system has written `read` bytes, and it was told the capacity.
         unsafe {
             buf.set_buf_init(read);
         }
@@ -96,11 +96,12 @@ impl<B: IoBufMut> Op for ReadAtOp<'_, B> {
             )
         })?;
 
+        // SAFETY: the driver has made `overlapped` for this operation, which has not started yet.
+        unsafe { set_offset(overlapped, self.offset) };
         // SAFETY: an `IoBufMut` is valid for writes of its capacity. This operation, or the
         // driver after `abandon`, keeps the buffer until the system is done, and the driver has
         // made `overlapped` for this operation.
         read_submitted(unsafe {
-            set_offset(overlapped, self.offset);
             ReadFile(
                 handle as HANDLE,
                 buf.as_buf_mut_ptr().cast(),

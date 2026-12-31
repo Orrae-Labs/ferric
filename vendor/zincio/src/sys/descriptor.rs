@@ -15,12 +15,18 @@ unsafe fn update_flags(
     set: libc::c_int,
     change: impl FnOnce(libc::c_int) -> libc::c_int,
 ) -> io::Result<()> {
-    let flags = libc::fcntl(descriptor.as_raw_fd(), get);
+    // SAFETY: the descriptor is open while it is borrowed, and the caller promises that the command
+    // takes no pointer.
+    let flags = unsafe { libc::fcntl(descriptor.as_raw_fd(), get) };
     if flags == -1 {
         return Err(io::Error::last_os_error());
     }
     let changed = change(flags);
-    if changed != flags && libc::fcntl(descriptor.as_raw_fd(), set, changed) == -1 {
+    if changed == flags {
+        return Ok(());
+    }
+    // SAFETY: as above.
+    if unsafe { libc::fcntl(descriptor.as_raw_fd(), set, changed) } == -1 {
         return Err(io::Error::last_os_error());
     }
     Ok(())

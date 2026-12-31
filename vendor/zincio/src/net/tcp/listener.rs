@@ -72,11 +72,11 @@ fn set_option(
     name: libc::c_int,
     value: libc::c_int,
 ) -> io::Result<()> {
-    // SAFETY: the system reads `value`, which has the length that is given.
     #[expect(
         unsafe_code,
         reason = "system call through libc, which has no safe wrapper"
     )]
+    // SAFETY: the system reads `value`, which has the length that is given.
     let result = unsafe {
         libc::setsockopt(
             socket.as_raw_fd(),

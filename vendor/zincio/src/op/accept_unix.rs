@@ -46,11 +46,11 @@ impl Op for AcceptUnixOp<'_> {
         driver: &AnyDriver,
     ) -> Poll<io::Result<Self::Output>> {
         #[cfg(syscall_accept4)]
-        // SAFETY: the call may leave out the address of the peer.
         #[expect(
             unsafe_code,
             reason = "system call through libc, which has no safe wrapper"
         )]
+        // SAFETY: the call may leave out the address of the peer.
         let accepted_fd = unsafe {
             libc::accept4(
                 self.handle.handle,
@@ -60,11 +60,11 @@ impl Op for AcceptUnixOp<'_> {
             )
         };
         #[cfg(not(syscall_accept4))]
-        // SAFETY: the call may leave out the address of the peer.
         #[expect(
             unsafe_code,
             reason = "system call through libc, which has no safe wrapper"
         )]
+        // SAFETY: the call may leave out the address of the peer.
         let accepted_fd = unsafe {
             libc::accept(
                 self.handle.handle,
@@ -85,11 +85,11 @@ impl Op for AcceptUnixOp<'_> {
             return Poll::Ready(Err(error));
         }
 
-        // SAFETY: `accept` has just returned this descriptor, and nothing else has it.
         #[expect(
             unsafe_code,
             reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
         )]
+        // SAFETY: `accept` has just returned this descriptor, and nothing else has it.
         let socket = unsafe { OwnedFd::from_raw_fd(accepted_fd) };
         // `accept4` has set close-on-exec already.
         #[cfg(not(syscall_accept4))]
@@ -114,12 +114,12 @@ impl Op for AcceptUnixOp<'_> {
             return Poll::Ready(Err(io::Error::from_raw_os_error(-result)));
         }
 
-        // SAFETY: the completion of the accept has just returned this descriptor,
-        // and nothing else has it.
         #[expect(
             unsafe_code,
             reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
         )]
+        // SAFETY: the completion of the accept has just returned this descriptor,
+        // and nothing else has it.
         let socket = unsafe { OwnedFd::from_raw_fd(result) };
         set_cloexec(socket.as_fd())?;
 

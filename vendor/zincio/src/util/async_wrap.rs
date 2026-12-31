@@ -265,14 +265,18 @@ mod tests {
             let cap = buf.buf_capacity();
             let read_len = remaining.min(cap);
 
+            let unread = &self.data[self.offset..];
             #[expect(unsafe_code, reason = "a reader fills the buffer through its pointer")]
-            // SAFETY: `read_len` is at most the capacity and the length of the rest of `data`,
-            // which the buffer does not overlap.
+            // SAFETY: `read_len` is at most the capacity and the length of `unread`, which the
+            // buffer does not overlap.
             unsafe {
-                let ptr = buf.as_buf_mut_ptr();
-                std::ptr::copy_nonoverlapping(self.data[self.offset..].as_ptr(), ptr, read_len);
+                std::ptr::copy_nonoverlapping(unread.as_ptr(), buf.as_buf_mut_ptr(), read_len);
+            };
+            #[expect(unsafe_code, reason = "a reader tells the buffer how much it wrote")]
+            // SAFETY: the copy above initialized `read_len` bytes.
+            unsafe {
                 buf.set_buf_init(read_len);
-            }
+            };
 
             self.offset += read_len;
             std::future::ready((Ok(read_len), buf))

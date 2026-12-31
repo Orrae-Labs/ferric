@@ -353,11 +353,11 @@ fn unregister_signal(kind: SignalKind) {
     }
     let prev_action = entry.remove().prev_action;
 
-    // SAFETY: `install_handler` got the action from the system for this signal.
     #[expect(
         unsafe_code,
         reason = "only the caller knows that the action came from the system"
     )]
+    // SAFETY: `install_handler` got the action from the system for this signal.
     let _a_listener_cannot_fail_to_drop = unsafe { restore_handler(kind.0, &prev_action) };
 }
 
@@ -418,11 +418,11 @@ fn end_dispatch(registry: &Registry) {
     let mut registered = registry.signals.lock();
     let signals = registered.take().unwrap_or_default();
     for (signum, signal) in &signals {
-        // SAFETY: `install_handler` got the action from the system for this signal.
         #[expect(
             unsafe_code,
             reason = "only the caller knows that the action came from the system"
         )]
+        // SAFETY: `install_handler` got the action from the system for this signal.
         let _there_is_nobody_to_tell = unsafe { restore_handler(*signum, &signal.prev_action) };
     }
     drop(registered);
@@ -469,11 +469,11 @@ extern "C" fn signal_handler(signum: libc::c_int) {
 fn send_signal(fd: RawFd, signum: libc::c_int) {
     let interrupted = errno::errno();
     let bytes = signum.to_ne_bytes();
-    // SAFETY: `write` may be called in a signal handler, and `bytes` outlives the call.
     #[expect(
         unsafe_code,
         reason = "system call through libc, which has no safe wrapper"
     )]
+    // SAFETY: `write` may be called in a signal handler, and `bytes` outlives the call.
     let _a_full_pipe_already_wakes_the_thread =
         unsafe { libc::write(fd, bytes.as_ptr().cast::<libc::c_void>(), bytes.len()) };
     errno::set_errno(interrupted);
@@ -503,7 +503,9 @@ fn install_handler(signum: libc::c_int) -> io::Result<libc::sigaction> {
 /// `prev` must be an action that the system returned for this signal.
 #[expect(unsafe_code, reason = "the action must come from the system")]
 unsafe fn restore_handler(signum: libc::c_int, prev: &libc::sigaction) -> io::Result<()> {
-    syscall_result(libc::sigaction(signum, prev, std::ptr::null_mut())).map(drop)
+    // SAFETY: the caller promises that `prev` is an action of the system for this signal. The
+    // system does not write to a null pointer.
+    syscall_result(unsafe { libc::sigaction(signum, prev, std::ptr::null_mut()) }).map(drop)
 }
 
 /// Opens the pipe between the signal handler and the dispatch thread. The handler interrupts any
@@ -549,8 +551,9 @@ mod tests {
     fn spawn_signal_after_delay(signum: libc::c_int) {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(10));
+            let process = libc::pid_t::try_from(std::process::id()).unwrap();
             // SAFETY: the test has a handler for the signal, which goes to this process alone.
-            assert_eq!(unsafe { libc::kill(libc::getpid(), signum) }, 0);
+            assert_eq!(unsafe { libc::kill(process, signum) }, 0);
         });
     }
 
@@ -560,11 +563,11 @@ mod tests {
         use std::task::{RawWaker, RawWakerVTable};
 
         fn clone(counter: *const ()) -> RawWaker {
-            // SAFETY: `counter` is the one of `state` below, which outlives the waker.
             #[expect(
                 unsafe_code,
                 reason = "the test has to act inside of the clone of a waker"
             )]
+            // SAFETY: `counter` is the one of `state` below, which outlives the waker.
             let counter = unsafe { &*counter.cast::<AtomicUsize>() };
             counter.fetch_add(1, Ordering::AcqRel);
             RawWaker::new(std::ptr::from_ref(counter).cast(), &ARRIVES_ON_CLONE)
@@ -584,12 +587,12 @@ mod tests {
             state: Arc::clone(&state),
             last_seen: 0,
         });
-        // SAFETY: the functions of the table uphold what `RawWakerVTable` asks for, since the
-        // data is a shared reference to an atomic.
         #[expect(
             unsafe_code,
             reason = "the test has to act inside of the clone of a waker"
         )]
+        // SAFETY: the functions of the table uphold what `RawWakerVTable` asks for, since the
+        // data is a shared reference to an atomic.
         let waker =
             unsafe { Waker::new(std::ptr::from_ref(&state.counter).cast(), &ARRIVES_ON_CLONE) };
         let polled = signal.poll_recv(&Context::from_waker(&waker));
@@ -609,19 +612,19 @@ mod tests {
 
     /// Whether the handler of this module is installed for the signal.
     fn is_handled(signum: libc::c_int) -> bool {
-        // SAFETY: as in `install_handler`; the call only reads the current action.
         #[expect(
             unsafe_code,
             reason = "system call through libc, which has no safe wrapper"
         )]
-        let current = unsafe {
-            let mut current: libc::sigaction = std::mem::zeroed();
-            assert_eq!(
-                libc::sigaction(signum, std::ptr::null(), &raw mut current),
-                0
-            );
-            current
-        };
+        // SAFETY: as in `install_handler`.
+        let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+        #[expect(
+            unsafe_code,
+            reason = "system call through libc, which has no safe wrapper"
+        )]
+        // SAFETY: without a new action, the call only writes the current one to `current`.
+        let result = unsafe { libc::sigaction(signum, std::ptr::null(), &raw mut current) };
+        assert_eq!(result, 0);
         current.sa_sigaction == signal_handler as extern "C" fn(libc::c_int) as usize
     }
 

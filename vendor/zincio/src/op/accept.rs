@@ -46,8 +46,8 @@ use crate::sys::{completion_result, empty_address, socket_addr_from_raw, ADDRESS
 fn listener_socket_family(listener_socket: SOCKET) -> Result<i32, io::Error> {
     let mut addr = SOCKADDR_IN6::default();
     let mut addr_len = address_len::<SOCKADDR_IN6>();
-    // SAFETY: `addr` has room for `addr_len` bytes.
     #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+    // SAFETY: `addr` has room for `addr_len` bytes.
     socket_result(unsafe {
         WinSock::getsockname(
             listener_socket,
@@ -69,8 +69,8 @@ fn create_accept_socket(listener_socket: SOCKET) -> Result<OwnedSocket, io::Erro
         ));
     }
 
-    // SAFETY: the call takes no protocol information, which is its only pointer.
     #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+    // SAFETY: the call takes no protocol information, which is its only pointer.
     let accept_socket = unsafe {
         WinSock::WSASocketW(
             family,
@@ -85,11 +85,11 @@ fn create_accept_socket(listener_socket: SOCKET) -> Result<OwnedSocket, io::Erro
         return Err(last_socket_error());
     }
 
-    // SAFETY: the system has just opened this socket, and nothing else has it.
     #[expect(
         unsafe_code,
         reason = "the system returns a bare handle, and only the caller knows that it owns it"
     )]
+    // SAFETY: the system has just opened this socket, and nothing else has it.
     let accept_socket = unsafe { OwnedSocket::from_raw_socket(accept_socket as RawSocket) };
     Ok(accept_socket)
 }
@@ -171,11 +171,11 @@ fn accept_poll_unix(
     cx: &Context<'_>,
 ) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
     #[cfg(syscall_accept4)]
-    // SAFETY: the call may leave out the address of the peer.
     #[expect(
         unsafe_code,
         reason = "system call through libc, which has no safe wrapper"
     )]
+    // SAFETY: the call may leave out the address of the peer.
     let accepted_fd = unsafe {
         libc::accept4(
             fd,
@@ -185,11 +185,11 @@ fn accept_poll_unix(
         )
     };
     #[cfg(not(syscall_accept4))]
-    // SAFETY: the call may leave out the address of the peer.
     #[expect(
         unsafe_code,
         reason = "system call through libc, which has no safe wrapper"
     )]
+    // SAFETY: the call may leave out the address of the peer.
     let accepted_fd = unsafe { libc::accept(fd, std::ptr::null_mut(), std::ptr::null_mut()) };
     if accepted_fd == -1 {
         let error = io::Error::last_os_error();
@@ -202,11 +202,11 @@ fn accept_poll_unix(
         return Poll::Ready(Err(error));
     }
 
-    // SAFETY: `accept` has just returned this descriptor, and nothing else has it.
     #[expect(
         unsafe_code,
         reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
     )]
+    // SAFETY: `accept` has just returned this descriptor, and nothing else has it.
     let socket = unsafe { OwnedFd::from_raw_fd(accepted_fd) };
 
     // `accept4` has set close-on-exec and non-blocking already.
@@ -417,12 +417,12 @@ impl Op for AcceptOp<'_> {
 #[cfg(unix)]
 #[inline]
 fn poll_completion_unix(result: i32) -> Poll<io::Result<(AcceptedSocket, SocketAddr)>> {
-    // SAFETY: the completion of the accept has just returned this descriptor, and
-    // nothing else has it.
     #[expect(
         unsafe_code,
         reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
     )]
+    // SAFETY: the completion of the accept has just returned this descriptor, and
+    // nothing else has it.
     let socket = unsafe { OwnedFd::from_raw_fd(result) };
     set_cloexec(socket.as_fd())?;
 
@@ -437,11 +437,11 @@ fn poll_completion_unix(result: i32) -> Poll<io::Result<(AcceptedSocket, SocketA
 fn with_peer_address(socket: OwnedFd) -> io::Result<(AcceptedSocket, SocketAddr)> {
     let mut peer = empty_address();
     let mut peer_len = ADDRESS_STORAGE_LEN;
-    // SAFETY: `socket` is open, and `peer` has room for `peer_len` bytes.
     #[expect(
         unsafe_code,
         reason = "system call through libc, which has no safe wrapper"
     )]
+    // SAFETY: `socket` is open, and `peer` has room for `peer_len` bytes.
     let result = unsafe {
         libc::getpeername(
             socket.as_raw_fd(),

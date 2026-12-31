@@ -175,22 +175,22 @@ pub(crate) struct Scheduler {
     interruptor: AnyInterruptor,
 }
 
-// SAFETY: all fields but `local` are `Send` and `Sync`. `local` is private, and only
-// `Scheduler::local` hands out a reference to it, on the thread that created the scheduler.
-// Another thread can still drop it with the last `Arc`. There is nothing in it by then that is
-// bound to a thread: the runtime owns an `Arc` until it has called `close`, which drops every
-// future, and `spawn` stores none after that.
 #[expect(
     unsafe_code,
     clippy::non_send_fields_in_send_ty,
     reason = "the wakers of a task are `Send`, and they hold the scheduler of its `!Send` future"
 )]
+// SAFETY: all fields but `local` are `Send` and `Sync`. `local` is private, and only
+// `Scheduler::local` hands out a reference to it, on the thread that created the scheduler.
+// Another thread can still drop it with the last `Arc`. There is nothing in it by then that is
+// bound to a thread: the runtime owns an `Arc` until it has called `close`, which drops every
+// future, and `spawn` stores none after that.
 unsafe impl Send for Scheduler {}
-// SAFETY: as for `Send`.
 #[expect(
     unsafe_code,
     reason = "the wakers of a task are `Sync`, and they hold the scheduler of its `!Send` future"
 )]
+// SAFETY: as for `Send`.
 unsafe impl Sync for Scheduler {}
 
 impl Scheduler {

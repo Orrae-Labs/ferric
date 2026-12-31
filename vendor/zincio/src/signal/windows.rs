@@ -104,8 +104,8 @@ fn ctrl_c_state() -> io::Result<&'static Arc<CtrlCState>> {
             wakers: Mutex::new(Vec::new()),
         });
 
-        // SAFETY: the handler is a function, so it stays valid for the whole process.
         #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
+        // SAFETY: the handler is a function, so it stays valid for the whole process.
         let ok = unsafe { SetConsoleCtrlHandler(Some(ctrl_c_handler), 1) };
         if ok == 0 {
             return Err(io::Error::last_os_error());

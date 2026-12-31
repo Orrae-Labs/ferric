@@ -51,17 +51,21 @@ unsafe fn socket_recvfrom(
     let mut addr = empty_address();
     let mut addr_len = ADDRESS_STORAGE_LEN;
 
-    socket_result(WinSock::WSARecvFrom(
-        socket,
-        std::ptr::from_ref(buffer),
-        1,
-        &raw mut received,
-        &raw mut flags,
-        (&raw mut addr).cast::<SOCKADDR>(),
-        &raw mut addr_len,
-        std::ptr::null_mut(),
-        None,
-    ))?;
+    // SAFETY: the caller promises that the buffer is valid. The other pointers are to locals, which
+    // outlive the call, since it does not overlap.
+    socket_result(unsafe {
+        WinSock::WSARecvFrom(
+            socket,
+            std::ptr::from_ref(buffer),
+            1,
+            &raw mut received,
+            &raw mut flags,
+            (&raw mut addr).cast::<SOCKADDR>(),
+            &raw mut addr_len,
+            std::ptr::null_mut(),
+            None,
+        )
+    })?;
 
     Ok((received as usize, socket_addr_from_raw(&addr)?))
 }
@@ -226,11 +230,11 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 .ok_or_else(|| io::Error::other("recvfrom completion missing source address"))
                 .and_then(|state| socket_addr_from_raw(&state.addr));
             let buf = self.buf.get_mut().as_mut();
-            // SAFETY: the system has written `read` bytes, and it was told the capacity.
             #[expect(
                 unsafe_code,
                 reason = "only the caller knows how many bytes the system has written"
             )]
+            // SAFETY: the system has written `read` bytes, and it was told the capacity.
             unsafe {
                 buf.set_buf_init(read);
             }
@@ -278,9 +282,9 @@ impl<B: IoBufMut> Op for RecvfromOp<'_, B> {
                 flags: flags.cast_unsigned(),
             }));
 
+        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         // SAFETY: an `IoBufMut` is valid for writes of its capacity. This operation, or the
         // driver after `abandon`, keeps the buffer and `completion` until the system is done.
-        #[expect(unsafe_code, reason = "Win32 FFI call; no safe wrapper exists")]
         let result = socket_submitted(unsafe {
             WinSock::WSARecvFrom(
                 to_socket(socket),

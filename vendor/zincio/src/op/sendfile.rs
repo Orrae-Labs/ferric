@@ -40,11 +40,11 @@ impl Op for SendfileOp<'_> {
     ) -> Poll<io::Result<Self::Output>> {
         #[cfg(target_os = "linux")]
         let result = {
-            // SAFETY: the system takes a null pointer, and looks the descriptors up itself.
             #[expect(
                 unsafe_code,
                 reason = "system call through libc, which has no safe wrapper"
             )]
+            // SAFETY: the system takes a null pointer, and looks the descriptors up itself.
             let returned = unsafe {
                 libc::sendfile(
                     self.fd_out.handle,

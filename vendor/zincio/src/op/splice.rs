@@ -49,11 +49,11 @@ impl Op for SpliceOp<'_> {
         driver: &AnyDriver,
     ) -> Poll<io::Result<Self::Output>> {
         let result = {
-            // SAFETY: the system takes null pointers, and looks the descriptors up itself.
             #[expect(
                 unsafe_code,
                 reason = "system call through libc, which has no safe wrapper"
             )]
+            // SAFETY: the system takes null pointers, and looks the descriptors up itself.
             let returned = unsafe {
                 libc::splice(
                     self.fd_in.as_raw_fd(),
@@ -87,9 +87,9 @@ impl Op for SpliceOp<'_> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
+        #[expect(unsafe_code, reason = "the handle holds a bare descriptor")]
         // SAFETY: the owner of a registered handle keeps its descriptor open, and the operation
         // borrows the handle.
-        #[expect(unsafe_code, reason = "the handle holds a bare descriptor")]
         let fd_out = unsafe { BorrowedFd::borrow_raw(self.fd_out.handle) };
         let (fd_in, fd_out) = self.submitted.insert((
             self.fd_in.try_clone_to_owned()?,

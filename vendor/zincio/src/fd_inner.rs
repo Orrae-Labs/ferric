@@ -207,12 +207,12 @@ impl InnerRawHandle {
         buf: &mut [u8],
         make_op: impl FnOnce(&'a Self, IoBufTemporaryPoll) -> O,
     ) -> Poll<io::Result<O::Output>> {
-        // SAFETY: the operation is dropped at the end of this call, while `buf` is borrowed.
-        // `poll_op_poll` leaves nothing behind that uses the buffer.
         #[expect(
             unsafe_code,
             reason = "the operations take owned buffers, and this one is lent for one poll"
         )]
+        // SAFETY: the operation is dropped at the end of this call, while `buf` is borrowed.
+        // `poll_op_poll` leaves nothing behind that uses the buffer.
         let buf = unsafe { IoBufTemporaryPoll::new(buf.as_mut_ptr(), buf.len()) };
         self.poll_op_poll(cx, &mut make_op(self, buf))
     }
@@ -227,11 +227,11 @@ impl InnerRawHandle {
         buf: &[u8],
         make_op: impl FnOnce(&'a Self, IoBufTemporaryPoll) -> O,
     ) -> Poll<io::Result<O::Output>> {
-        // SAFETY: as in `poll_read_into`. The operation only reads the buffer.
         #[expect(
             unsafe_code,
             reason = "the operations take owned buffers, and this one is lent for one poll"
         )]
+        // SAFETY: as in `poll_read_into`. The operation only reads the buffer.
         let buf = unsafe { IoBufTemporaryPoll::new(buf.as_ptr().cast_mut(), buf.len()) };
         self.poll_op_poll(cx, &mut make_op(self, buf))
     }
@@ -272,11 +272,11 @@ impl InnerRawHandle {
         if bufs.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        // SAFETY: as in `poll_write_from`.
         #[expect(
             unsafe_code,
             reason = "the operations take owned buffers, and this one is lent for one poll"
         )]
+        // SAFETY: as in `poll_write_from`.
         let bufs = unsafe { IoVectoredBufTemporaryPoll::new(bufs) };
         self.poll_op_poll(cx, &mut WritevOp::new(self, bufs))
     }

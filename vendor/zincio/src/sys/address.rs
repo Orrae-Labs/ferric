@@ -224,12 +224,12 @@ pub(crate) fn socket_addr_from_raw(storage: &AddressStorage) -> io::Result<Socke
 fn ipv4_from_raw(raw: &Ipv4) -> SocketAddrV4 {
     #[cfg(unix)]
     let address = raw.sin_addr.s_addr;
-    // SAFETY: all fields of the union are views of the same four bytes.
     #[cfg(windows)]
     #[expect(
         unsafe_code,
         reason = "the fields of a union can only be read this way"
     )]
+    // SAFETY: all fields of the union are views of the same four bytes.
     let address = unsafe { raw.sin_addr.S_un.S_addr };
     SocketAddrV4::new(
         Ipv4Addr::from(u32::from_be(address)),
@@ -240,13 +240,20 @@ fn ipv4_from_raw(raw: &Ipv4) -> SocketAddrV4 {
 fn ipv6_from_raw(raw: &Ipv6) -> SocketAddrV6 {
     #[cfg(unix)]
     let (octets, scope_id) = (raw.sin6_addr.s6_addr, raw.sin6_scope_id);
-    // SAFETY: the fields of each union are views of the same bytes, and all of them are integers.
     #[cfg(windows)]
     #[expect(
         unsafe_code,
         reason = "the fields of a union can only be read this way"
     )]
-    let (octets, scope_id) = unsafe { (raw.sin6_addr.u.Byte, raw.Anonymous.sin6_scope_id) };
+    // SAFETY: the fields of the union are views of the same bytes, and all of them are integers.
+    let octets = unsafe { raw.sin6_addr.u.Byte };
+    #[cfg(windows)]
+    #[expect(
+        unsafe_code,
+        reason = "the fields of a union can only be read this way"
+    )]
+    // SAFETY: as above.
+    let scope_id = unsafe { raw.Anonymous.sin6_scope_id };
     SocketAddrV6::new(
         Ipv6Addr::from(octets),
         u16::from_be(raw.sin6_port),

@@ -86,12 +86,12 @@ impl LateResult {
         if result < 0 {
             return;
         }
-        // SAFETY: the operating system has opened this descriptor for the operation, which is
-        // gone. The driver settles each result once, so nobody else has it.
         #[expect(
             unsafe_code,
             reason = "the system returns a bare descriptor, and only the caller knows that it owns it"
         )]
+        // SAFETY: the operating system has opened this descriptor for the operation, which is
+        // gone. The driver settles each result once, so nobody else has it.
         let descriptor = unsafe { OwnedFd::from_raw_fd(result) };
         if let Some(listener) = listener {
             listener.push(descriptor);
@@ -831,9 +831,9 @@ mod tests {
     #[cfg(any(windows, target_os = "linux"))]
     struct CountedBuffer(Vec<u8>, #[expect(unused, reason = "it is counted")] Arc<()>);
 
-    // SAFETY: the memory is that of the `Vec`.
     #[cfg(any(windows, target_os = "linux"))]
     #[expect(unsafe_code, reason = "the test has to see when a buffer is freed")]
+    // SAFETY: the memory is that of the `Vec`.
     unsafe impl IoBuf for CountedBuffer {
         fn as_buf_ptr(&self) -> *const u8 {
             self.0.as_buf_ptr()
@@ -848,16 +848,17 @@ mod tests {
         }
     }
 
-    // SAFETY: as for `IoBuf`.
     #[cfg(any(windows, target_os = "linux"))]
     #[expect(unsafe_code, reason = "the test has to see when a buffer is freed")]
+    // SAFETY: as for `IoBuf`.
     unsafe impl IoBufMut for CountedBuffer {
         fn as_buf_mut_ptr(&mut self) -> *mut u8 {
             self.0.as_buf_mut_ptr()
         }
 
         unsafe fn set_buf_init(&mut self, len: usize) {
-            self.0.set_buf_init(len);
+            // SAFETY: the caller promises the same for this buffer.
+            unsafe { self.0.set_buf_init(len) };
         }
     }
 

@@ -10,17 +10,22 @@ fn limit_address_space(bytes: libc::rlim_t) -> libc::rlim_t {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `limit` is valid for reads and writes during the calls.
     #[expect(
         unsafe_code,
         reason = "system call through libc, which has no safe wrapper"
     )]
-    unsafe {
-        assert_eq!(libc::getrlimit(libc::RLIMIT_AS, &raw mut limit), 0);
-        let previous = std::mem::replace(&mut limit.rlim_cur, bytes);
-        assert_eq!(libc::setrlimit(libc::RLIMIT_AS, &raw const limit), 0);
-        previous
-    }
+    // SAFETY: `limit` is valid for writes during the call.
+    let result = unsafe { libc::getrlimit(libc::RLIMIT_AS, &raw mut limit) };
+    assert_eq!(result, 0);
+    let previous = std::mem::replace(&mut limit.rlim_cur, bytes);
+    #[expect(
+        unsafe_code,
+        reason = "system call through libc, which has no safe wrapper"
+    )]
+    // SAFETY: `limit` is valid for reads during the call.
+    let result = unsafe { libc::setrlimit(libc::RLIMIT_AS, &raw const limit) };
+    assert_eq!(result, 0);
+    previous
 }
 
 /// Takes the descriptors that are left, so that no pidfd can be opened.

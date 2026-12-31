@@ -42,11 +42,11 @@ fn socket_addr_to_raw(path: &Path) -> Result<(libc::sockaddr_un, libc::socklen_t
         ));
     }
 
-    // SAFETY: the address consists of integers, and zero is valid for them.
     #[expect(
         unsafe_code,
         reason = "this C type has no safe way to make a zero value"
     )]
+    // SAFETY: the address consists of integers, and zero is valid for them.
     let mut sockaddr = unsafe { MaybeUninit::<libc::sockaddr_un>::zeroed().assume_init() };
     sockaddr.sun_family = libc::sa_family_t::try_from(libc::AF_UNIX).map_err(|_| {
         std::io::Error::new(
