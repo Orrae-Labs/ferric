@@ -55,11 +55,11 @@ impl KeyLogFileInner {
 
         self.buf.clear();
         write!(self.buf, "{label} ")?;
-        for b in client_random.iter() {
+        for b in client_random {
             write!(self.buf, "{b:02x}")?;
         }
         write!(self.buf, " ")?;
-        for b in secret.iter() {
+        for b in secret {
             write!(self.buf, "{b:02x}")?;
         }
         writeln!(self.buf)?;

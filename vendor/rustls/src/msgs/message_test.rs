@@ -62,7 +62,7 @@ fn construct_all_types() {
         &b"\x17\x03\x04\x00\x04\x11\x22\x33\x44"[..],
         &b"\x18\x03\x04\x00\x04\x11\x22\x33\x44"[..],
     ];
-    for &bytes in samples.iter() {
+    for &bytes in &samples {
         let m = OutboundOpaqueMessage::read(&mut Reader::init(bytes)).unwrap();
         println!("m = {m:?}");
         let m = Message::try_from(m.into_plain_message());

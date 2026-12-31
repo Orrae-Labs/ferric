@@ -549,7 +549,7 @@ fn can_clone_all_server_extensions() {
 
 #[test]
 fn can_round_trip_all_tls13_handshake_payloads() {
-    for hm in all_tls13_handshake_payloads().iter() {
+    for hm in &all_tls13_handshake_payloads() {
         println!("{:?}", hm.0.handshake_type());
         let bytes = hm.get_encoding();
         let mut rd = Reader::init(&bytes);
@@ -577,7 +577,7 @@ fn can_into_owned_all_tls13_handshake_payloads() {
 
 #[test]
 fn can_detect_truncation_of_all_tls13_handshake_payloads() {
-    for hm in all_tls13_handshake_payloads().iter() {
+    for hm in &all_tls13_handshake_payloads() {
         let mut enc = hm.get_encoding();
         println!("test {hm:?} enc {enc:?}");
 

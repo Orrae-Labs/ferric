@@ -77,7 +77,7 @@ impl<'a> OutboundChunks<'a> {
             Self::Single(chunk) => vec.extend_from_slice(chunk),
             Self::Multiple { chunks, start, end } => {
                 let mut size = 0;
-                for chunk in chunks.iter() {
+                for chunk in chunks {
                     let psize = size;
                     let len = chunk.len();
                     size += len;
