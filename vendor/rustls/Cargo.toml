@@ -97,6 +97,5 @@ serde_json = "1"
 webpki-roots = "1"
 x509-parser = "0.18"
 
-# Not yet the lints of the workspace: the code does not meet them.
-[lints.clippy]
-all = "allow"
+[lints]
+workspace = true
