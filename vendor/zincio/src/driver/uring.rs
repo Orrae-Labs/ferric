@@ -11,8 +11,10 @@
 //! - Sends through the ring: the kernel needs the data until the send is over, so it has to be
 //!   copied first. For 850 bytes on 64 connections at once, a send takes 4.2 us either way. For
 //!   16 KiB, it takes 7.0 us instead of 4.9 us.
-//! - Zero-copy sends: they need the same copy, or callers that give their buffers away. The
+//! - Zero-copy sends: not tried yet. They need callers that give their buffers away, and the
 //!   loopback device copies the data anyway, so a gain can only be measured with a network card.
+//!   Others saw one there, from about 1 KiB per send with registered buffers
+//!   (<https://arxiv.org/abs/2512.04859>).
 //! - Registered descriptors: the sends above did not get faster with them.
 //! - A registered ring descriptor: the `io-uring` crate cannot use one through
 //!   `IoUring::submitter`.
