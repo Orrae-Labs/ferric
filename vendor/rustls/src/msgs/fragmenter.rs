@@ -28,7 +28,7 @@ impl MessageFragmenter {
     pub fn fragment_message<'a>(
         &self,
         msg: &'a PlainMessage,
-    ) -> impl Iterator<Item = OutboundPlainMessage<'a>> + 'a {
+    ) -> impl Iterator<Item = OutboundPlainMessage<'a>> + 'a + use<'a> {
         self.fragment_payload(msg.typ, msg.version, msg.payload.bytes().into())
     }
 
@@ -44,7 +44,7 @@ impl MessageFragmenter {
         typ: ContentType,
         version: ProtocolVersion,
         payload: OutboundChunks<'a>,
-    ) -> impl ExactSizeIterator<Item = OutboundPlainMessage<'a>> {
+    ) -> impl ExactSizeIterator<Item = OutboundPlainMessage<'a>> + use<'a> {
         Chunker::new(payload, self.max_frag).map(move |payload| OutboundPlainMessage {
             typ,
             version,
