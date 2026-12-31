@@ -24,6 +24,28 @@ example.com {
 }
 ```
 
+## Certificates for clients that request a trust anchor
+
+`negotiated_cert <certificates> <key>` adds certificates that only some clients accept, such as Merkle Tree Certificates or certificates of a new root CA. It works with the `manual` provider. Repeat the directive to add more files.
+
+```ferric
+example.com {
+    tls {
+        provider manual
+        cert /path/cert.pem
+        key /path/key.pem
+        negotiated_cert /path/merkle-tree.pem /path/merkle-tree.key
+    }
+}
+```
+
+A client can tell which trust anchors (CAs or groups of CAs) it accepts, with the `trust_anchors` extension of TLS ([draft-ietf-tls-trust-anchor-ids-08](https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/08/)). Ferric then sends the first certificate that matches, in the order of the configuration. Every other client gets the certificate of `cert`. Clients that send the extension also get the list of the trust anchors that Ferric has certificates for, so that they can try again with one of them.
+
+The file is a PEM credential list, as in section 7.5 of the draft: a `CERTIFICATE PROPERTIES` section, then the certificate, then its intermediates without the root. It can hold several such paths, all with the same private key. The properties have to name a trust anchor or a group. CAs that support the draft send files in this format. Put the smallest certificate first, for example a landmark-relative Merkle Tree Certificate before the standalone one.
+
+> [!note]
+> The extension is an Internet-Draft, not a finished standard. Its details, such as its number (51764), can still change, and Ferric then follows the new version.
+
 ## Post-quantum key exchange
 
 Ferric uses post-quantum key exchange on every TLS connection: connections that clients make to Ferric, and connections that Ferric makes to other servers (reverse proxy backends, ACME servers, OCSP responders, OpenTelemetry collectors, forward authentication, cache purge targets and health checks). Each handshake uses ML-KEM, the key encapsulation mechanism standardized in [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), alone or combined with a classical curve. Classical-only key exchange (`x25519`, `secp256r1`, `secp384r1`) is never offered or accepted, and there is no directive that turns it back on.

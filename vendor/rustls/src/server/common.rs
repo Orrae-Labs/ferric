@@ -1,19 +1,33 @@
 use pki_types::CertificateDer;
 
+use crate::msgs::handshake::TrustAnchorId;
+use crate::server::ResolvedServerCert;
 use crate::sign;
 
 /// ActiveCertifiedKey wraps [`sign::CertifiedKey`] and tracks OSCP state in a single handshake.
 pub(super) struct ActiveCertifiedKey<'a> {
     key: &'a sign::CertifiedKey,
     ocsp: Option<&'a [u8]>,
+    matches_trust_anchor: bool,
+    available_trust_anchors: &'a [TrustAnchorId],
 }
 
 impl ActiveCertifiedKey<'_> {
-    pub(super) fn from_certified_key(key: &sign::CertifiedKey) -> ActiveCertifiedKey<'_> {
+    pub(super) fn from_resolved(resolved: &ResolvedServerCert) -> ActiveCertifiedKey<'_> {
         ActiveCertifiedKey {
-            key,
-            ocsp: key.ocsp.as_deref(),
+            key: &resolved.certified_key,
+            ocsp: resolved.certified_key.ocsp.as_deref(),
+            matches_trust_anchor: resolved.matches_trust_anchor,
+            available_trust_anchors: &resolved.available_trust_anchors,
         }
+    }
+
+    pub(super) fn matches_trust_anchor(&self) -> bool {
+        self.matches_trust_anchor
+    }
+
+    pub(super) fn available_trust_anchors(&self) -> &[TrustAnchorId] {
+        self.available_trust_anchors
     }
 
     /// Get the certificate chain

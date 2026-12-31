@@ -26,6 +26,8 @@ use tokio_rustls::server::TlsStream;
 
 /// Reusable TLS builder utilities (crypto providers, ticketers, client verifiers).
 pub mod builder;
+/// Certification paths with the trust anchors that they match.
+pub mod certification_path;
 /// TLS connections to other servers.
 pub mod client;
 /// Shared TLS configuration types and parsing.
@@ -34,6 +36,8 @@ pub mod config;
 pub mod directives;
 /// HTTP endpoints that TLS providers ask about a hostname.
 pub mod endpoint;
+/// The choice of a certificate by the trust anchors of the client.
+pub mod negotiation;
 /// Unified TLS observability helpers shared by every TLS provider.
 #[cfg(feature = "observability")]
 pub mod observability;

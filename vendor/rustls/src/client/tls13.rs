@@ -595,6 +595,16 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
             exts.server_certificate_type.as_ref(),
         )?;
 
+        if let Some(available) = &exts.available_trust_anchors {
+            if available.is_empty() {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::DecodeError,
+                    InvalidMessage::IllegalEmptyList("AvailableTrustAnchorList"),
+                ));
+            }
+            cx.data.server_trust_anchors.available = available.clone();
+        }
+
         let ech_retry_configs = match (cx.data.ech_status, &exts.encrypted_client_hello_ack) {
             // If we didn't offer ECH, or ECH was accepted, but the server sent an ECH encrypted
             // extension with retry configs, we must error.
@@ -1196,6 +1206,14 @@ impl State<ClientConnectionData> for ExpectCertificate {
                 InvalidMessage::InvalidCertRequest,
             ));
         }
+
+        if !cert_chain.has_valid_trust_anchor_marks(self.config.trust_anchors.is_some()) {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::UnsupportedExtension,
+                PeerMisbehaved::UnsolicitedCertExtension,
+            ));
+        }
+        cx.data.server_trust_anchors.matched = cert_chain.matches_trust_anchor();
 
         let end_entity_ocsp = cert_chain.end_entity_ocsp().to_vec();
         let server_cert = ServerCertDetails::new(

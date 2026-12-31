@@ -430,6 +430,24 @@ pub(crate) fn string_value(value: &ServerConfigurationValue) -> Option<String> {
     value.as_string_with_interpolations(&LoadVariables)
 }
 
+/// The certificate and key files of each `negotiated_cert` directive, in their order.
+#[must_use]
+pub fn negotiated_certificate_files(config: &ServerConfigurationBlock) -> Vec<(String, String)> {
+    let entries = config
+        .directives
+        .get("negotiated_cert")
+        .into_iter()
+        .flatten();
+    entries
+        .filter_map(|entry| {
+            let [certificates, key] = entry.args.as_slice() else {
+                return None;
+            };
+            string_value(certificates).zip(string_value(key))
+        })
+        .collect()
+}
+
 fn collect_first_string(config: &ServerConfigurationBlock, name: &str) -> Option<String> {
     config.get_value(name).and_then(string_value)
 }

@@ -41,6 +41,11 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 #### HTTP cache
 
 - **HTTP cache revalidation**: when a stored response has expired, Ferric asks the upstream with its `ETag` and `Last-Modified` whether it changed, and on `304 Not Modified` uses it for another lifetime. It fetched the whole response again before. Expired responses with one of these headers stay stored for up to an hour, and a full zone removes them before others.
+#### TLS
+
+- **Certificates for clients that request a trust anchor**: the new `negotiated_cert <certificates> <key>` directive of the `manual` provider adds certificates that Ferric sends only to clients that say they accept them, with the TLS extension of draft-ietf-tls-trust-anchor-ids-08. Merkle Tree Certificates need this. Other clients get the certificate of `cert`.
+- **Trust anchors for modules**: for authors of Rust modules: `ferric_tls::certification_path` reads PEM credential lists, and `ferric_tls::negotiation` chooses a certificate from them. A resolver that wraps another one has to forward the new method `ResolvesServerCert::resolve_path()` of Ferric's copy of rustls.
+
 #### Stopping the server
 
 - **Messages for systemd**: with `Type=notify` or `Type=notify-reload`, `ferric run` tells systemd when it is ready, reloads and stops, and how long it needs to stop.

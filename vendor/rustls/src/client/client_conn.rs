@@ -19,7 +19,7 @@ use crate::error::Error;
 use crate::kernel::KernelConnection;
 use crate::log::trace;
 use crate::msgs::enums::NamedGroup;
-use crate::msgs::handshake::ClientExtensionsInput;
+use crate::msgs::handshake::{ClientExtensionsInput, TrustAnchorId};
 use crate::msgs::persist;
 use crate::suites::{ExtractedSecrets, SupportedCipherSuite};
 use crate::sync::Arc;
@@ -298,6 +298,15 @@ pub struct ClientConfig {
     ///
     /// [RFC 9149]: https://datatracker.ietf.org/doc/html/rfc9149
     pub send_ticket_request: Option<TicketRequest>,
+
+    /// The trust anchors to request from TLS 1.3 servers with the [trust_anchors] extension.
+    ///
+    /// With `None`, the default, the extension is not sent. An empty list requests nothing, but
+    /// asks the server which trust anchors it has certificates for. The certificate verifier
+    /// has to support the trust anchors.
+    ///
+    /// [trust_anchors]: https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/
+    pub trust_anchors: Option<Vec<TrustAnchorId>>,
 }
 
 /// Desired session ticket counts for the RFC 9149 `ticket_request` extension.
@@ -800,7 +809,7 @@ mod connection {
 
     use pki_types::ServerName;
 
-    use super::{ClientConnectionData, ClientExtensionsInput};
+    use super::{ClientConnectionData, ClientExtensionsInput, ServerTrustAnchors};
     use crate::ClientConfig;
     use crate::client::EchStatus;
     use crate::common_state::Protocol;
@@ -937,6 +946,18 @@ mod connection {
         /// Return the connection's Encrypted Client Hello (ECH) status.
         pub fn ech_status(&self) -> EchStatus {
             self.inner.core.data.ech_status
+        }
+
+        /// What the server answered to [`ClientConfig::trust_anchors`].
+        ///
+        /// This is also there after a failed handshake, so that the client can try again with
+        /// one of the available trust anchors.
+        pub fn server_trust_anchors(&self) -> &ServerTrustAnchors {
+            &self
+                .inner
+                .core
+                .data
+                .server_trust_anchors
         }
 
         /// Returns the number of TLS1.3 tickets that have been received.
@@ -1205,11 +1226,22 @@ impl fmt::Display for EarlyDataError {
 #[cfg(feature = "std")]
 impl std::error::Error for EarlyDataError {}
 
+/// The answer of a server to the trust anchors that the client requested.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerTrustAnchors {
+    /// Whether the certificate of the server matches one of the requested trust anchors.
+    pub matched: bool,
+
+    /// The trust anchors that the server has certificates for, the preferred one first.
+    pub available: Vec<TrustAnchorId>,
+}
+
 /// State associated with a client connection.
 #[derive(Debug)]
 pub struct ClientConnectionData {
     pub(super) early_data: EarlyData,
     pub(super) ech_status: EchStatus,
+    pub(super) server_trust_anchors: ServerTrustAnchors,
 }
 
 impl ClientConnectionData {
@@ -1217,6 +1249,7 @@ impl ClientConnectionData {
         Self {
             early_data: EarlyData::new(),
             ech_status: EchStatus::NotOffered,
+            server_trust_anchors: ServerTrustAnchors::default(),
         }
     }
 }

@@ -3,7 +3,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 pub(super) use client_hello::CompleteClientHelloHandling;
-use pki_types::{CertificateDer, UnixTime};
+use pki_types::UnixTime;
 use subtle::ConstantTimeEq;
 
 use super::hs::{self, HandshakeHashOrBuffer, ServerContext};
@@ -49,7 +49,7 @@ mod client_hello {
         CertificatePayloadTls13, CertificateRequestExtensions, CertificateRequestPayloadTls13,
         ClientHelloPayload, HelloRetryRequest, HelloRetryRequestExtensions, KeyShareEntry, Random,
         ServerExtensions, ServerExtensionsInput, ServerHelloPayload, ServerTicketRequestHint,
-        SessionId,
+        SessionId, TrustAnchorId,
     };
     use crate::server::common::ActiveCertifiedKey;
     use crate::server::hs::PreviousClientHello;
@@ -391,6 +391,7 @@ mod client_hello {
                 self.suite,
                 cx,
                 &mut ocsp_response,
+                server_key.available_trust_anchors(),
                 client_hello,
                 chosen_psk_index.zip(resumedata.as_ref()),
                 self.extra_exts,
@@ -401,16 +402,21 @@ mod client_hello {
             let doing_client_auth = if full_handshake {
                 let client_auth = emit_certificate_req_tls13(&mut flight, &self.config)?;
 
+                let mut payload =
+                    CertificatePayloadTls13::new(server_key.get_cert().iter(), ocsp_response);
+                // A resolver can only claim a match with a list that the client sent.
+                if client_hello.trust_anchors.is_some() && server_key.matches_trust_anchor() {
+                    payload.set_matches_trust_anchor();
+                }
                 if let Some(compressor) = cert_compressor {
                     emit_compressed_certificate_tls13(
                         &mut flight,
                         &self.config,
-                        server_key.get_cert(),
-                        ocsp_response,
+                        payload,
                         compressor,
                     );
                 } else {
-                    emit_certificate_tls13(&mut flight, server_key.get_cert(), ocsp_response);
+                    emit_certificate_tls13(&mut flight, payload);
                 }
                 emit_certificate_verify_tls13(
                     &mut flight,
@@ -696,6 +702,7 @@ mod client_hello {
         suite: &'static Tls13CipherSuite,
         cx: &mut ServerContext<'_>,
         ocsp_response: &mut Option<&[u8]>,
+        available_trust_anchors: &[TrustAnchorId],
         hello: &ClientHelloPayload,
         resuming: Option<(usize, &persist::ServerSessionValue)>,
         extra_exts: ServerExtensionsInput<'static>,
@@ -716,6 +723,10 @@ mod client_hello {
             ep.extensions.ticket_request = Some(ServerTicketRequestHint {
                 expected_count: Ord::min(send_tickets, usize::from(u8::MAX)) as u8,
             });
+        }
+
+        if hello.trust_anchors.is_some() && !available_trust_anchors.is_empty() {
+            ep.extensions.available_trust_anchors = Some(available_trust_anchors.to_vec());
         }
 
         let early_data = decide_if_early_data_allowed(cx, hello, resuming, suite, config);
@@ -771,12 +782,9 @@ mod client_hello {
 
     fn emit_certificate_tls13(
         flight: &mut HandshakeFlightTls13<'_>,
-        cert_chain: &[CertificateDer<'static>],
-        ocsp_response: Option<&[u8]>,
+        payload: CertificatePayloadTls13<'_>,
     ) {
-        let cert = HandshakeMessagePayload(HandshakePayload::CertificateTls13(
-            CertificatePayloadTls13::new(cert_chain.iter(), ocsp_response),
-        ));
+        let cert = HandshakeMessagePayload(HandshakePayload::CertificateTls13(payload));
 
         trace!("sending certificate {cert:?}");
         flight.add(cert);
@@ -785,17 +793,14 @@ mod client_hello {
     fn emit_compressed_certificate_tls13(
         flight: &mut HandshakeFlightTls13<'_>,
         config: &ServerConfig,
-        cert_chain: &[CertificateDer<'static>],
-        ocsp_response: Option<&[u8]>,
+        payload: CertificatePayloadTls13<'_>,
         cert_compressor: &'static dyn CertCompressor,
     ) {
-        let payload = CertificatePayloadTls13::new(cert_chain.iter(), ocsp_response);
-
         let Ok(entry) = config
             .cert_compression_cache
             .compression_for(cert_compressor, &payload)
         else {
-            return emit_certificate_tls13(flight, cert_chain, ocsp_response);
+            return emit_certificate_tls13(flight, payload);
         };
 
         let c = HandshakeMessagePayload(HandshakePayload::CompressedCertificate(

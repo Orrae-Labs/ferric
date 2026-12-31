@@ -2114,6 +2114,7 @@ dependencies = [
  "http",
  "num-bigint",
  "parking_lot",
+ "pem",
  "rasn",
  "rasn-pkix",
  "rcgen",

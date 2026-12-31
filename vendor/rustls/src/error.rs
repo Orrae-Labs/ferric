@@ -167,6 +167,8 @@ pub enum InvalidMessage {
     InvalidKeyUpdate,
     /// A peer's server name could not be decoded
     InvalidServerName,
+    /// A trust anchor ID is empty or too long
+    InvalidTrustAnchorId,
     /// A TLS message payload was larger then allowed by the specification.
     MessageTooLarge,
     /// Message is shorter than the expected length

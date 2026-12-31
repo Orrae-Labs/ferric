@@ -438,13 +438,17 @@ impl ExpectClientHello {
                 cipher_suites: &client_hello.cipher_suites,
                 certificate_authorities,
                 named_groups: client_hello.named_groups.as_deref(),
+                trust_anchors: match version {
+                    ProtocolVersion::TLSv1_2 => None,
+                    _ => client_hello.trust_anchors.as_deref(),
+                },
             };
             trace!("Resolving server certificate: {client_hello:#?}");
 
             let certkey = self
                 .config
                 .cert_resolver
-                .resolve(client_hello);
+                .resolve_path(client_hello);
 
             certkey.ok_or_else(|| {
                 cx.common.send_fatal_alert(
@@ -453,7 +457,7 @@ impl ExpectClientHello {
                 )
             })?
         };
-        let certkey = ActiveCertifiedKey::from_certified_key(&certkey);
+        let certkey = ActiveCertifiedKey::from_resolved(&certkey);
 
         let (suite, skxg) = self
             .choose_suite_and_kx_group(

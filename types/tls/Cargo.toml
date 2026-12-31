@@ -25,6 +25,7 @@ ferric-observability = { path = "../../types/observability", optional = true }
 ferric-core = { path = "../../core" }
 tokio = { version = "1.53.1", features = ["io-util"] }
 parking_lot = "0.12"
+pem = "4"
 tempfile = "3"
 urlencoding = "2"
 

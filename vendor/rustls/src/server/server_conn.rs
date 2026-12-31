@@ -25,7 +25,9 @@ use crate::error::Error;
 use crate::kernel::KernelConnection;
 use crate::log::trace;
 use crate::msgs::base::Payload;
-use crate::msgs::handshake::{ClientHelloPayload, ProtocolName, ServerExtensionsInput};
+use crate::msgs::handshake::{
+    ClientHelloPayload, ProtocolName, ServerExtensionsInput, TrustAnchorId,
+};
 use crate::msgs::message::Message;
 use crate::suites::ExtractedSecrets;
 use crate::sync::Arc;
@@ -128,14 +130,51 @@ pub trait ResolvesServerCert: Debug + Send + Sync {
     /// Return `None` to abort the handshake.
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<sign::CertifiedKey>>;
 
+    /// Like [`Self::resolve()`], but also takes the trust anchors that the client requests into
+    /// account. The server calls this one, which by default ignores them.
+    ///
+    /// A resolver that wraps another one has to forward both.
+    fn resolve_path(&self, client_hello: ClientHello<'_>) -> Option<ResolvedServerCert> {
+        self.resolve(client_hello)
+            .map(ResolvedServerCert::from)
+    }
+
     /// Return true when the server only supports raw public keys.
     fn only_raw_public_keys(&self) -> bool {
         false
     }
 }
 
+/// What a [`ResolvesServerCert`] chose.
+#[derive(Clone, Debug)]
+pub struct ResolvedServerCert {
+    /// The certificate chain and the signing key.
+    pub certified_key: Arc<sign::CertifiedKey>,
+
+    /// Whether the chain matches one of [`ClientHello::trust_anchors()`].
+    ///
+    /// The chain then has to be complete, in order and without the trust anchor.
+    pub matches_trust_anchor: bool,
+
+    /// The trust anchors of all chains that this client could get, the preferred one first.
+    ///
+    /// Clients that sent the extension get this list, and can try again with one of them.
+    pub available_trust_anchors: Vec<TrustAnchorId>,
+}
+
+impl From<Arc<sign::CertifiedKey>> for ResolvedServerCert {
+    /// A certificate that was chosen without a look at the trust anchors.
+    fn from(certified_key: Arc<sign::CertifiedKey>) -> Self {
+        Self {
+            certified_key,
+            matches_trust_anchor: false,
+            available_trust_anchors: Vec::new(),
+        }
+    }
+}
+
 /// A struct representing the received Client Hello
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ClientHello<'a> {
     pub(super) server_name: &'a Option<DnsName<'a>>,
     pub(super) signature_schemes: &'a [SignatureScheme],
@@ -148,6 +187,7 @@ pub struct ClientHello<'a> {
     /// [certificate_authorities]: https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.4
     pub(super) certificate_authorities: Option<&'a [DistinguishedName]>,
     pub(super) named_groups: Option<&'a [NamedGroup]>,
+    pub(super) trust_anchors: Option<&'a [TrustAnchorId]>,
 }
 
 impl<'a> ClientHello<'a> {
@@ -218,6 +258,15 @@ impl<'a> ClientHello<'a> {
     /// [certificate_authorities]: https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.4
     pub fn certificate_authorities(&self) -> Option<&'a [DistinguishedName]> {
         self.certificate_authorities
+    }
+
+    /// Get the trust anchors that the client requests with the [trust_anchors] extension.
+    ///
+    /// Returns `None` if the client did not send this extension.
+    ///
+    /// [trust_anchors]: https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/
+    pub fn trust_anchors(&self) -> Option<&'a [TrustAnchorId]> {
+        self.trust_anchors
     }
 
     /// Get the [`named_groups`] extension sent by the client.
@@ -1071,6 +1120,7 @@ impl Accepted {
                 .certificate_authority_names
                 .as_deref(),
             named_groups: payload.named_groups.as_deref(),
+            trust_anchors: payload.trust_anchors.as_deref(),
         };
 
         trace!("Accepted::client_hello(): {ch:#?}");

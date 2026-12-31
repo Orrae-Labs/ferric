@@ -252,6 +252,7 @@ fn emit_client_hello_for_retry(
         if let Some(cas_extension) = config.verifier.root_hint_subjects() {
             exts.certificate_authority_names = Some(cas_extension.to_owned());
         }
+        exts.trust_anchors = config.trust_anchors.clone();
     }
 
     // Send the ECPointFormat extension only if we are proposing ECDHE

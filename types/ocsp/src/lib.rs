@@ -37,7 +37,7 @@ use ferric_observability::{
 use parking_lot::RwLock;
 use rasn::types::Oid;
 use rustls::pki_types::CertificateDer;
-use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::server::{ClientHello, ResolvedServerCert, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -313,6 +313,14 @@ impl ResolvesServerCert for OcspStapler {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let original_key = self.inner.resolve(client_hello)?;
         Some(self.staple(original_key, SystemTime::now()))
+    }
+
+    fn resolve_path(&self, client_hello: ClientHello<'_>) -> Option<ResolvedServerCert> {
+        let resolved = self.inner.resolve_path(client_hello)?;
+        Some(ResolvedServerCert {
+            certified_key: self.staple(resolved.certified_key, SystemTime::now()),
+            ..resolved
+        })
     }
 }
 

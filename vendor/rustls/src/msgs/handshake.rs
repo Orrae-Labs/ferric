@@ -945,6 +945,10 @@ extension_struct! {
         ExtensionType::CertificateAuthorities =>
             pub(crate) certificate_authority_names: Option<Vec<DistinguishedName>>,
 
+        /// Requested trust anchors (draft-ietf-tls-trust-anchor-ids)
+        ExtensionType::TrustAnchors =>
+            pub(crate) trust_anchors: Option<Vec<TrustAnchorId>>,
+
         /// Offered key exchange shares (RFC8446)
         ExtensionType::KeyShare =>
             pub(crate) key_shares: Option<Vec<KeyShareEntry>>,
@@ -1001,6 +1005,7 @@ impl ClientExtensions<'_> {
             cookie,
             preshared_key_modes,
             certificate_authority_names,
+            trust_anchors,
             key_shares,
             transport_parameters,
             ticket_request,
@@ -1029,6 +1034,7 @@ impl ClientExtensions<'_> {
             cookie,
             preshared_key_modes,
             certificate_authority_names,
+            trust_anchors,
             key_shares,
             transport_parameters: transport_parameters.map(|x| x.into_owned()),
             ticket_request,
@@ -1243,6 +1249,10 @@ extension_struct! {
         ExtensionType::TicketRequest =>
             pub(crate) ticket_request: Option<ServerTicketRequestHint>,
 
+        /// Available trust anchors (draft-ietf-tls-trust-anchor-ids)
+        ExtensionType::TrustAnchors =>
+            pub(crate) available_trust_anchors: Option<Vec<TrustAnchorId>>,
+
         /// Encrypted inner client hello response (draft-ietf-tls-esni)
         ExtensionType::EncryptedClientHello =>
             pub(crate) encrypted_client_hello_ack: Option<ServerEncryptedClientHello>,
@@ -1270,6 +1280,7 @@ impl ServerExtensions<'_> {
             transport_parameters_draft,
             early_data_ack,
             ticket_request,
+            available_trust_anchors,
             encrypted_client_hello_ack,
             unknown_extensions,
         } = self;
@@ -1290,6 +1301,7 @@ impl ServerExtensions<'_> {
             transport_parameters_draft: transport_parameters_draft.map(|x| x.into_owned()),
             early_data_ack,
             ticket_request,
+            available_trust_anchors,
             encrypted_client_hello_ack,
             unknown_extensions,
         }
@@ -1729,6 +1741,10 @@ extension_struct! {
     pub(crate) struct CertificateExtensions<'a> {
         ExtensionType::StatusRequest =>
             pub(crate) status: Option<CertificateStatus<'a>>,
+
+        /// The path matches a requested trust anchor (draft-ietf-tls-trust-anchor-ids)
+        ExtensionType::TrustAnchors =>
+            pub(crate) matches_trust_anchor: Option<()>,
     }
 }
 
@@ -1736,6 +1752,7 @@ impl CertificateExtensions<'_> {
     fn into_owned(self) -> CertificateExtensions<'static> {
         CertificateExtensions {
             status: self.status.map(|s| s.into_owned()),
+            matches_trust_anchor: self.matches_trust_anchor,
         }
     }
 }
@@ -1864,6 +1881,38 @@ impl<'a> CertificatePayloadTls13<'a> {
                 .map(CertificateEntry::into_owned)
                 .collect(),
         }
+    }
+
+    /// Tells the peer that the certificate chain matches a trust anchor that it requested.
+    pub(crate) fn set_matches_trust_anchor(&mut self) {
+        if let Some(entry) = self.entries.first_mut() {
+            entry.extensions.matches_trust_anchor = Some(());
+        }
+    }
+
+    pub(crate) fn matches_trust_anchor(&self) -> bool {
+        self.entries
+            .first()
+            .is_some_and(|entry| {
+                entry
+                    .extensions
+                    .matches_trust_anchor
+                    .is_some()
+            })
+    }
+
+    /// Whether `trust_anchors` extensions are only where the peer may send them.
+    pub(crate) fn has_valid_trust_anchor_marks(&self, requested: bool) -> bool {
+        self.entries
+            .iter()
+            .enumerate()
+            .all(|(i, entry)| {
+                entry
+                    .extensions
+                    .matches_trust_anchor
+                    .is_none()
+                    || (requested && i == 0)
+            })
     }
 
     pub(crate) fn end_entity_ocsp(&self) -> Vec<u8> {
@@ -2249,6 +2298,56 @@ impl DistinguishedName {
 /// RFC8446: `DistinguishedName authorities<3..2^16-1>;` however,
 /// RFC5246: `DistinguishedName certificate_authorities<0..2^16-1>;`
 impl TlsListElement for DistinguishedName {
+    const SIZE_LEN: ListLength = ListLength::U16;
+}
+
+/// The binary representation of a trust anchor ID, which names one trust anchor or a group of them.
+///
+/// See section 4 of draft-ietf-tls-trust-anchor-ids: these are the contents octets of the DER
+/// encoding of an object identifier relative to `1.3.6.1.4.1`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TrustAnchorId(Vec<u8>);
+
+impl TrustAnchorId {
+    /// The highest length of an ID.
+    pub const MAX_LEN: usize = 32;
+
+    /// Returns `None` if `id` is empty or longer than [`Self::MAX_LEN`].
+    ///
+    /// The object identifier in it is not checked.
+    pub fn new(id: Vec<u8>) -> Option<Self> {
+        (1..=Self::MAX_LEN)
+            .contains(&id.len())
+            .then_some(Self(id))
+    }
+}
+
+impl AsRef<[u8]> for TrustAnchorId {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// `opaque TrustAnchorID<1..32>;`
+impl Codec<'_> for TrustAnchorId {
+    fn encode(&self, bytes: &mut Vec<u8>) {
+        // `new()` limits the length to 32
+        (self.0.len() as u8).encode(bytes);
+        bytes.extend_from_slice(&self.0);
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
+        let len = usize::from(u8::read(r)?);
+        let mut sub = r.sub(len)?;
+        Self::new(sub.rest().to_vec()).ok_or(InvalidMessage::InvalidTrustAnchorId)
+    }
+}
+
+/// `TrustAnchorID RequestedTrustAnchorList<0..2^16-1>;`
+///
+/// `AvailableTrustAnchorList` has the same encoding, but has to have an entry. The client checks
+/// that where it handles the `EncryptedExtensions`.
+impl TlsListElement for TrustAnchorId {
     const SIZE_LEN: ListLength = ListLength::U16;
 }
 
