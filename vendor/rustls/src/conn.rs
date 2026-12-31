@@ -728,7 +728,7 @@ impl<Data> ConnectionCommon<Data> {
         let res = self
             .deframer_buffer
             .read(rd, self.core.hs_deframer.is_active());
-        if let Ok(0) = res {
+        if matches!(res, Ok(0)) {
             self.has_seen_eof = true;
         }
         res

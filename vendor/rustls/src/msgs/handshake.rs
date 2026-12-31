@@ -212,7 +212,7 @@ impl Codec<'_> for SupportedEcPointFormats {
         let mut uncompressed = false;
 
         for pf in TlsListIter::<ECPointFormat>::new(r)? {
-            if let ECPointFormat::Uncompressed = pf? {
+            if pf? == ECPointFormat::Uncompressed {
                 uncompressed = true;
             }
         }

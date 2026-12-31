@@ -611,7 +611,7 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
         if let Some(resuming_session) = self.resuming_session {
             let was_early_traffic = cx.common.early_traffic;
             if was_early_traffic {
-                if let Some(()) = exts.early_data_ack {
+                if exts.early_data_ack == Some(()) {
                     cx.data.early_data.accepted()
                 } else {
                     cx.data.early_data.rejected();
@@ -1062,9 +1062,10 @@ impl State<ClientConnectionData> for ExpectCompressedCertificate {
         }
 
         let mut decompress_buffer = vec![0u8; compressed_cert.uncompressed_len as usize];
-        if let Err(compress::DecompressionFailed) =
-            decompressor.decompress(compressed_cert.compressed.0.bytes(), &mut decompress_buffer)
-        {
+        if matches!(
+            decompressor.decompress(compressed_cert.compressed.0.bytes(), &mut decompress_buffer),
+            Err(compress::DecompressionFailed)
+        ) {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::BadCertificate,
                 PeerMisbehaved::InvalidCertCompression,
@@ -1571,7 +1572,7 @@ impl ExpectTraffic {
         common: &mut CommonState,
         key_update_request: &KeyUpdateRequest,
     ) -> Result<(), Error> {
-        if let Protocol::Quic = common.protocol {
+        if common.protocol == Protocol::Quic {
             return Err(common.send_fatal_alert(
                 AlertDescription::UnexpectedMessage,
                 PeerMisbehaved::KeyUpdateReceivedInQuicConnection,

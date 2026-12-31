@@ -319,7 +319,7 @@ impl CommonState {
             // Close connection once we start to run out of
             // sequence space.
             PreEncryptAction::RefreshOrClose => {
-                if let Some(ProtocolVersion::TLSv1_3) = self.negotiated_version {
+                if self.negotiated_version == Some(ProtocolVersion::TLSv1_3) {
                     // driven by caller, as we don't have the `State` here
                     self.refresh_traffic_keys_pending = true;
                     true
@@ -409,7 +409,7 @@ impl CommonState {
     /// Send a raw TLS message, fragmenting it if needed.
     pub(crate) fn send_msg(&mut self, m: Message<'_>, must_encrypt: bool) {
         {
-            if let Protocol::Quic = self.protocol {
+            if self.protocol == Protocol::Quic {
                 if let MessagePayload::Alert(alert) = m.payload {
                     self.quic.alert = Some(alert.description);
                 } else {
