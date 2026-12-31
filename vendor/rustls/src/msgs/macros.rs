@@ -36,15 +36,17 @@ macro_rules! enum_builder {
             ,Unknown($uint)
         }
 
+        #[expect(
+            clippy::allow_attributes,
+            reason = "which methods are dead differs by type, so `expect` would be unfulfilled for some"
+        )]
         impl $enum_name {
-            // NOTE(allow) generated irrespective if there are callers
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "generated for every type, called for some")]
             $enum_vis fn to_array(self) -> [u8; core::mem::size_of::<$uint>()] {
                 <$uint>::from(self).to_be_bytes()
             }
 
-            // NOTE(allow) generated irrespective if there are callers
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "generated for every type, called for some")]
             $enum_vis fn as_str(&self) -> Option<&'static str> {
                 match self {
                     $( $enum_name::$enum_var => Some(stringify!($enum_var))),*
@@ -147,6 +149,10 @@ macro_rules! extension_struct {
             )+)*
         }
 
+        #[expect(
+            clippy::allow_attributes,
+            reason = "which methods are dead differs by type, so `expect` would be unfulfilled for some"
+        )]
         impl<'a> $struct_name$(<$struct_lt>)* {
             /// Reads one extension typ, length and body from `r`.
             ///
@@ -227,7 +233,7 @@ macro_rules! extension_struct {
             }
 
             /// Return a list of extensions whose items are `Some`
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "generated for every type, called for some")]
             pub(crate) fn collect_used(&self) -> Vec<ExtensionType> {
                 let mut r = Vec::with_capacity(Self::ALL_EXTENSIONS.len());
 
@@ -243,7 +249,7 @@ macro_rules! extension_struct {
             /// Clone the value of the extension identified by `typ` from `source` to `self`.
             ///
             /// Does nothing if `typ` is not an extension handled by this object.
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "generated for every type, called for some")]
             pub(crate) fn clone_one(
                 &mut self,
                 source: &Self,
@@ -258,7 +264,8 @@ macro_rules! extension_struct {
             }
 
             /// Remove the extension identified by `typ` from `self`.
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "generated for every type, called for some")]
+            #[allow(clippy::missing_const_for_fn, reason = "only some structs could have a const `clear`")]
             pub(crate) fn clear(&mut self, typ: ExtensionType) {
                 match typ {
                     $(
@@ -269,7 +276,7 @@ macro_rules! extension_struct {
             }
 
             /// Return true if all present extensions are named in `allowed`
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "generated for every type, called for some")]
             pub(crate) fn only_contains(&self, allowed: &[ExtensionType]) -> bool {
                 $(
                     if let Some(_) = &self.$item_slot {
@@ -283,7 +290,7 @@ macro_rules! extension_struct {
             }
 
             /// Return true if any extension named in `exts` is present.
-            #[allow(dead_code)]
+            #[allow(dead_code, reason = "generated for every type, called for some")]
             pub(crate) fn contains_any(&self, exts: &[ExtensionType]) -> bool {
                 for e in exts {
                     if self.contains(*e) {
@@ -293,7 +300,7 @@ macro_rules! extension_struct {
                 false
             }
 
-            fn contains(&self, e: ExtensionType) -> bool {
+            const fn contains(&self, e: ExtensionType) -> bool {
                 match e {
                     $(
 
