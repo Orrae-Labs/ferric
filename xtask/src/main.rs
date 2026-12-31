@@ -8,6 +8,7 @@
 
 mod cross;
 mod installer;
+mod ipv6;
 mod nix;
 mod package;
 mod process;
@@ -42,6 +43,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Run the tests that need IPv6 in an emulated machine that has it. Needs Docker and Linux on
+    /// x86-64.
+    Ipv6,
     /// Put a release build into a package in `dist`
     Package(package::Options),
     /// Build the installer for Linux, `dist/install.sh`
@@ -73,6 +77,7 @@ fn execute(command: Command) -> anyhow::Result<()> {
     match command {
         Command::Check { steps } => check(root, &steps),
         Command::E2e { args } => steps::run_e2e(root, &args),
+        Command::Ipv6 => ipv6::test(root),
         Command::Package(options) => package::package(root, options),
         Command::Installer => installer::build(root),
         Command::Sysroot(options) => cross::prepare_sysroots(root, &options),

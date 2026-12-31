@@ -50,6 +50,7 @@ Run from the repository root unless noted:
 | `cargo xtask check`              | Run all checks below, except the E2E tests                           |
 | `cargo xtask check <step>...`    | Run single checks, e.g. `cargo xtask check fmt clippy`               |
 | `cargo xtask e2e`                | Build the test image and run the E2E tests (needs Docker, `protoc`)  |
+| `cargo xtask ipv6`               | Run the tests that need IPv6, if your system has none (needs Docker) |
 
 The steps of `cargo xtask check`, and the tools that they need besides Rust:
 
