@@ -6,7 +6,7 @@ use aws_lc_rs::agreement;
 use aws_lc_rs::cipher::{AES_128_KEY_LEN, AES_256_KEY_LEN};
 use aws_lc_rs::digest::{SHA256_OUTPUT_LEN, SHA384_OUTPUT_LEN, SHA512_OUTPUT_LEN};
 use aws_lc_rs::encoding::{AsBigEndian, Curve25519SeedBin, EcPrivateKeyBin};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::aws_lc_rs::hmac::{HMAC_SHA256, HMAC_SHA384, HMAC_SHA512};
 use crate::crypto::aws_lc_rs::unspecified_err;
@@ -790,7 +790,8 @@ fn labeled_extract_for_expand(
     //   labeled_ikm = concat("HPKE-v1", suite_id, label, ikm)
     //   return Extract(salt, labeled_ikm)
 
-    let labeled_ikm = [&b"HPKE-v1"[..], &suite_id.encoded(), label.as_ref(), ikm].concat();
+    let labeled_ikm =
+        Zeroizing::new([&b"HPKE-v1"[..], &suite_id.encoded(), label.as_ref(), ikm].concat());
     hkdf.extract_from_secret(salt, &labeled_ikm)
 }
 
@@ -808,7 +809,8 @@ fn labeled_extract_for_prk(
     //   labeled_ikm = concat("HPKE-v1", suite_id, label, ikm)
     //   return Extract(salt, labeled_ikm)
 
-    let labeled_ikm = [&b"HPKE-v1"[..], &suite_id.encoded(), label.as_ref(), ikm].concat();
+    let labeled_ikm =
+        Zeroizing::new([&b"HPKE-v1"[..], &suite_id.encoded(), label.as_ref(), ikm].concat());
     hkdf.extract_prk_from_secret(salt, &labeled_ikm)
 }
 

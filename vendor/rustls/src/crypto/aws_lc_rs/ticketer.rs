@@ -9,6 +9,7 @@ use aws_lc_rs::cipher::{
 };
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::{hmac, iv};
+use zeroize::Zeroizing;
 
 use super::unspecified_err;
 use crate::error::Error;
@@ -66,8 +67,9 @@ impl Rfc5077Ticketer {
         let rand = SystemRandom::new();
 
         // Generate a random AES 256 key to use for AES CBC encryption.
-        let mut aes_key = [0u8; AES_256_KEY_LEN];
-        rand.fill(&mut aes_key).map_err(|_| GetRandomFailed)?;
+        let mut aes_key = Zeroizing::new([0u8; AES_256_KEY_LEN]);
+        rand.fill(aes_key.as_mut_slice())
+            .map_err(|_| GetRandomFailed)?;
 
         // Convert the raw AES 256 key bytes into encrypting and decrypting keys using CBC mode and
         // PKCS#7 padding. We don't want to store just the raw key bytes as constructing the

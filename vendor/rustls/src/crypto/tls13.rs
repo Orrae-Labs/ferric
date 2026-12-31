@@ -1,4 +1,4 @@
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::{ActiveKeyExchange, hmac};
 use crate::error::Error;
@@ -37,7 +37,7 @@ impl HkdfExpander for HkdfExpanderUsingHmac {
     }
 
     fn expand_block(&self, info: &[&[u8]]) -> OkmBlock {
-        let mut tag = [0u8; hmac::Tag::MAX_LEN];
+        let mut tag = Zeroizing::new([0u8; hmac::Tag::MAX_LEN]);
         #[expect(
             clippy::indexing_slicing,
             reason = "an HMAC tag is at most `Tag::MAX_LEN` bytes"
@@ -62,15 +62,15 @@ impl Hkdf for HkdfUsingHmac<'_> {
     )]
     fn extract_from_zero_ikm(&self, salt: Option<&[u8]>) -> Box<dyn HkdfExpander> {
         let zeroes = [0u8; hmac::Tag::MAX_LEN];
-        Box::new(HkdfExpanderUsingHmac(self.0.with_key(
-            &self.extract_prk_from_secret(salt, &zeroes[..self.0.hash_output_len()]),
-        )))
+        Box::new(HkdfExpanderUsingHmac(self.0.with_key(&Zeroizing::new(
+            self.extract_prk_from_secret(salt, &zeroes[..self.0.hash_output_len()]),
+        ))))
     }
 
     fn extract_from_secret(&self, salt: Option<&[u8]>, secret: &[u8]) -> Box<dyn HkdfExpander> {
-        Box::new(HkdfExpanderUsingHmac(
-            self.0.with_key(&self.extract_prk_from_secret(salt, secret)),
-        ))
+        Box::new(HkdfExpanderUsingHmac(self.0.with_key(&Zeroizing::new(
+            self.extract_prk_from_secret(salt, secret),
+        ))))
     }
 
     fn expander_for_okm(&self, okm: &OkmBlock) -> Box<dyn HkdfExpander> {
@@ -224,15 +224,15 @@ pub fn expand<T, const N: usize>(expander: &dyn HkdfExpander, info: &[&[u8]]) ->
 where
     T: From<[u8; N]>,
 {
-    let mut output = [0u8; N];
+    let mut output = Zeroizing::new([0u8; N]);
     #[expect(
         clippy::expect_used,
         reason = "`N` is fixed at compile time and far below the HKDF limit for every type used"
     )]
     expander
-        .expand_slice(info, &mut output)
+        .expand_slice(info, output.as_mut_slice())
         .expect("expand type parameter T is too large");
-    T::from(output)
+    T::from(*output)
 }
 
 /// Output key material from HKDF, as a value type.

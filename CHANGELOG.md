@@ -179,6 +179,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **TLS exporters refuse labels that are too long**: a label of 250 bytes or more gave wrong keying material without an error.
 - **HPKE contexts stop before they use a nonce again**: the limit on the number of messages of one context, about 4 billion, was never applied. Encrypted Client Hello uses HPKE.
+- **Copies of TLS secrets are wiped from memory**: some temporary copies of traffic secrets and of the key for session tickets stayed in memory after use.
 - **Stricter checks of the first answer of a TLS server**: Ferric refuses a backend or another server that does not return the session ID that Ferric sent, that selects TLS 1.3 without the `supported_versions` extension, or that puts an extension in the wrong message, as RFC 8446 requires.
 - **Smaller TLS hellos to other servers**: Ferric sent two key shares, for `x25519mlkem768` and `secp384r1mlkem1024`, in the first message of each connection to a backend or another server. The second one took about 1.7 kB and one more key generation, and was meant only for a classical group.
 - **Nix package without the Argon2 sources**: the Nix package no longer downloads the C sources of Argon2, which Ferric does not use any more. The command that sets the pins of the Git submodules works again. It is now `cargo xtask nix-pins`.

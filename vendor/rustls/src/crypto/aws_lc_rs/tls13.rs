@@ -1,5 +1,6 @@
 use aws_lc_rs::hkdf::KeyType;
 use aws_lc_rs::{aead, hkdf, hmac};
+use zeroize::Zeroizing;
 
 use crate::crypto;
 use crate::crypto::cipher::{
@@ -396,7 +397,7 @@ impl HkdfExpander for AwsLcHkdfExpander {
         reason = "HKDF-Expand only fails above 255 blocks, and this asks for one"
     )]
     fn expand_block(&self, info: &[&[u8]]) -> OkmBlock {
-        let mut buf = [0u8; OkmBlock::MAX_LEN];
+        let mut buf = Zeroizing::new([0u8; OkmBlock::MAX_LEN]);
         let output = &mut buf[..self.hash_len()];
         self.prk
             .expand(info, Len(output.len()))
