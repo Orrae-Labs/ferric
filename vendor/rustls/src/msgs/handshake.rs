@@ -177,7 +177,7 @@ impl AsRef<[u8]> for SessionId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnknownExtension {
     pub(crate) typ: ExtensionType,
     pub(crate) payload: Payload<'static>,
@@ -2412,7 +2412,7 @@ impl TlsListElement for HpkeSymmetricCipherSuite {
     };
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HpkeKeyConfig {
     pub config_id: u8,
     pub kem_id: HpkeKem,

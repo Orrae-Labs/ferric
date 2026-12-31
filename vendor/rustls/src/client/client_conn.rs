@@ -253,7 +253,7 @@ pub struct ClientConfig {
 }
 
 /// Desired session ticket counts for the RFC 9149 `ticket_request` extension.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TicketRequest {
     /// Tickets desired when the server negotiates a new connection.
     pub new_session_count: u8,

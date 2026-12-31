@@ -662,7 +662,7 @@ impl CommonState {
 }
 
 /// Describes which sort of handshake happened.
-#[derive(Debug, PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum HandshakeKind {
     /// A full handshake.
     ///
@@ -763,7 +763,7 @@ pub(crate) struct Context<'a, Data> {
 }
 
 /// Side of the connection.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     /// A client initiates the connection.
     Client,
