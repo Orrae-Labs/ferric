@@ -1060,6 +1060,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 #### Automatic TLS
 
+- **Accounts at stricter ACME servers**: the public key in account requests had the optional members `alg` and `use`. Some servers refuse them, so Ferric could not create an account there. It now sends only the required members.
 - **A certificate that cannot be saved is not ordered again**: if Ferric could not write the files of `save`, it reported that the order had failed and ordered another certificate from the `fallback` providers, although the new one was in use. It now logs `ACME certificate not saved`.
 - **A `post_obtain_command` that fails or hangs is reported**: Ferric ignored the exit status of the command, and a command that did not end blocked the renewal of its certificate. Ferric now logs an exit status other than `0`, and stops the command after 5 minutes.
 - **A certificate that Ferric cannot parse is renewed**: Ferric reported the parse error in every cycle and never ordered a new certificate for the host.

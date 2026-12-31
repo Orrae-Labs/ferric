@@ -276,12 +276,14 @@ impl KeyOrKeyId<'_> {
     }
 }
 
+/// The public key of an account, with only the members that a key has to have (RFC 7518 section
+/// 6.2.1). Some servers refuse others.
+///
+/// The order of the fields is that of a thumbprint (RFC 7638 section 3.2).
 #[derive(Debug, Serialize)]
 pub(crate) struct Jwk {
-    alg: SigningAlgorithm,
     crv: &'static str,
     kty: &'static str,
-    r#use: &'static str,
     x: String,
     y: String,
 }
@@ -290,10 +292,8 @@ impl Jwk {
     pub(crate) fn new(key: &crypto::EcdsaKeyPair) -> Self {
         let (x, y) = key.public_key().as_ref()[1..].split_at(32);
         Self {
-            alg: SigningAlgorithm::Es256,
             crv: "P-256",
             kty: "EC",
-            r#use: "sig",
             x: BASE64_URL_SAFE_NO_PAD.encode(x),
             y: BASE64_URL_SAFE_NO_PAD.encode(y),
         }
@@ -302,25 +302,11 @@ impl Jwk {
     pub(crate) fn thumb_sha256(
         key: &crypto::EcdsaKeyPair,
     ) -> Result<crypto::Digest, serde_json::Error> {
-        let jwk = Self::new(key);
         Ok(crypto::digest(
             &crypto::SHA256,
-            &serde_json::to_vec(&JwkThumb {
-                crv: jwk.crv,
-                kty: jwk.kty,
-                x: &jwk.x,
-                y: &jwk.y,
-            })?,
+            &serde_json::to_vec(&Self::new(key))?,
         ))
     }
-}
-
-#[derive(Debug, Serialize)]
-struct JwkThumb<'a> {
-    crv: &'a str,
-    kty: &'a str,
-    x: &'a str,
-    y: &'a str,
 }
 
 /// An ACME challenge as described in RFC 8555 (section 7.1.5)
@@ -978,6 +964,16 @@ mod tests {
     };
 
     use super::*;
+
+    // Requirement: some servers refuse members that a key does not need.
+    #[test]
+    fn a_jwk_has_only_the_required_members() {
+        let key = rcgen::KeyPair::generate().unwrap().serialize_der();
+        let key = crypto::p256_key_pair_from_pkcs8(&key, &crypto::SystemRandom::new()).unwrap();
+        let jwk = serde_json::to_value(Jwk::new(&key)).unwrap();
+        let members: Vec<_> = jwk.as_object().unwrap().keys().collect();
+        assert_eq!(members, ["crv", "kty", "x", "y"]);
+    }
 
     // https://datatracker.ietf.org/doc/html/rfc8555#section-7.4
     #[test]
