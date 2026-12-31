@@ -79,7 +79,9 @@ impl<'a> MessagePayload<'a> {
     }
 
     pub(crate) fn into_owned(self) -> MessagePayload<'static> {
-        use MessagePayload::*;
+        use MessagePayload::{
+            Alert, ApplicationData, ChangeCipherSpec, Handshake, HandshakeFlight,
+        };
         match self {
             Alert(x) => Alert(x),
             Handshake { parsed, encoded } => Handshake {

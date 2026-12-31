@@ -900,7 +900,12 @@ enum SecretKind {
 
 impl SecretKind {
     fn to_bytes(self) -> &'static [u8] {
-        use self::SecretKind::*;
+        use self::SecretKind::{
+            ClientApplicationTrafficSecret, ClientEarlyTrafficSecret, ClientHandshakeTrafficSecret,
+            DerivedSecret, ExporterMasterSecret, ResumptionMasterSecret, ResumptionPskBinderKey,
+            ServerApplicationTrafficSecret, ServerEchConfirmationSecret,
+            ServerEchHrrConfirmationSecret, ServerHandshakeTrafficSecret,
+        };
         match self {
             ResumptionPskBinderKey => b"res binder",
             ClientEarlyTrafficSecret => b"c e traffic",
@@ -919,7 +924,10 @@ impl SecretKind {
     }
 
     fn log_label(self) -> Option<&'static str> {
-        use self::SecretKind::*;
+        use self::SecretKind::{
+            ClientApplicationTrafficSecret, ClientEarlyTrafficSecret, ClientHandshakeTrafficSecret,
+            ExporterMasterSecret, ServerApplicationTrafficSecret, ServerHandshakeTrafficSecret,
+        };
         Some(match self {
             ClientEarlyTrafficSecret => "CLIENT_EARLY_TRAFFIC_SECRET",
             ClientHandshakeTrafficSecret => "CLIENT_HANDSHAKE_TRAFFIC_SECRET",

@@ -235,7 +235,11 @@ impl NamedGroup {
     ///
     /// Returns a rank as a `u8`, with lower values indicating higher preference.
     pub(crate) fn rank(self) -> u8 {
-        use NamedGroup::*;
+        use NamedGroup::{
+            FFDHE2048, FFDHE3072, FFDHE4096, FFDHE6144, FFDHE8192, MLKEM512, MLKEM768, MLKEM1024,
+            Unknown, X448, X25519, X25519MLKEM768, secp256r1, secp256r1MLKEM768, secp384r1,
+            secp384r1MLKEM1024, secp521r1,
+        };
         match self {
             // Groups that include a post-quantum key exchange component are ranked lowest.
             MLKEM512 | MLKEM768 | MLKEM1024 | secp256r1MLKEM768 | X25519MLKEM768

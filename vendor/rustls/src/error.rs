@@ -486,7 +486,14 @@ pub enum CertificateError {
 
 impl PartialEq<Self> for CertificateError {
     fn eq(&self, other: &Self) -> bool {
-        use CertificateError::*;
+        use CertificateError::{
+            ApplicationVerificationFailure, BadEncoding, BadSignature, Expired, ExpiredContext,
+            ExpiredRevocationList, ExpiredRevocationListContext, InvalidOcspResponse,
+            InvalidPurpose, InvalidPurposeContext, NotValidForName, NotValidForNameContext,
+            NotValidYet, NotValidYetContext, Revoked, UnhandledCriticalExtension, UnknownIssuer,
+            UnknownRevocationStatus, UnsupportedSignatureAlgorithm,
+            UnsupportedSignatureAlgorithmContext, UnsupportedSignatureAlgorithmForPublicKeyContext,
+        };
         #[allow(clippy::match_like_matches_macro)]
         match (self, other) {
             (BadEncoding, BadEncoding) => true,
@@ -590,7 +597,14 @@ impl PartialEq<Self> for CertificateError {
 // * [BoringSSL Implementation](https://github.com/google/boringssl/blob/583c60bd4bf76d61b2634a58bcda99a92de106cb/ssl/ssl_x509.cc#L1323)
 impl From<CertificateError> for AlertDescription {
     fn from(e: CertificateError) -> Self {
-        use CertificateError::*;
+        use CertificateError::{
+            ApplicationVerificationFailure, BadEncoding, BadSignature, Expired, ExpiredContext,
+            ExpiredRevocationList, ExpiredRevocationListContext, InvalidOcspResponse,
+            InvalidPurpose, InvalidPurposeContext, NotValidForName, NotValidForNameContext,
+            NotValidYet, NotValidYetContext, Other, Revoked, UnhandledCriticalExtension,
+            UnknownIssuer, UnknownRevocationStatus, UnsupportedSignatureAlgorithm,
+            UnsupportedSignatureAlgorithmContext, UnsupportedSignatureAlgorithmForPublicKeyContext,
+        };
         match e {
             BadEncoding
             | UnhandledCriticalExtension
@@ -837,7 +851,12 @@ pub enum CertRevocationListError {
 
 impl PartialEq<Self> for CertRevocationListError {
     fn eq(&self, other: &Self) -> bool {
-        use CertRevocationListError::*;
+        use CertRevocationListError::{
+            BadSignature, InvalidCrlNumber, InvalidRevokedCertSerialNumber, IssuerInvalidForCrl,
+            ParseError, UnsupportedCriticalExtension, UnsupportedCrlVersion, UnsupportedDeltaCrl,
+            UnsupportedIndirectCrl, UnsupportedRevocationReason, UnsupportedSignatureAlgorithm,
+            UnsupportedSignatureAlgorithmContext, UnsupportedSignatureAlgorithmForPublicKeyContext,
+        };
         #[allow(clippy::match_like_matches_macro)]
         match (self, other) {
             (BadSignature, BadSignature) => true,

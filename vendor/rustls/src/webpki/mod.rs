@@ -54,7 +54,17 @@ impl fmt::Display for VerifierBuilderError {
 impl std::error::Error for VerifierBuilderError {}
 
 fn pki_error(error: webpki::Error) -> Error {
-    use webpki::Error::*;
+    use webpki::Error::{
+        BadDer, BadDerTime, CertExpired, CertNotValidForName, CertNotValidYet, CertRevoked,
+        CrlExpired, InvalidCertValidity, InvalidCrlSignatureForPublicKey,
+        InvalidSignatureForPublicKey, IssuerNotCrlSigner, RequiredEkuNotFound,
+        RequiredEkuNotFoundContext, TrailingData, UnknownIssuer, UnknownRevocationStatus,
+        UnsupportedCrlSignatureAlgorithm, UnsupportedCrlSignatureAlgorithmContext,
+        UnsupportedCrlSignatureAlgorithmForPublicKey,
+        UnsupportedCrlSignatureAlgorithmForPublicKeyContext, UnsupportedSignatureAlgorithm,
+        UnsupportedSignatureAlgorithmContext, UnsupportedSignatureAlgorithmForPublicKey,
+        UnsupportedSignatureAlgorithmForPublicKeyContext,
+    };
     match error {
         BadDer | BadDerTime | TrailingData(_) => CertificateError::BadEncoding.into(),
         CertNotValidYet { time, not_before } => {
@@ -138,7 +148,14 @@ fn pki_error(error: webpki::Error) -> Error {
 }
 
 fn crl_error(e: webpki::Error) -> CertRevocationListError {
-    use webpki::Error::*;
+    use webpki::Error::{
+        BadDer, BadDerTime, InvalidCrlNumber, InvalidCrlSignatureForPublicKey, InvalidSerialNumber,
+        IssuerNotCrlSigner, MalformedExtensions, UnsupportedCriticalExtension,
+        UnsupportedCrlSignatureAlgorithm, UnsupportedCrlSignatureAlgorithmContext,
+        UnsupportedCrlSignatureAlgorithmForPublicKey, UnsupportedCrlVersion, UnsupportedDeltaCrl,
+        UnsupportedIndirectCrl, UnsupportedRevocationReason,
+        UnsupportedSignatureAlgorithmForPublicKeyContext,
+    };
     match e {
         InvalidCrlSignatureForPublicKey => CertRevocationListError::BadSignature,
         #[allow(deprecated)]

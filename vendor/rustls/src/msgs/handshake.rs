@@ -2176,7 +2176,11 @@ pub(crate) enum HandshakePayload<'a> {
 
 impl HandshakePayload<'_> {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        use self::HandshakePayload::*;
+        use self::HandshakePayload::{
+            CertificateRequestTls13, CertificateTls13, CertificateVerify, ClientHello,
+            CompressedCertificate, EncryptedExtensions, EndOfEarlyData, Finished,
+            HelloRetryRequest, KeyUpdate, MessageHash, NewSessionTicketTls13, ServerHello, Unknown,
+        };
         match self {
             EndOfEarlyData => {}
             ClientHello(x) => x.encode(bytes),
@@ -2196,7 +2200,11 @@ impl HandshakePayload<'_> {
     }
 
     pub(crate) fn handshake_type(&self) -> HandshakeType {
-        use self::HandshakePayload::*;
+        use self::HandshakePayload::{
+            CertificateRequestTls13, CertificateTls13, CertificateVerify, ClientHello,
+            CompressedCertificate, EncryptedExtensions, EndOfEarlyData, Finished,
+            HelloRetryRequest, KeyUpdate, MessageHash, NewSessionTicketTls13, ServerHello, Unknown,
+        };
         match self {
             ClientHello(_) => HandshakeType::ClientHello,
             ServerHello(_) => HandshakeType::ServerHello,
@@ -2224,7 +2232,11 @@ impl HandshakePayload<'_> {
     }
 
     fn into_owned(self) -> HandshakePayload<'static> {
-        use HandshakePayload::*;
+        use HandshakePayload::{
+            CertificateRequestTls13, CertificateTls13, CertificateVerify, ClientHello,
+            CompressedCertificate, EncryptedExtensions, EndOfEarlyData, Finished,
+            HelloRetryRequest, KeyUpdate, MessageHash, NewSessionTicketTls13, ServerHello, Unknown,
+        };
 
         match self {
             ClientHello(x) => ClientHello(x),

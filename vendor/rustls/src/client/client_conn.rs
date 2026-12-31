@@ -834,7 +834,7 @@ mod connection {
         type Error = ();
 
         fn try_from(value: &'a mut crate::Connection) -> Result<Self, Self::Error> {
-            use crate::Connection::*;
+            use crate::Connection::{Client, Server};
             match value {
                 Client(conn) => Ok(conn),
                 Server(_) => Err(()),
