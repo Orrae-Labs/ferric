@@ -160,9 +160,9 @@ fn crl_error(e: webpki::Error) -> CertRevocationListError {
         BadDer, BadDerTime, InvalidCrlNumber, InvalidCrlSignatureForPublicKey, InvalidSerialNumber,
         IssuerNotCrlSigner, MalformedExtensions, UnsupportedCriticalExtension,
         UnsupportedCrlSignatureAlgorithm, UnsupportedCrlSignatureAlgorithmContext,
-        UnsupportedCrlSignatureAlgorithmForPublicKey, UnsupportedCrlVersion, UnsupportedDeltaCrl,
-        UnsupportedIndirectCrl, UnsupportedRevocationReason,
-        UnsupportedSignatureAlgorithmForPublicKeyContext,
+        UnsupportedCrlSignatureAlgorithmForPublicKey,
+        UnsupportedCrlSignatureAlgorithmForPublicKeyContext, UnsupportedCrlVersion,
+        UnsupportedDeltaCrl, UnsupportedIndirectCrl, UnsupportedRevocationReason,
     };
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -190,7 +190,7 @@ fn crl_error(e: webpki::Error) -> CertRevocationListError {
                 supported_algorithms: cx.supported_algorithms,
             }
         }
-        UnsupportedSignatureAlgorithmForPublicKeyContext(cx) => {
+        UnsupportedCrlSignatureAlgorithmForPublicKeyContext(cx) => {
             CertRevocationListError::UnsupportedSignatureAlgorithmForPublicKeyContext {
                 signature_algorithm_id: cx.signature_algorithm_id,
                 public_key_algorithm_id: cx.public_key_algorithm_id,
