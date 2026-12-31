@@ -66,6 +66,8 @@ const PING_TYPE: u8 = 0x06;
 const GOAWAY_TYPE: u8 = 0x07;
 const WINDOW_UPDATE_TYPE: u8 = 0x08;
 const CONTINUATION_TYPE: u8 = 0x09;
+/// RFC 9218 Section 7.1.
+const PRIORITY_UPDATE_TYPE: u8 = 0x10;
 
 /// Flag bits shared across frame types (RFC 9113 Section 6).
 const FLAG_END_STREAM: u8 = 0x01;
@@ -73,6 +75,10 @@ const FLAG_ACK: u8 = 0x01;
 const FLAG_END_HEADERS: u8 = 0x04;
 const FLAG_PADDED: u8 = 0x08;
 const FLAG_PRIORITY: u8 = 0x20;
+
+/// Whether the sender leaves out or ignores the priorities of RFC 7540 (RFC 9218
+/// Section 2.1).
+pub(super) const SETTINGS_NO_RFC7540_PRIORITIES: u16 = 0x09;
 
 /// Stream priority (RFC 9113 Section 6.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +153,12 @@ pub enum Frame {
         stream_id: u32,
         end_headers: bool,
         block: Bytes,
+    },
+    /// The new priority of a response (RFC 9218 Section 7.1).
+    PriorityUpdate {
+        prioritized_stream_id: u32,
+        /// The Priority Field Value.
+        value: Bytes,
     },
     /// A frame type this implementation does not understand; ignored by
     /// the connection (RFC 9113 Section 4.1).
@@ -283,6 +295,7 @@ fn parse_frame(
             end_headers: flags & FLAG_END_HEADERS != 0,
             block: payload,
         },
+        PRIORITY_UPDATE_TYPE => parse_priority_update(stream_id, &payload)?,
         _ => Frame::Unknown {
             typ,
             flags,
@@ -369,6 +382,31 @@ fn parse_priority(stream_id: u32, mut body: &[u8]) -> Result<Frame, H2Error> {
     Ok(Frame::Priority {
         stream_id,
         priority,
+    })
+}
+
+/// `PRIORITY_UPDATE` (RFC 9218 Section 7.1).
+#[inline]
+fn parse_priority_update(stream_id: u32, payload: &Bytes) -> Result<Frame, H2Error> {
+    if stream_id != 0 {
+        return Err(H2Error::protocol(
+            "PRIORITY_UPDATE frame must use stream identifier 0",
+        ));
+    }
+    let Some((prioritized, _)) = payload.split_first_chunk() else {
+        return Err(H2Error::frame_size(
+            "PRIORITY_UPDATE frame without a prioritized stream",
+        ));
+    };
+    let prioritized_stream_id = u32::from_be_bytes(*prioritized) & 0x7fff_ffff;
+    if prioritized_stream_id == 0 {
+        return Err(H2Error::protocol(
+            "PRIORITY_UPDATE frame for stream identifier 0",
+        ));
+    }
+    Ok(Frame::PriorityUpdate {
+        prioritized_stream_id,
+        value: payload.slice(prioritized.len()..),
     })
 }
 
@@ -588,6 +626,11 @@ fn validate_setting(id: u16, value: u32) -> Result<(), H2Error> {
             // SETTINGS_MAX_FRAME_SIZE.
             return Err(H2Error::protocol(
                 "SETTINGS_MAX_FRAME_SIZE outside 16384..16777215",
+            ));
+        }
+        SETTINGS_NO_RFC7540_PRIORITIES if value > 1 => {
+            return Err(H2Error::protocol(
+                "SETTINGS_NO_RFC7540_PRIORITIES must be 0 or 1",
             ));
         }
         _ => {}

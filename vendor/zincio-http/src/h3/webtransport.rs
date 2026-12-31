@@ -293,11 +293,12 @@ impl Sessions {
         let _known = support.wait_for(Option::is_some).await;
     }
 
-    /// Begins the session of the `CONNECT` stream `id`.
+    /// Begins the session of the `CONNECT` stream `id`. Its streams get `priority`.
     pub(super) fn begin(
         self: &Arc<Self>,
         id: u64,
         version: Version,
+        priority: i32,
     ) -> Result<WebTransport, Refusal> {
         let refusal = if !self.supports(version) {
             Some(Refusal::Unsupported)
@@ -317,6 +318,7 @@ impl Sessions {
         Ok(WebTransport {
             id,
             sessions: Arc::clone(self),
+            priority,
             next_datagram: None,
         })
     }
@@ -447,13 +449,17 @@ impl Sessions {
 pub struct WebTransport {
     id: u64,
     sessions: Arc<Sessions>,
+    /// That of its streams, for the transport.
+    priority: i32,
     next_datagram: Option<transport::ReadingDatagram>,
 }
 
 impl WebTransport {
     /// The next stream that the peer opens.
     pub fn poll_accept(&self, cx: &mut Context<'_>) -> Poll<WebTransportStream> {
-        self.sessions.poll_accept(self.id, cx)
+        let mut stream = ready!(self.sessions.poll_accept(self.id, cx));
+        stream.stream.send().set_priority(self.priority);
+        Poll::Ready(stream)
     }
 
     /// Opens a stream as soon as the peer allows one more.
@@ -467,6 +473,7 @@ impl WebTransport {
     ) -> impl Future<Output = Result<WebTransportStream, TransportError>> + Send + use<> {
         let transport = Arc::clone(&self.sessions.transport);
         let id = self.id;
+        let priority = self.priority;
         async move {
             let (stream, start) = match kind {
                 WebTransportStreamKind::Bidirectional => (
@@ -489,6 +496,7 @@ impl WebTransport {
                 can_send: true,
                 can_receive: kind == WebTransportStreamKind::Bidirectional,
             };
+            stream.stream.send().set_priority(priority);
             poll_fn(|cx| stream.poll_send(cx, &header)).await?;
             Ok(stream)
         }
@@ -778,6 +786,10 @@ impl SendStream for StartedStream {
 
     fn bytes_sent(&self) -> u64 {
         self.stream.bytes_sent()
+    }
+
+    fn set_priority(&mut self, priority: i32) {
+        self.stream.set_priority(priority);
     }
 
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {

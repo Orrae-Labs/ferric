@@ -67,6 +67,9 @@ pub const MAX_SETTINGS_PAYLOAD: u64 = 4096;
 /// DATA and unknown frames can be longer, because they are not buffered.
 pub const MAX_FRAME_PAYLOAD: u64 = 16_777_215;
 
+/// Maximum `PRIORITY_UPDATE` payload in bytes. The known parameters need less than ten.
+const MAX_PRIORITY_PAYLOAD: u64 = 4096;
+
 /// `DATA` frame type (RFC 9114 Section 7.2.1).
 pub(super) const FRAME_DATA: u64 = 0x0;
 /// `HEADERS` frame type (RFC 9114 Section 7.2.2).
@@ -81,6 +84,11 @@ pub(super) const FRAME_PUSH_PROMISE: u64 = 0x5;
 pub(super) const FRAME_GOAWAY: u64 = 0x7;
 /// `MAX_PUSH_ID` frame type (RFC 9114 Section 7.2.7).
 pub(super) const FRAME_MAX_PUSH_ID: u64 = 0xd;
+
+/// `PRIORITY_UPDATE` frame type for a request stream (RFC 9218 Section 7.2).
+pub(super) const FRAME_PRIORITY_UPDATE: u64 = 0xf_0700;
+/// `PRIORITY_UPDATE` frame type for a push stream (RFC 9218 Section 7.2).
+pub(super) const FRAME_PUSH_PRIORITY_UPDATE: u64 = 0xf_0701;
 
 /// `SETTINGS_QPACK_MAX_TABLE_CAPACITY` (RFC 9204 Section 5).
 ///
@@ -205,6 +213,11 @@ pub enum Frame {
     Goaway(u64),
     /// `MAX_PUSH_ID`: the highest push ID the server may use.
     MaxPushId(u64),
+    /// `PRIORITY_UPDATE`: the new priority of the response on a request stream, as a
+    /// Priority Field Value.
+    PriorityUpdate { stream_id: u64, value: Bytes },
+    /// `PRIORITY_UPDATE`: the new priority of a push.
+    PushPriorityUpdate { push_id: u64, value: Bytes },
 }
 
 impl Frame {
@@ -227,6 +240,8 @@ impl Frame {
                 | Self::PushPromise { .. }
                 | Self::Goaway(_)
                 | Self::MaxPushId(_)
+                | Self::PriorityUpdate { .. }
+                | Self::PushPriorityUpdate { .. }
         )
     }
 
@@ -281,8 +296,21 @@ impl Frame {
                 write_varint(varint_size(*push_id) as u64, dst);
                 write_varint(*push_id, dst);
             }
+            Self::PriorityUpdate { stream_id, value } => {
+                encode_priority_update(FRAME_PRIORITY_UPDATE, *stream_id, value, dst);
+            }
+            Self::PushPriorityUpdate { push_id, value } => {
+                encode_priority_update(FRAME_PUSH_PRIORITY_UPDATE, *push_id, value, dst);
+            }
         }
     }
+}
+
+fn encode_priority_update(ty: u64, id: u64, value: &[u8], dst: &mut BytesMut) {
+    write_varint(ty, dst);
+    write_varint((varint_size(id) + value.len()) as u64, dst);
+    write_varint(id, dst);
+    dst.extend_from_slice(value);
 }
 
 /// Errors raised by [`FrameDecoder::next_frame`].
@@ -340,7 +368,7 @@ pub struct FrameDecoder {
     data_left: u64,
     /// How much of the current unknown frame's payload is still to skip.
     skip_left: u64,
-    /// Empty DATA frames and unknown frames since the last
+    /// Empty DATA frames, unknown frames and `PRIORITY_UPDATE` since the last
     /// [`FrameDecoder::take_ignored`].
     ignored: u64,
     /// The largest HEADERS or `PUSH_PROMISE` payload buffered: this endpoint's
@@ -393,8 +421,8 @@ impl FrameDecoder {
         self.len
     }
 
-    /// How many frames have been read since the last call that have no effect:
-    /// empty DATA frames and those of unknown types.
+    /// How many frames have been read since the last call that have no effect, or next to
+    /// none: empty DATA frames, those of unknown types, and `PRIORITY_UPDATE`.
     #[inline]
     pub(super) const fn take_ignored(&mut self) -> u64 {
         std::mem::replace(&mut self.ignored, 0)
@@ -452,6 +480,12 @@ impl FrameDecoder {
                 return Ok(None);
             }
             self.advance(header_len);
+            if matches!(
+                kind,
+                WholeFrame::PriorityUpdate | WholeFrame::PushPriorityUpdate
+            ) {
+                self.ignored += 1;
+            }
             let payload = self.take_bytes(len);
             return kind.parse(payload).map(Some);
         }
@@ -601,6 +635,8 @@ pub(super) enum WholeFrame {
     PushPromise,
     Goaway,
     MaxPushId,
+    PriorityUpdate,
+    PushPriorityUpdate,
 }
 
 impl FrameType {
@@ -615,6 +651,8 @@ impl FrameType {
             FRAME_PUSH_PROMISE => Self::Whole(WholeFrame::PushPromise),
             FRAME_GOAWAY => Self::Whole(WholeFrame::Goaway),
             FRAME_MAX_PUSH_ID => Self::Whole(WholeFrame::MaxPushId),
+            FRAME_PRIORITY_UPDATE => Self::Whole(WholeFrame::PriorityUpdate),
+            FRAME_PUSH_PRIORITY_UPDATE => Self::Whole(WholeFrame::PushPriorityUpdate),
             _ => return None,
         })
     }
@@ -630,6 +668,7 @@ impl WholeFrame {
             Self::Headers | Self::PushPromise => {
                 max_field_section.map_or(MAX_FRAME_PAYLOAD, |max| max.min(MAX_FRAME_PAYLOAD))
             }
+            Self::PriorityUpdate | Self::PushPriorityUpdate => MAX_PRIORITY_PAYLOAD,
             Self::Settings | Self::CancelPush | Self::Goaway | Self::MaxPushId => MAX_FRAME_PAYLOAD,
         };
         if len > max {
@@ -658,6 +697,20 @@ impl WholeFrame {
             }
             Self::Goaway => Frame::Goaway(take_varint(&payload)?),
             Self::MaxPushId => Frame::MaxPushId(take_varint(&payload)?),
+            Self::PriorityUpdate => {
+                let (stream_id, id_len) = parse_varint(&payload).ok_or(FrameError::Frame)?;
+                Frame::PriorityUpdate {
+                    stream_id,
+                    value: payload.slice(id_len..),
+                }
+            }
+            Self::PushPriorityUpdate => {
+                let (push_id, id_len) = parse_varint(&payload).ok_or(FrameError::Frame)?;
+                Frame::PushPriorityUpdate {
+                    push_id,
+                    value: payload.slice(id_len..),
+                }
+            }
         })
     }
 }

@@ -548,7 +548,7 @@ where
             Version::remove_selected(response.headers_mut());
             let id = exchange.stream.lock().stream_id();
             let session = sessions
-                .begin(id, version)
+                .begin(id, version, 0)
                 .map_err(|refusal| match refusal {
                     Refusal::Busy => Cause::SecondSession,
                     Refusal::Unsupported => Cause::NoSessions,
@@ -886,7 +886,11 @@ where
                 Ok(Some(ControlEvent::Goaway { id })) => {
                     self.shared.peer.send_modify(|peer| peer.goaway = Some(id));
                 }
-                Ok(Some(ControlEvent::MaxPushId { .. }) | None) => {}
+                // Only a server gets these two events.
+                Ok(
+                    Some(ControlEvent::MaxPushId { .. } | ControlEvent::PriorityUpdate { .. })
+                    | None,
+                ) => {}
                 Err(error) => return Poll::Ready(error.into()),
             }
         }

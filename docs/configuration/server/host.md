@@ -254,7 +254,7 @@ Ferric takes only a part of a response ahead of an HTTP/2 client that doesn't re
 
 Ferric also closes an HTTP/2 or HTTP/3 connection on which a client cancels too many requests before their responses start: more than 1,000 at once, or more than 33 a second for long. Requests that break the protocol count too. Cancelled downloads don't count, because their responses have started. A browser doesn't reach this limit, but a proxy or CDN in front of Ferric can, if it sends the requests of many users over one connection and passes on their cancellations. The other requests on the connection then fail as well, and the error log has `EnhanceYourCalm` for HTTP/2 or `ExcessiveLoad` for HTTP/3. If this happens, let the proxy spread its requests over more connections, or use HTTP/1.1 to Ferric. The limit can't be changed.
 
-Ferric closes an HTTP/2 or HTTP/3 connection on which a client sends many frames that have no effect, such as unknown frames, `PRIORITY`, empty `DATA`, or `RST_STREAM` for requests that have ended. Clients can send them with each request and response. The limit is meant for floods and can't be changed.
+Ferric closes an HTTP/2 or HTTP/3 connection on which a client sends many frames that have no effect or next to none, such as unknown frames, `PRIORITY`, `PRIORITY_UPDATE`, empty `DATA`, or `RST_STREAM` for requests that have ended. Clients can send them with each request and response. The limit is meant for floods and can't be changed.
 
 `h2_max_frame_size` limits the frames that a client may send. Ferric closes a connection that sends a larger one.
 
@@ -263,6 +263,31 @@ Enabling HTTP/3 also starts a QUIC listener on the same port. While it runs, Fer
 A [reload](/docs/configuration/fundamentals/syntax#hot-reload) can turn HTTP/3 on or off for a port that is in use, for example when you change `protocols` or add `tls`. After HTTP/3 is turned off, Ferric refuses new HTTP/3 connections at once. It frees the UDP port when the requests in progress over HTTP/3 have ended.
 
 Over HTTP/3, a client can have 100 requests open on one connection. At most 512 KiB of each request wait in memory until Ferric reads them, so one connection can take about 50 MiB if nobody reads its uploads, for example while they wait for a busy backend. The [`timeout`](#timeout) ends such requests and frees their memory, so don't disable it. A WebSocket or another tunnel is one of the 100 requests too, but `timeout` doesn't end it. The `tunnel_timeout` of the proxy does if nothing gets through. Ferric doesn't limit how many connections a client opens, and each can take this much. Uploads that wait don't stop other requests. A single upload gets at most 512 KiB through in each round trip: about 40 Mbit/s with a latency of 100 ms, and 200 Mbit/s with 20 ms. These limits can't be changed. For faster uploads over long distances, use HTTP/2 with a higher `h2_initial_window_size`.
+
+#### Request priorities
+
+Over HTTP/2 and HTTP/3, Ferric sends the responses of a connection in the order that the client asks for (RFC 9218). Browsers ask for style sheets before images, for example. A priority has two parts:
+
+- The urgency `u`, from `0`, which goes first, to `7`. The default is `3`.
+- `i` for a response that the client can use in parts. Such responses share the connection with others of the same urgency. Others go one after the other, in the order of their requests.
+
+The client sends the priority in the `Priority` header of the request, and can change it with a `PRIORITY_UPDATE` frame. The `Priority` header of the response, from a backend or from the [`header`](/docs/configuration/content/headers) directive, overrides the parts that it names. This example lets the main image of a page go before the other images:
+
+```ferric
+example.com {
+    location /images/hero.avif {
+        header Priority "u=1"
+    }
+}
+```
+
+There are three exceptions to the order:
+
+- Every eighth frame goes to the response that has waited the longest, so that none of them stands still.
+- Ferric ignores the `Priority` header of requests with a `Forwarded`, `X-Forwarded-For` or `Via` header, which then share the connection evenly. They come from a proxy, and may belong to different users. A `PRIORITY_UPDATE` frame of the proxy and the `Priority` header of the response still count.
+- As long as a client has sent no priority on a connection, its requests share the connection evenly. RFC 9218 recommends one after the other, but such a client probably doesn't expect that.
+
+Ferric ignores the older priorities of RFC 7540, and tells HTTP/2 clients so. Priorities have no effect over HTTP/1.1. They only change the order of the data that Ferric has ready, not that of the requests to a backend.
 
 ### `url_sanitize`
 

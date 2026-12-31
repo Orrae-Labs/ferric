@@ -392,6 +392,11 @@ impl RequestStream {
         }
     }
 
+    /// Lets the data of streams with a higher priority go first.
+    pub(super) fn set_priority(&mut self, priority: i32) {
+        self.stream.set_priority(priority);
+    }
+
     /// Builds the request and notes how much content it announces.
     #[inline]
     fn accept_request(&mut self, headers: Vec<Header>) -> Result<Option<Request<()>>, StreamError> {
@@ -921,7 +926,8 @@ impl RequestStream {
     fn poll_frame(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Frame>, StreamError>> {
         loop {
             // RFC 9114 Sections 7.2.3-7.2.7: control-plane frames (CANCEL_PUSH,
-            // SETTINGS, PUSH_PROMISE, GOAWAY, MAX_PUSH_ID) MUST NOT appear on a
+            // SETTINGS, PUSH_PROMISE, GOAWAY, MAX_PUSH_ID, and PRIORITY_UPDATE of
+            // RFC 9218 Section 7.2) MUST NOT appear on a
             // request stream and are H3_FRAME_UNEXPECTED, even when malformed,
             // so reject them at the type level before the decoder parses them.
             // Only a client may get a PUSH_PROMISE, and this one allows no push.
@@ -934,7 +940,9 @@ impl RequestStream {
                     | WholeFrame::Settings
                     | WholeFrame::PushPromise
                     | WholeFrame::Goaway
-                    | WholeFrame::MaxPushId,
+                    | WholeFrame::MaxPushId
+                    | WholeFrame::PriorityUpdate
+                    | WholeFrame::PushPriorityUpdate,
                 )) => return Poll::Ready(Err(StreamError::FrameUnexpected)),
                 Some(FrameType::Data | FrameType::Whole(WholeFrame::Headers)) | None => {}
             }

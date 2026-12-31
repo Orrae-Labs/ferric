@@ -292,6 +292,14 @@ fn control_frames_on_request_stream_are_frame_unexpected() {
         Frame::Goaway(0),
         Frame::MaxPushId(3),
         Frame::CancelPush(0),
+        Frame::PriorityUpdate {
+            stream_id: 0,
+            value: Bytes::new(),
+        },
+        Frame::PushPriorityUpdate {
+            push_id: 0,
+            value: Bytes::new(),
+        },
     ] {
         let shared = shared_with_encoder();
         let mut wire = BytesMut::new();

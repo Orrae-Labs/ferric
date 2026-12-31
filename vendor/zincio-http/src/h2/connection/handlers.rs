@@ -1,13 +1,13 @@
 use std::time::Instant;
 
 use super::{
-    Arc, AtomicBool, Body, Bytes, CancellationToken, ClosedStream, ConnBody, Connection,
+    Arc, AtomicBool, Body, Bytes, CancellationToken, Candidate, ClosedStream, ConnBody, Connection,
     ConnectionOptions, DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_MAX_FRAME_SIZE, EarlyHints,
     FIELD_BLOCK_ROOM, FieldBlock, Future, GracefulShutdown, H2Body, HpackError, HpackHeader,
-    IGNORED_PER_REQUEST, Incoming, MAX_FRAME_SIZE_LIMIT, OpenFieldBlock, Outgoing, ParsedRequest,
-    Pin, Poll, Reason, Request, RequestLink, Response, SHUTDOWN_PING, SHUTDOWN_PING_TIMEOUT,
-    STALL_CHECKS, SendQueue, StatusCode, StreamDriver, StreamEntry, StreamMsg, ToConnection,
-    body_channel, e2io, octets, sanitize_response,
+    IGNORED_PER_REQUEST, Incoming, MAX_FRAME_SIZE_LIMIT, OUTPUT_LIMIT, OpenFieldBlock, Outgoing,
+    ParsedRequest, Pin, Poll, Priority, Reason, Request, RequestLink, Response, SHUTDOWN_PING,
+    SHUTDOWN_PING_TIMEOUT, STALL_CHECKS, SendQueue, StatusCode, StreamDriver, StreamEntry,
+    StreamMsg, ToConnection, body_channel, e2io, octets, sanitize_response,
 };
 use crate::content::complete_content_length;
 use crate::h2::stream::{
@@ -171,6 +171,10 @@ where
             return;
         }
         self.highest_stream_id = stream_id;
+        // The client can't open those below it any more (RFC 9113 Section 5.1.1).
+        self.client_priorities
+            .early
+            .retain(|id, _| *id >= stream_id);
         let closed = if end_stream {
             ClosedStream::Finished
         } else {
@@ -282,6 +286,13 @@ where
         entry.send_window = i64::from(self.peer.initial_window_size);
         entry.content_length = parsed.content_length;
         entry.remote_ended = end_stream;
+        let priority = Priority::of_request(&parsed.headers, &mut self.client_priorities.are_used);
+        entry.priority = self
+            .client_priorities
+            .early
+            .remove(&stream_id)
+            .unwrap_or(priority);
+        entry.last_turn = self.schedule.turns.now();
         if parsed.is_connect {
             entry.kind = StreamKind::Connect;
         }
@@ -568,12 +579,7 @@ where
     }
 
     #[inline]
-    /// Returns whether the streams' send windows grew.
-    pub(in crate::h2) fn apply_peer_settings(
-        &mut self,
-        settings: &[crate::h2::codec::Setting],
-    ) -> bool {
-        let mut raised = false;
+    pub(in crate::h2) fn apply_peer_settings(&mut self, settings: &[crate::h2::codec::Setting]) {
         for setting in settings {
             match setting.id {
                 0x01 => {
@@ -596,7 +602,6 @@ where
                     if overflow {
                         self.goaway(Reason::FlowControlError, b"initial window overflow");
                     }
-                    raised |= delta > 0;
                 }
                 0x05 => {
                     // SETTINGS_MAX_FRAME_SIZE: bounds-checked, since the
@@ -605,7 +610,7 @@ where
                     let max_frame_size = setting.value as usize;
                     if !(DEFAULT_MAX_FRAME_SIZE..=MAX_FRAME_SIZE_LIMIT).contains(&max_frame_size) {
                         self.goaway(Reason::ProtocolError, b"invalid SETTINGS_MAX_FRAME_SIZE");
-                        return false;
+                        return;
                     }
                     self.peer.max_frame_size = max_frame_size;
                     self.writer.max_frame_size = max_frame_size;
@@ -614,7 +619,6 @@ where
                 _ => {}
             }
         }
-        raised
     }
 
     /// Queues a GOAWAY frame; the connection closes after it flushes.
@@ -756,8 +760,17 @@ where
     /// as long as its ends like.
     pub(in crate::h2) fn reset_stalled_streams(&mut self) {
         let mut stalled = Vec::new();
+        let turn = self.schedule.turns.now();
+        let connection_goes_on = self.schedule.turn_of_stall_check.replace(turn) != Some(turn);
         for (id, entry) in &mut self.streams {
             match entry.kind {
+                // It waits for its turn, not for the peer, which opens the window of the
+                // connection again and again.
+                _ if entry.can_send(self.conn_window)
+                    || connection_goes_on && entry.send_window > 0 =>
+                {
+                    entry.stalled_checks = 0;
+                }
                 StreamKind::Request | StreamKind::Connect if !entry.pending.is_empty() => {
                     entry.stalled_checks += 1;
                     if entry.stalled_checks > STALL_CHECKS {
@@ -789,7 +802,6 @@ where
                 return;
             }
             self.conn_window += inc;
-            self.drain_pending();
         } else {
             let Some(entry) = self.streams.get_mut(&stream_id) else {
                 // WINDOW_UPDATE on an idle stream is a connection
@@ -805,7 +817,6 @@ where
                 return;
             }
             entry.send_window += inc;
-            self.pump_stream(stream_id);
         }
     }
 
@@ -848,6 +859,7 @@ where
         let length = i64::from(octets(chunk.len()));
         self.conn_window -= length;
         entry.send_window -= length;
+        entry.last_turn = self.schedule.turns.now();
         if length > 0 {
             entry.stalled_checks = 0;
             entry.queue.remove(chunk.len());
@@ -890,37 +902,89 @@ where
             .write_field_block(&mut self.out, stream_id, true, &self.frame_buffer);
     }
 
-    /// Sends what is queued for one stream, until the window is used up or the
-    /// queue is empty.
-    #[inline]
-    pub(in crate::h2) fn pump_stream(&mut self, stream_id: u32) {
-        while self.send_queued_frame(stream_id) {}
-    }
-
-    /// Sends what the streams have queued, after the window of the connection
-    /// or of all streams opened up. They take turns with one frame each, so a
-    /// large response doesn't hold up the small ones.
-    #[inline]
-    pub(in crate::h2) fn drain_pending(&mut self) {
-        let mut ids = std::mem::take(&mut self.drain_ids);
-        ids.clear();
-        ids.extend(
+    /// Sends what the streams have queued, in the order of their priorities, up to
+    /// [`OUTPUT_LIMIT`]. More urgent data may come while that is written.
+    pub(in crate::h2) fn send_queued(&mut self) {
+        let mut candidates = std::mem::take(&mut self.schedule.candidates);
+        candidates.clear();
+        candidates.extend(
             self.streams
                 .iter()
-                .filter(|(_, entry)| !entry.pending.is_empty())
-                .map(|(id, _)| *id),
+                .filter(|(_, entry)| entry.can_send(self.conn_window))
+                .map(|(id, entry)| Candidate {
+                    stream_id: *id,
+                    priority: entry.priority,
+                    last_turn: entry.last_turn,
+                }),
         );
-        while !ids.is_empty() {
-            ids.retain(|id| self.send_queued_frame(*id));
+        while self.out.len() < OUTPUT_LIMIT {
+            let next = self.schedule.turns.next(&candidates);
+            let Some((index, candidate)) =
+                next.and_then(|index| Some((index, candidates.get_mut(index)?)))
+            else {
+                break;
+            };
+            // Another one may have used up the window.
+            let can_send = self
+                .streams
+                .get(&candidate.stream_id)
+                .is_some_and(|entry| entry.can_send(self.conn_window));
+            if !can_send {
+                candidates.swap_remove(index);
+                continue;
+            }
+            self.schedule.turns.advance();
+            candidate.last_turn = self.schedule.turns.now();
+            if !self.send_queued_frame(candidate.stream_id) {
+                candidates.swap_remove(index);
+            }
         }
-        self.drain_ids = ids;
+        self.schedule.has_more = !candidates.is_empty();
+        self.schedule.candidates = candidates;
+    }
+
+    /// A `PRIORITY_UPDATE` frame (RFC 9218 Section 7.1). It overrides the headers of
+    /// the request, and those of a response that has begun. A malformed value has no
+    /// effect.
+    pub(super) fn handle_priority_update(&mut self, stream_id: u32, value: &[u8]) {
+        if stream_id.is_multiple_of(2) {
+            self.goaway(Reason::ProtocolError, b"priority of an idle push stream");
+            return;
+        }
+        let Some(priority) = Priority::parse(value) else {
+            return;
+        };
+        self.client_priorities.are_used = true;
+        if let Some(entry) = self.streams.get_mut(&stream_id) {
+            entry.priority = priority;
+            return;
+        }
+        if !self.is_idle(stream_id) {
+            return;
+        }
+        // Requests that have ended or were refused don't count any more.
+        let is_open = |entry: &&StreamEntry| !(entry.local_ended && entry.remote_ended);
+        let open = self.streams.values().filter(is_open).count();
+        let early = self.client_priorities.early.keys();
+        let early = early.filter(|id| **id > self.highest_stream_id).count();
+        let requests = open.saturating_add(early);
+        if requests as u64 >= u64::from(self.opts.max_concurrent_streams)
+            && !self.client_priorities.early.contains_key(&stream_id)
+        {
+            // The client may not know our limit yet.
+            if self.settings_acked {
+                self.goaway(Reason::ProtocolError, b"priorities of too many streams");
+            }
+            return;
+        }
+        self.client_priorities.early.insert(stream_id, priority);
     }
 
     /// Drains every stream task's outbound channel, turning messages
     /// into frames. Called after each read and whenever a wake fires.
-    /// Uses reused scratch buffers so the steady state allocates nothing;
-    /// cross-stream order was never defined (tasks run concurrently), but
-    /// each stream's FIFO order is preserved.
+    /// Uses reused scratch buffers so the steady state allocates nothing.
+    /// Each stream's FIFO order is preserved; heads of responses go at once, and
+    /// their content in the order of [`Connection::send_queued`].
     ///
     /// Flow-control backpressure (RFC 9113 Section 6.9): when a stream
     /// still has queued DATA that the peer's window could not absorb
@@ -930,7 +994,7 @@ where
     /// resetting a slow consumer (notably hyper clients fetching large
     /// static files through a proxy, where `WINDOW_UPDATEs` arrive later
     /// than the file chunks). The queued DATA is flushed by a later
-    /// `WINDOW_UPDATE` via `drain_pending`; only then is the channel
+    /// `WINDOW_UPDATE` via `send_queued`; only then is the channel
     /// drained again.
     #[inline]
     pub(in crate::h2) fn drain_outbound(&mut self) {
@@ -943,6 +1007,7 @@ where
             }
         }
         let mut msgs = std::mem::take(&mut self.outbound_msgs);
+        let mut has_waiting_messages = false;
         for stream_id in &ids {
             // Leave flow-control-blocked streams in their channels so the
             // producer blocks (backpressure) instead of growing
@@ -952,6 +1017,7 @@ where
                 .get(stream_id)
                 .is_some_and(|e| !e.pending.is_empty())
             {
+                has_waiting_messages = true;
                 continue;
             }
             let drained = match self.streams.get_mut(stream_id) {
@@ -993,6 +1059,14 @@ where
         self.outbound_ids = ids;
         // `msgs` was fully drained above: empty, capacity kept.
         self.outbound_msgs = msgs;
+        self.send_queued();
+        // Nothing else tells of the messages of a stream that has just sent all of
+        // its data.
+        self.schedule.has_more |= has_waiting_messages
+            && self
+                .streams
+                .values()
+                .any(|entry| entry.pending.is_empty() && !entry.msg_rx.is_empty());
     }
 
     /// One response-side message from a stream task.
@@ -1016,6 +1090,7 @@ where
                         }
                         entry.local_ended = end_stream;
                         entry.response_started = true;
+                        entry.priority = entry.priority.with_response(&parts.headers);
                         if matches!(entry.kind, StreamKind::Connect) && parts.status.is_success() {
                             entry.kind = StreamKind::Tunnel;
                         }
@@ -1043,20 +1118,28 @@ where
                 // of large files.
                 entry.response_started = true;
                 entry.pending.push_back(Outgoing::Data { data, end_stream });
-                self.pump_stream(stream_id);
             }
             StreamMsg::Trailers { trailers } => {
                 let Some(entry) = self.streams.get_mut(&stream_id) else {
                     return;
                 };
-                if entry.local_ended {
+                // Nothing comes after END_STREAM.
+                let has_end = matches!(
+                    entry.pending.back(),
+                    Some(Outgoing::Data {
+                        end_stream: true,
+                        ..
+                    })
+                );
+                if entry.local_ended || has_end {
                     return;
                 }
                 entry.response_started = true;
                 entry.pending.push_back(Outgoing::Trailers(trailers));
-                self.pump_stream(stream_id);
             }
             StreamMsg::Reset { error_code, .. } => {
+                // The peer still gets what came before, as far as its windows allow.
+                while self.send_queued_frame(stream_id) {}
                 let reason_name = Reason::from_code(error_code)
                     .map_or_else(|| "Unknown".to_string(), |reason| format!("{reason:?}"));
                 self.report_stream_error(
@@ -1072,7 +1155,7 @@ where
                 // already sent (END_STREAM flushed), tear down now.
                 // Otherwise flow control left DATA queued in
                 // `pending`; keep the stream alive so a later
-                // WINDOW_UPDATE (via `drain_pending`) can flush it.
+                // WINDOW_UPDATE (via `send_queued`) can flush it.
                 let Some(entry) = self.streams.get_mut(&stream_id) else {
                     return;
                 };

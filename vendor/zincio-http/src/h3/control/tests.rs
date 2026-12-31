@@ -728,3 +728,48 @@ fn a_goaway_with_a_higher_id_is_an_id_error() {
         assert_eq!(error.map(|error| error.h3_code()), code, "{ids:?}");
     }
 }
+
+// Requirement: a PRIORITY_UPDATE comes from the client and names a request stream (RFC
+// 9218 Section 7.2). This server has promised no push that it could name.
+#[test]
+fn priority_updates_name_a_request() {
+    let update = |stream_id| Frame::PriorityUpdate {
+        stream_id,
+        value: Bytes::from_static(b"u=1"),
+    };
+    let push = Frame::PushPriorityUpdate {
+        push_id: 0,
+        value: Bytes::from_static(b"u=1"),
+    };
+    let oversized = Frame::PriorityUpdate {
+        stream_id: 0,
+        value: Bytes::from(vec![b' '; 5000]),
+    };
+    let cases = [
+        (Role::Server, update(8), None),
+        (Role::Server, update(2), Some(0x0108)),
+        (Role::Server, update(3), Some(0x0108)),
+        (Role::Server, push.clone(), Some(0x0108)),
+        (Role::Server, oversized, Some(0x0107)),
+        (Role::Client, update(8), Some(0x0105)),
+        (Role::Client, push, Some(0x0105)),
+    ];
+    for (role, frame, code) in cases {
+        let mut plane = ControlStreams::new(role, LocalSettings::default());
+        let mut conn = MockConn::new();
+        let peer = MockStream::new(conn.log.clone());
+        let settings = settings_frame(&LocalSettings::default().to_frame());
+        peer.feed(&control_wire(&[settings, frame.clone()]));
+        conn.peer_unis.push_back(Box::new(peer));
+        match drain_events(&mut plane, &mut conn) {
+            Ok(events) => {
+                assert_eq!(code, None, "{frame:?}");
+                assert!(matches!(
+                    &events[1],
+                    ControlEvent::PriorityUpdate { id: 8, value } if value == "u=1"
+                ));
+            }
+            Err(error) => assert_eq!(Some(error.h3_code()), code, "{role:?} {frame:?}"),
+        }
+    }
+}

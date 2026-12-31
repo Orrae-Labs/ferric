@@ -99,6 +99,8 @@ mod h2;
 #[cfg(feature = "h3")]
 mod h3;
 mod incoming;
+#[cfg(any(feature = "h2", feature = "h3"))]
+mod priority;
 mod rejection;
 #[expect(
     clippy::redundant_pub_crate,

@@ -3,6 +3,8 @@
     reason = "each test looks for one case, and fails on or skips every other"
 )]
 
+mod priorities;
+
 use super::*;
 use crate::h2::codec::Setting;
 use crate::h2::error::Reason;
@@ -1939,6 +1941,7 @@ fn responding_connection(window: i64) -> Connection<tokio::io::DuplexStream> {
 /// Takes what the connection has written: the octets of DATA, and whether the
 /// stream was ended.
 fn sent(conn: &mut Connection<tokio::io::DuplexStream>) -> (usize, bool) {
+    conn.send_queued();
     let frames = decode_frames(&std::mem::take(&mut conn.out));
     let mut octets = 0;
     let mut ended = false;
@@ -1969,6 +1972,7 @@ fn respond(conn: &mut Connection<tokio::io::DuplexStream>, message: StreamMsg) {
         entry.queue.add(data.len());
     }
     conn.handle_stream_msg(1, message);
+    conn.send_queued();
 }
 
 fn response_data(length: usize, end_stream: bool) -> StreamMsg {

@@ -15,6 +15,7 @@ mod date;
 mod error;
 mod frame;
 mod options;
+mod priorities;
 pub mod qpack;
 #[cfg(feature = "h3-quinn")]
 pub mod quinn;
@@ -40,6 +41,7 @@ pub use webtransport::{
 };
 
 use std::{
+    cell::RefCell,
     ops::ControlFlow,
     pin::Pin,
     rc::Rc,
@@ -67,6 +69,7 @@ use crate::{
     h3::{
         control::{ControlEvent, ControlStreams},
         date::DateCache,
+        priorities::{Priorities, RequestPriority},
         stream::{RequestStream, SharedCodecs, StreamError},
         webtransport::{Refusal, Sessions, StartedStream, Version},
     },
@@ -538,12 +541,14 @@ struct RequestContext<F> {
     write_timeout: Option<std::time::Duration>,
     /// The WebTransport sessions, if they are allowed.
     sessions: Option<Arc<Sessions>>,
+    priorities: Rc<RefCell<Priorities>>,
 }
 
 /// One accepted request stream, driven to its end by its own task.
 struct Exchange<F> {
     stream: SharedRequest,
     stream_id: u64,
+    priority: RequestPriority,
     context: Rc<RequestContext<F>>,
 }
 
@@ -610,13 +615,17 @@ impl<F> Exchange<F> {
         stream: Box<dyn transport::BidiStream>,
         shared: Arc<SharedCodecs>,
         enable_connect: bool,
+        priority: RequestPriority,
         context: Rc<RequestContext<F>>,
     ) -> Self {
         let stream_id = stream.id();
         let stream = RequestStream::new(stream, shared, enable_connect);
+        let stream = Arc::new(parking_lot::Mutex::new(stream));
+        priority.attach(&stream);
         Self {
-            stream: Arc::new(parking_lot::Mutex::new(stream)),
+            stream,
             stream_id,
+            priority,
             context,
         }
     }
@@ -679,6 +688,7 @@ impl<F> Exchange<F> {
     async fn begin_session(
         &self,
         request: &mut Request<()>,
+        priority: i32,
         cancellation: &mut Cancellation<'_>,
     ) -> ControlFlow<(), Option<Version>> {
         let Some(sessions) = &self.context.sessions else {
@@ -702,7 +712,7 @@ impl<F> Exchange<F> {
         } else {
             settings.await;
         }
-        match sessions.begin(self.stream_id, version) {
+        match sessions.begin(self.stream_id, version, priority) {
             Ok(session) => {
                 request
                     .extensions_mut()
@@ -898,7 +908,10 @@ where
         let Some(mut request) = self.read_request(&mut cancellation).await else {
             return;
         };
-        let session = self.begin_session(&mut request, &mut cancellation).await;
+        let priority = self.priority.begin(request.headers());
+        let session = self
+            .begin_session(&mut request, priority, &mut cancellation)
+            .await;
         let ControlFlow::Continue(session) = session else {
             return;
         };
@@ -1010,6 +1023,7 @@ where
         {
             version.select(&mut head.headers);
         }
+        self.priority.respond(&head.headers);
         send_response(&self.stream, status, &head.headers)
             .await
             .map_err(ResponseError::Write)?;
@@ -1361,6 +1375,9 @@ where
                 // 5.2). The client is about to leave, so this end shuts down
                 // too, and rejects later requests so that it can retry them.
                 Poll::Ready(Ok(Some(ControlEvent::Goaway { .. }))) => self.shut_down(Ok(())),
+                Poll::Ready(Ok(Some(ControlEvent::PriorityUpdate { id, value }))) => {
+                    self.context.priorities.borrow_mut().update(id, &value);
+                }
                 Poll::Ready(Ok(
                     Some(ControlEvent::Settings(_) | ControlEvent::MaxPushId { .. }) | None,
                 )) => {}
@@ -1460,6 +1477,7 @@ where
                 stream,
                 Arc::clone(&self.shared),
                 self.enable_connect,
+                RequestPriority::new(id, Rc::clone(&self.context.priorities)),
                 Rc::clone(&self.context),
             );
             zincio::spawn(async move {
@@ -1481,6 +1499,7 @@ where
         let (end_tx, end_rx) = oneshot::async_channel();
         self.ongoing.push(end_rx);
         let context = Rc::clone(&self.context);
+        let priority = RequestPriority::new(stream.id(), Rc::clone(&context.priorities));
         let shared = Arc::clone(&self.shared);
         let enable_connect = self.enable_connect;
         zincio::spawn(async move {
@@ -1498,7 +1517,8 @@ where
                 sessions.add_bidi(stream, unread, false);
                 return;
             }
-            let exchange = Exchange::new(Box::new(stream), shared, enable_connect, context);
+            let exchange =
+                Exchange::new(Box::new(stream), shared, enable_connect, priority, context);
             if is_too_late {
                 exchange.reject(H3_REQUEST_REJECTED).await;
             } else if is_request.is_none() {
@@ -1627,6 +1647,7 @@ where
             header_read_timeout: options.header_read_timeout,
             write_timeout: options.write_timeout,
             sessions: None,
+            priorities: Rc::default(),
         };
         let mut driver = Driver::new(conn, &options, cancel_token, context);
         match std::future::poll_fn(|cx| driver.poll_start(cx)).await {

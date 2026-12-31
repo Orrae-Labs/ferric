@@ -27,7 +27,8 @@
 //! a second SETTINGS or any `DATA/HEADERS/PUSH_PROMISE` on the control
 //! stream is `H3_FRAME_UNEXPECTED`; a `CANCEL_PUSH` for a push this endpoint
 //! never promised or allowed is `H3_ID_ERROR`; a reduced `MAX_PUSH_ID` is
-//! `H3_ID_ERROR`, and any from a server is `H3_FRAME_UNEXPECTED`;
+//! `H3_ID_ERROR`, and any from a server is `H3_FRAME_UNEXPECTED`; the same goes for a
+//! `PRIORITY_UPDATE` that names no request stream (RFC 9218 Section 7.2);
 //! the peer closing any critical stream, also with a reset, or refusing one of
 //! ours is `H3_CLOSED_CRITICAL_STREAM`.
 //!
@@ -203,6 +204,8 @@ pub(super) enum ControlEvent {
     Goaway { id: u64 },
     /// The peer's `MAX_PUSH_ID` (client to server; a server never sends it).
     MaxPushId { id: u64 },
+    /// The client's `PRIORITY_UPDATE` for a request stream, with a Priority Field Value.
+    PriorityUpdate { id: u64, value: Bytes },
 }
 
 /// The peer's control stream plus its frame decoder.
@@ -804,7 +807,12 @@ impl ControlStreams {
                 self.events.push_back(ControlEvent::Goaway { id });
             }
             // RFC 9114 Section 7.2.7: a server must not send it.
-            Frame::MaxPushId(_) if self.role == Role::Client => {
+            // For the second one: RFC 9218 Section 7.2.
+            Frame::MaxPushId(_)
+            | Frame::PriorityUpdate { .. }
+            | Frame::PushPriorityUpdate { .. }
+                if self.role == Role::Client =>
+            {
                 return Err(ControlError::FrameUnexpected);
             }
             Frame::MaxPushId(id) => {
@@ -818,6 +826,17 @@ impl ControlStreams {
                 self.max_push_id = Some(id);
                 self.events.push_back(ControlEvent::MaxPushId { id });
             }
+            Frame::PriorityUpdate { stream_id, value } => {
+                if !is_request_stream(stream_id) {
+                    return Err(ControlError::Id);
+                }
+                self.events.push_back(ControlEvent::PriorityUpdate {
+                    id: stream_id,
+                    value,
+                });
+            }
+            // This server has promised no push.
+            Frame::PushPriorityUpdate { .. } => return Err(ControlError::Id),
             Frame::CancelPush(_push_id) => {
                 // RFC 9114 Section 7.2.3: a server that never sends
                 // PUSH_PROMISE treats any CANCEL_PUSH as referencing a

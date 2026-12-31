@@ -279,6 +279,12 @@ impl Send {
     }
 
     #[inline]
+    fn set_priority(&self, priority: i32) {
+        // Fails only on a stream that has ended.
+        let _already_ended = self.stream.set_priority(priority);
+    }
+
+    #[inline]
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {
         let stopped = self
             .stopped_future
@@ -397,6 +403,11 @@ impl SendStreamTrait for BidiStream {
     }
 
     #[inline]
+    fn set_priority(&mut self, priority: i32) {
+        self.send.set_priority(priority);
+    }
+
+    #[inline]
     fn poll_finish(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), TransportError>> {
         self.send.poll_finish(cx)
     }
@@ -483,6 +494,14 @@ impl SendStreamTrait for UniStream {
         match self {
             Self::Send(send) => send.bytes_sent,
             Self::Recv(_) => 0,
+        }
+    }
+
+    #[inline]
+    fn set_priority(&mut self, priority: i32) {
+        match self {
+            Self::Send(send) => send.set_priority(priority),
+            Self::Recv(_) => {}
         }
     }
 

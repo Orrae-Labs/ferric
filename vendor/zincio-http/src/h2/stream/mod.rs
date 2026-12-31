@@ -44,6 +44,7 @@ use crate::Protocol;
 use crate::channel::SendSlot;
 use crate::early_hints::{Interim, InterimReceiver, RequestLink};
 use crate::field::{expects_continue, has_outer_whitespace};
+use crate::priority::Priority;
 use recv::{BodyEvent, BodyReader, BodySender};
 use send::{SendQueue, ToConnection};
 
@@ -164,6 +165,9 @@ pub(super) struct StreamEntry {
     /// At how many checks in a row `pending` waited, with nothing sent in
     /// the meantime.
     pub(super) stalled_checks: u32,
+    pub(super) priority: Priority,
+    /// When it sent its last DATA frame, or was opened.
+    pub(super) last_turn: u64,
 }
 
 impl StreamEntry {
@@ -188,7 +192,23 @@ impl StreamEntry {
             queue,
             kind: StreamKind::Request,
             stalled_checks: 0,
+            priority: Priority::SHARED,
+            last_turn: 0,
         }
+    }
+
+    /// Whether the front of `pending` can go now, with this window of the connection.
+    #[inline]
+    pub(super) fn can_send(&self, connection_window: i64) -> bool {
+        let is_open = match self.pending.front() {
+            // An empty frame is not flow controlled (RFC 9113 Section 6.9.1).
+            Some(Outgoing::Data { data, .. }) => {
+                data.is_empty() || connection_window.min(self.send_window) > 0
+            }
+            Some(Outgoing::Trailers(_)) => true,
+            None => false,
+        };
+        is_open && !self.local_ended
     }
 }
 

@@ -34,7 +34,8 @@ use tokio_util::sync::CancellationToken;
 use super::codec::{
     CLIENT_PREFACE, DEFAULT_CONNECTION_WINDOW_SIZE, DEFAULT_INITIAL_WINDOW_SIZE,
     DEFAULT_MAX_FRAME_SIZE, DEFAULT_MAX_HEADER_LIST_SIZE, Frame, FrameDecoder, FrameWriter,
-    INITIAL_MAX_FRAME_SIZE_SETTING, MAX_FRAME_SIZE_LIMIT, MIN_CONNECTION_RECEIVE_WINDOW, Setting,
+    INITIAL_MAX_FRAME_SIZE_SETTING, MAX_FRAME_SIZE_LIMIT, MIN_CONNECTION_RECEIVE_WINDOW,
+    SETTINGS_NO_RFC7540_PRIORITIES, Setting,
 };
 use super::date::DateCache;
 use super::error::Reason;
@@ -60,6 +61,10 @@ pub(super) const DEFAULT_STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(30
 /// by one such part.
 const STALL_CHECKS: u32 = 10;
 
+/// How much is written before the connection looks again at what comes in and what is
+/// most urgent.
+const OUTPUT_LIMIT: usize = 64 * 1024;
+
 /// How long the client has to answer the PING of a graceful shutdown. A request
 /// that takes longer to arrive is not served.
 const SHUTDOWN_PING_TIMEOUT: Duration = Duration::from_secs(1);
@@ -73,6 +78,8 @@ use super::stream::send::{ConnectionQueue, SendQueue, ToConnection};
 use super::stream::{H2Body, Outgoing, ParsedRequest, StreamDriver, StreamEntry, StreamMsg};
 use crate::Incoming;
 use crate::early_hints::{EarlyHints, RequestLink};
+use crate::priority::Priority;
+use schedule::{Candidate, ClientPriorities, Schedule};
 
 /// Per-connection behavior options.
 #[derive(Debug, Clone, Copy)]
@@ -300,10 +307,9 @@ pub struct Connection<Io> {
     /// Maximum number of frames a single header field block may span before
     /// it is treated as a CONTINUATION flood (CVE-2024-27919).
     max_continuation_frames: usize,
-    /// Scratch buffer reused by [`Connection::drain_pending`] to
-    /// snapshot stream ids before pumping (avoids a per-call
-    /// allocation).
-    drain_ids: Vec<u32>,
+    /// Which stream sends next.
+    schedule: Schedule,
+    client_priorities: ClientPriorities,
     /// Scratch buffers reused by [`Connection::drain_outbound`]: the ids
     /// with pending messages and the drained messages themselves.
     /// Restored (empty, capacity kept) after each drain, so the steady
@@ -392,7 +398,8 @@ where
             wake_rx,
             open_block: None,
             max_continuation_frames: 16,
-            drain_ids: Vec::new(),
+            schedule: Schedule::default(),
+            client_priorities: ClientPriorities::default(),
             outbound_ids: Vec::new(),
             outbound_msgs: Vec::new(),
             highest_stream_id: 0,
@@ -644,6 +651,7 @@ where
                 .as_mut()
                 .and_then(|open| open.timeout.as_mut());
             let mut block_timed_out = Elapsed(block_timeout).fuse();
+            let mut has_more = ReadyIf(self.schedule.has_more).fuse();
 
             futures_util::select! {
                 () = block_timed_out => {
@@ -679,6 +687,11 @@ where
                     // But first, drain the wake notifications to prevent busy looping
                     let _drained = wake_rx.drain_into(&mut wake_rx_drain);
                     wake_rx_drain.clear();
+                    self.drain_outbound();
+                    self.flush().await?;
+                }
+                // In between, a request or a priority may have come that goes first.
+                () = has_more => {
                     self.drain_outbound();
                     self.flush().await?;
                 }
@@ -752,6 +765,10 @@ where
                 Setting {
                     id: 0x08,
                     value: u32::from(self.opts.enable_connect_protocol),
+                },
+                Setting {
+                    id: SETTINGS_NO_RFC7540_PRIORITIES,
+                    value: 1,
                 },
             ],
         );
@@ -863,14 +880,10 @@ where
                     ack: false,
                     settings,
                 } => {
-                    let raised = self.apply_peer_settings(&settings);
+                    // DATA that a larger window lets go comes after the ACK, from
+                    // which the peer counts the new window.
+                    self.apply_peer_settings(&settings);
                     self.writer.write_settings_ack(&mut self.out);
-                    if raised {
-                        // DATA queued on the smaller windows may go now, after the
-                        // ACK (the peer counts the new window from it); no
-                        // WINDOW_UPDATE need follow to release it.
-                        self.drain_pending();
-                    }
                 }
                 Frame::Settings { ack: true, .. } => self.handle_settings_ack(),
                 Frame::Ping {
@@ -921,6 +934,13 @@ where
                 } => {
                     self.handle_reset_frame(stream_id, error_code);
                 }
+                Frame::PriorityUpdate {
+                    prioritized_stream_id,
+                    value,
+                } => {
+                    self.handle_priority_update(prioritized_stream_id, &value);
+                    self.count_ignored_frame();
+                }
                 Frame::Priority { .. } | Frame::Unknown { .. } => self.count_ignored_frame(),
                 Frame::WindowUpdate {
                     stream_id,
@@ -953,6 +973,22 @@ const fn is_disconnect(error: std::io::ErrorKind) -> bool {
             | std::io::ErrorKind::ConnectionAborted
             | std::io::ErrorKind::UnexpectedEof
     )
+}
+
+/// Is ready at once, or never.
+struct ReadyIf(bool);
+
+impl Future for ReadyIf {
+    type Output = ();
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
 }
 
 /// Waits for a timer. Without one, this never ends.
@@ -1072,6 +1108,7 @@ where
 }
 
 mod handlers;
+mod schedule;
 
 #[cfg(test)]
 mod tests;

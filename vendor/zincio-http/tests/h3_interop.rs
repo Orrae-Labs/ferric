@@ -191,7 +191,6 @@ struct Fixture {
     /// Kept alive for the fixture's lifetime: quinn auto-FINishes a
     /// `SendStream` on drop, and closing a critical stream is a connection
     /// error for the server.
-    #[expect(dead_code, reason = "its drop would close the stream")]
     control: quinn::SendStream,
     encoder_stream: quinn::SendStream,
     decoder_stream: quinn::SendStream,
@@ -1957,4 +1956,98 @@ async fn h3_client_reads_the_start_of_a_reliably_reset_response() {
     })
     .await
     .expect("h3_client_reads_the_start_of_a_reliably_reset_response timed out");
+}
+
+/// Requests two responses that begin at the same time. Returns how much of the first
+/// had come at the end of the second.
+async fn received_before(
+    priorities: [Option<&str>; 2],
+    update: Option<&'static [u8]>,
+    response_priority: Option<&'static str>,
+) -> usize {
+    let (_server_ep, _client_ep, client_conn, server_conn) = loopback_pair().await;
+    let cancel = CancellationToken::new();
+    let both = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let (server_thread, _result) = spawn_native_server(
+        server_conn,
+        Http3Options::new(),
+        cancel.clone(),
+        move |request| {
+            let both = std::sync::Arc::clone(&both);
+            async move {
+                both.wait().await;
+                let mut response = Response::new(Full::new(Bytes::from(vec![0; OVERTAKEN])));
+                if let Some(priority) = response_priority
+                    && request.uri().path() == "/0"
+                {
+                    let priority = HeaderValue::from_static(priority);
+                    response.headers_mut().insert("priority", priority);
+                }
+                Ok::<_, std::convert::Infallible>(response)
+            }
+        },
+    );
+    let mut fixture = Fixture::new(client_conn).await;
+    if let Some(value) = update {
+        let mut frame = BytesMut::new();
+        Frame::PriorityUpdate {
+            stream_id: 0,
+            value: Bytes::from_static(value),
+        }
+        .encode(&mut frame);
+        fixture.control.write_all(&frame).await.unwrap();
+        // It has to be there before the responses begin.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut responses = Vec::new();
+    for (path, priority) in ["/0", "/4"].into_iter().zip(priorities) {
+        let mut fields = vec![
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":authority", "localhost"),
+            (":path", path),
+        ];
+        fields.extend(priority.map(|priority| ("priority", priority)));
+        let (mut send, recv) = fixture.request_open(&pseudo(&fields)).await;
+        send.finish().unwrap();
+        responses.push(recv);
+    }
+    let mut second = responses.pop().unwrap();
+    let mut first = responses.pop().unwrap();
+    let mut received = 0;
+    let end = async { while second.read_chunk(1 << 16, true).await.unwrap().is_some() {} };
+    let count = async {
+        while let Some(chunk) = first.read_chunk(1 << 16, true).await.unwrap() {
+            received += chunk.bytes.len();
+        }
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        () = end => {}
+        () = count => {}
+    }
+    cancel.cancel();
+    fixture.conn.close(0u32.into(), b"");
+    server_thread.join().unwrap();
+    received
+}
+
+/// The length of the responses of [`received_before`].
+const OVERTAKEN: usize = 8 << 20;
+
+// Requirement: responses come in the order of the priorities in the request, the frame
+// and the response, each of which counts more than the one before (RFC 9218).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_more_urgent_response_comes_first() {
+    const HALF: usize = OVERTAKEN / 2;
+    let request = received_before([Some("u=6"), Some("u=2")], None, None).await;
+    assert!(request < HALF, "{request}");
+    let frame = received_before([None, None], Some(b"u=7"), None).await;
+    assert!(frame < HALF, "{frame}");
+    let response = received_before([Some("u=0"), Some("u=2")], None, Some("u=7")).await;
+    assert!(response < HALF, "{response}");
+    let other_way_round = received_before([Some("u=1"), Some("u=2")], None, None).await;
+    assert!(other_way_round > HALF, "{other_way_round}");
+    let same = received_before([None, None], None, None).await;
+    assert!(same > HALF, "{same}");
 }

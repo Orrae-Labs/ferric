@@ -62,6 +62,11 @@ pub trait SendStream: Unpin + Send {
     /// transport has taken so far, also of one that is not complete.
     fn bytes_sent(&self) -> u64;
 
+    /// Lets the data of streams with a higher priority go first. All streams begin with
+    /// 0. The transport may ignore it.
+    #[inline]
+    fn set_priority(&mut self, _priority: i32) {}
+
     /// Polls until the peer stops the stream or reads the stream to
     /// completion.
     #[inline]
