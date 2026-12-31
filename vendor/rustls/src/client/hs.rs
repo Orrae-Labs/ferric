@@ -80,9 +80,10 @@ impl ClientHelloInput {
 
         // https://tools.ietf.org/html/rfc8446#appendix-D.4
         // https://tools.ietf.org/html/draft-ietf-quic-tls-34#section-8.4
-        let session_id = match cx.common.is_quic() {
-            true => SessionId::empty(),
-            false => SessionId::random(config.provider.secure_random)?,
+        let session_id = if cx.common.is_quic() {
+            SessionId::empty()
+        } else {
+            SessionId::random(config.provider.secure_random)?
         };
 
         let hello = ClientHelloDetails::new(
@@ -253,9 +254,12 @@ fn emit_client_hello_for_retry(
         .provider
         .cipher_suites
         .iter()
-        .filter_map(|cs| match cs.usable_for_protocol(cx.common.protocol) {
-            true => Some(cs.suite()),
-            false => None,
+        .filter_map(|cs| {
+            if cs.usable_for_protocol(cx.common.protocol) {
+                Some(cs.suite())
+            } else {
+                None
+            }
         })
         .collect();
 
@@ -878,9 +882,10 @@ fn retrieve_session(
                 .ok()?;
 
             let retrieved = persist::Retrieved::new(resuming, now);
-            match retrieved.has_expired() {
-                false => Some(retrieved),
-                true => None,
+            if !retrieved.has_expired() {
+                Some(retrieved)
+            } else {
+                None
             }
         });
 

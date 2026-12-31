@@ -40,16 +40,16 @@ impl HeaderProtectionKey {
         // `packet_number` are unchanged.
 
         const LONG_HEADER_FORM: u8 = 0x80;
-        let bits = match *first & LONG_HEADER_FORM == LONG_HEADER_FORM {
-            true => 0x0f,  // Long header: 4 bits masked
-            false => 0x1f, // Short header: 5 bits masked
+        let bits = if *first & LONG_HEADER_FORM == LONG_HEADER_FORM {
+            0x0f
+        } else {
+            0x1f
         };
 
-        let first_plain = match masked {
-            // When unmasking, use the packet length bits after unmasking
-            true => *first ^ (first_mask & bits),
-            // When masking, use the packet length bits before masking
-            false => *first,
+        let first_plain = if masked {
+            *first ^ (first_mask & bits)
+        } else {
+            *first
         };
         let pn_len = (first_plain & 0x03) as usize + 1;
 

@@ -1395,14 +1395,12 @@ impl State<ClientConnectionData> for ExpectFinished {
         let handshake_hash = st.transcript.current_hash();
         let expect_verify_data = st.key_schedule.sign_server_finish(&handshake_hash);
 
-        let fin = match ConstantTimeEq::ct_eq(expect_verify_data.as_ref(), finished.bytes()).into()
-        {
-            true => verify::FinishedMessageVerified::assertion(),
-            false => {
-                return Err(cx
-                    .common
-                    .send_fatal_alert(AlertDescription::DecryptError, Error::DecryptError));
-            }
+        let fin = if ConstantTimeEq::ct_eq(expect_verify_data.as_ref(), finished.bytes()).into() {
+            verify::FinishedMessageVerified::assertion()
+        } else {
+            return Err(cx
+                .common
+                .send_fatal_alert(AlertDescription::DecryptError, Error::DecryptError));
         };
 
         st.transcript.add_message(&m);
@@ -1503,9 +1501,10 @@ impl State<ClientConnectionData> for ExpectFinished {
             _fin_verified: fin,
         };
 
-        Ok(match cx.common.is_quic() {
-            true => Box::new(ExpectQuicTraffic(st)),
-            false => Box::new(st),
+        Ok(if cx.common.is_quic() {
+            Box::new(ExpectQuicTraffic(st))
+        } else {
+            Box::new(st)
         })
     }
 

@@ -179,9 +179,10 @@ impl CertifiedKey {
         };
 
         let cert = ParsedCertificate::try_from(self.end_entity_cert()?)?;
-        match key_spki == cert.subject_public_key_info() {
-            true => Ok(()),
-            false => Err(InconsistentKeys::KeyMismatch.into()),
+        if key_spki == cert.subject_public_key_info() {
+            Ok(())
+        } else {
+            Err(InconsistentKeys::KeyMismatch.into())
         }
     }
 

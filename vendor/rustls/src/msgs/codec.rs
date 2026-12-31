@@ -66,9 +66,10 @@ impl<'a> Reader<'a> {
     }
 
     pub fn expect_empty(&self, name: &'static str) -> Result<(), InvalidMessage> {
-        match self.any_left() {
-            true => Err(InvalidMessage::TrailingData(name)),
-            false => Ok(()),
+        if self.any_left() {
+            Err(InvalidMessage::TrailingData(name))
+        } else {
+            Ok(())
         }
     }
 
@@ -258,9 +259,10 @@ impl<'a, T: Codec<'a> + TlsListElement + Debug> Iterator for TlsListIter<'a, T> 
     type Item = Result<T, InvalidMessage>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self.sub.any_left() {
-            true => Some(T::read(&mut self.sub)),
-            false => None,
+        if self.sub.any_left() {
+            Some(T::read(&mut self.sub))
+        } else {
+            None
         }
     }
 }

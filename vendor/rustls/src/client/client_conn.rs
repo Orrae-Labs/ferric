@@ -450,9 +450,10 @@ impl KeyShareSelection {
     /// Returns this selection, with `index` added.
     #[must_use]
     pub const fn with(self, index: usize) -> Self {
-        match index < Self::CAPACITY {
-            true => Self(self.0 | (1 << index)),
-            false => self,
+        if index < Self::CAPACITY {
+            Self(self.0 | (1 << index))
+        } else {
+            self
         }
     }
 

@@ -744,14 +744,15 @@ pub(crate) struct ClientExtensionsInput<'a> {
 
 impl ClientExtensionsInput<'_> {
     pub(crate) fn from_alpn(alpn_protocols: Vec<Vec<u8>>) -> ClientExtensionsInput<'static> {
-        let protocols = match alpn_protocols.is_empty() {
-            true => None,
-            false => Some(
+        let protocols = if alpn_protocols.is_empty() {
+            None
+        } else {
+            Some(
                 alpn_protocols
                     .into_iter()
                     .map(ProtocolName::from)
                     .collect::<Vec<_>>(),
-            ),
+            )
         };
 
         ClientExtensionsInput {
@@ -1348,9 +1349,10 @@ impl Codec<'_> for ClientHelloPayload {
             extensions: Box::new(ClientExtensions::read(r)?.into_owned()),
         };
 
-        match r.any_left() {
-            true => Err(InvalidMessage::TrailingData("ClientHelloPayload")),
-            false => Ok(ret),
+        if r.any_left() {
+            Err(InvalidMessage::TrailingData("ClientHelloPayload"))
+        } else {
+            Ok(ret)
         }
     }
 }
@@ -2724,9 +2726,10 @@ impl DuplicateExtensionChecker {
 
     fn check(&mut self, typ: ExtensionType) -> Result<(), InvalidMessage> {
         let u = u16::from(typ);
-        match self.0.insert(u) {
-            true => Ok(()),
-            false => Err(InvalidMessage::DuplicateExtension(u)),
+        if self.0.insert(u) {
+            Ok(())
+        } else {
+            Err(InvalidMessage::DuplicateExtension(u))
         }
     }
 }

@@ -69,9 +69,10 @@ impl SupportedKxGroup for Hybrid {
         //
         // But, for now, we follow the SP800-56C logic: the element appearing first is the
         // one that controls approval.
-        match self.layout.post_quantum_first {
-            true => self.post_quantum.fips(),
-            false => self.classical.fips(),
+        if self.layout.post_quantum_first {
+            self.post_quantum.fips()
+        } else {
+            self.classical.fips()
         }
     }
 }
@@ -156,22 +157,20 @@ impl Layout {
             return None;
         }
 
-        Some(match self.post_quantum_first {
-            true => {
-                let (first_share, second_share) = share.split_at(post_quantum_share_len);
-                (first_share, second_share)
-            }
-            false => {
-                let (first_share, second_share) = share.split_at(self.classical_share_len);
-                (second_share, first_share)
-            }
+        Some(if self.post_quantum_first {
+            let (first_share, second_share) = share.split_at(post_quantum_share_len);
+            (first_share, second_share)
+        } else {
+            let (first_share, second_share) = share.split_at(self.classical_share_len);
+            (second_share, first_share)
         })
     }
 
     fn concat(&self, post_quantum: &[u8], classical: &[u8]) -> Vec<u8> {
-        match self.post_quantum_first {
-            true => [post_quantum, classical].concat(),
-            false => [classical, post_quantum].concat(),
+        if self.post_quantum_first {
+            [post_quantum, classical].concat()
+        } else {
+            [classical, post_quantum].concat()
         }
     }
 }

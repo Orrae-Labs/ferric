@@ -165,13 +165,14 @@ impl HandshakeDeframer {
         }
 
         // check resulting spans pass our imposed length limit
-        match self
+        if self
             .spans
             .iter()
             .any(|span| span.size.unwrap_or_default() > MAX_HANDSHAKE_SIZE)
         {
-            true => Err(InvalidMessage::HandshakePayloadTooLarge),
-            false => Ok(()),
+            Err(InvalidMessage::HandshakePayloadTooLarge)
+        } else {
+            Ok(())
         }
     }
 

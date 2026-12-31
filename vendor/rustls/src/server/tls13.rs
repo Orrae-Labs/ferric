@@ -612,9 +612,10 @@ mod client_hello {
         config: &ServerConfig,
     ) -> EarlyDataDecision {
         let early_data_requested = client_hello.early_data_request.is_some();
-        let rejected_or_disabled = match early_data_requested {
-            true => EarlyDataDecision::RequestedButRejected,
-            false => EarlyDataDecision::Disabled,
+        let rejected_or_disabled = if early_data_requested {
+            EarlyDataDecision::RequestedButRejected
+        } else {
+            EarlyDataDecision::Disabled
         };
 
         let Some((psk_index, resume)) = resuming else {
@@ -1180,12 +1181,13 @@ impl State<ServerConnectionData> for ExpectEarlyData {
     {
         match m.payload {
             MessagePayload::ApplicationData(payload) => {
-                match cx.data.early_data.take_received_plaintext(payload) {
-                    true => Ok(self),
-                    false => Err(cx.common.send_fatal_alert(
+                if cx.data.early_data.take_received_plaintext(payload) {
+                    Ok(self)
+                } else {
+                    Err(cx.common.send_fatal_alert(
                         AlertDescription::UnexpectedMessage,
                         PeerMisbehaved::TooMuchEarlyDataReceived,
-                    )),
+                    ))
                 }
             }
             MessagePayload::Handshake {
@@ -1321,14 +1323,12 @@ impl State<ServerConnectionData> for ExpectFinished {
             .key_schedule
             .sign_client_finish(&handshake_hash, cx.common);
 
-        let fin = match ConstantTimeEq::ct_eq(expect_verify_data.as_ref(), finished.bytes()).into()
-        {
-            true => verify::FinishedMessageVerified::assertion(),
-            false => {
-                return Err(cx
-                    .common
-                    .send_fatal_alert(AlertDescription::DecryptError, Error::DecryptError));
-            }
+        let fin = if ConstantTimeEq::ct_eq(expect_verify_data.as_ref(), finished.bytes()).into() {
+            verify::FinishedMessageVerified::assertion()
+        } else {
+            return Err(cx
+                .common
+                .send_fatal_alert(AlertDescription::DecryptError, Error::DecryptError));
         };
 
         // Note: future derivations include Client Finished, but not the
@@ -1349,15 +1349,16 @@ impl State<ServerConnectionData> for ExpectFinished {
         // Application data may now flow, even if we have client auth enabled.
         cx.common.start_traffic(&mut cx.sendable_plaintext);
 
-        Ok(match cx.common.is_quic() {
-            true => Box::new(ExpectQuicTraffic {
+        Ok(if cx.common.is_quic() {
+            Box::new(ExpectQuicTraffic {
                 key_schedule: key_schedule_traffic,
                 _fin_verified: fin,
-            }),
-            false => Box::new(ExpectTraffic {
+            })
+        } else {
+            Box::new(ExpectTraffic {
                 key_schedule: key_schedule_traffic,
                 _fin_verified: fin,
-            }),
+            })
         })
     }
 

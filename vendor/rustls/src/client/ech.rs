@@ -396,9 +396,10 @@ impl EchState {
                 .unwrap();
 
         // Outer hello's created in response to a hello retry request omit the enc value.
-        let enc = match retry_req.is_some() {
-            true => Vec::default(),
-            false => self.enc.0.clone(),
+        let enc = if retry_req.is_some() {
+            Vec::default()
+        } else {
+            self.enc.0.clone()
         };
 
         fn outer_hello_ext(ctx: &EchState, enc: Vec<u8>, payload: Vec<u8>) -> EncryptedClientHello {
@@ -542,15 +543,12 @@ impl EchState {
             confirmation_transcript.current_hash(),
         );
 
-        let accepted = match ConstantTimeEq::ct_eq(derived.as_ref(), ech_conf.bytes()).into() {
-            true => {
-                trace!("ECH accepted by server in hello retry request");
-                true
-            }
-            false => {
-                trace!("ECH rejected by server in hello retry request");
-                false
-            }
+        let accepted = if ConstantTimeEq::ct_eq(derived.as_ref(), ech_conf.bytes()).into() {
+            trace!("ECH accepted by server in hello retry request");
+            true
+        } else {
+            trace!("ECH rejected by server in hello retry request");
+            false
         };
         self.accepted_by_hello_retry_request = Some(accepted);
         Ok(accepted)

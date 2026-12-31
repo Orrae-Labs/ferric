@@ -219,9 +219,10 @@ impl DeframerVecBuffer {
         // larger buffer size. Once the large message and any following handshake messages in
         // the same flight have been consumed, `pop()` will call `discard()` to reset `used`.
         // At this point, the buffer resizing logic below should reduce the buffer size.
-        let allow_max = match is_joining_hs {
-            true => MAX_HANDSHAKE_SIZE as usize,
-            false => MAX_WIRE_SIZE,
+        let allow_max = if is_joining_hs {
+            MAX_HANDSHAKE_SIZE as usize
+        } else {
+            MAX_WIRE_SIZE
         };
 
         if self.used >= allow_max {
