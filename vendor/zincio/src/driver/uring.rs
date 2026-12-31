@@ -6,15 +6,22 @@
 //!
 //! - Multishot accept: see `AcceptOp`.
 //! - Multishot receive: the kernel would go on to receive data that nobody has asked for yet, so
-//!   a slow reader could no longer slow down its peer. A receive takes a buffer that the kernel
-//!   picks instead.
+//!   a slow reader could no longer slow down its peer. It is also no faster than one receive at a
+//!   time into a buffer that the kernel picks, as here. Both cost as much as a buffer for each
+//!   connection as long as the shared buffers fit into the cache of the processor: with 1 MiB of
+//!   them there is no clear difference, and with 8 MiB or more a message took 10% to 50% longer.
+//! - Waiting for data before the first try to receive (`IORING_RECVSEND_POLL_FIRST`): a request
+//!   took as much of the processor with it on 64 connections, and about 5% more on 1,000.
 //! - Sends through the ring: the kernel needs the data until the send is over, so it has to be
 //!   copied first. For 850 bytes on 64 connections at once, a send takes 4.2 us either way. For
 //!   16 KiB, it takes 7.0 us instead of 4.9 us.
-//! - Zero-copy sends: not tried yet. They need callers that give their buffers away, and the
-//!   loopback device copies the data anyway, so a gain can only be measured with a network card.
-//!   Others saw one there, from about 1 KiB per send with registered buffers
-//!   (<https://arxiv.org/abs/2512.04859>).
+//! - Zero-copy sends (`IORING_OP_SENDMSG_ZC`): tried for TLS responses, in sends of 64 KiB, with a
+//!   packet filter that confirmed the data in place of a client. The kernel no longer copied the
+//!   data, which had taken 4% to 8% of the time. But an encrypted record keeps its memory until
+//!   the client has confirmed it, so the next one goes to memory that is not in the cache. With 1
+//!   connection there was no clear difference. With 32, a response took 1.2 times as much of the
+//!   processor, with 200 1.5 times. Files without TLS go out with `sendfile`. Others saw a gain
+//!   without encryption, on network cards of 400 Gbit/s (<https://arxiv.org/abs/2512.04859>).
 //! - Registered descriptors: the sends above did not get faster with them.
 //! - A registered ring descriptor: the `io-uring` crate cannot use one through
 //!   `IoUring::submitter`.
