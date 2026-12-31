@@ -114,7 +114,7 @@ impl Tls13ClientSessionValue {
     #[doc(hidden)]
     /// Test only: rewind epoch by `delta` seconds.
     pub fn rewind_epoch(&mut self, delta: u32) {
-        self.common.epoch -= delta as u64;
+        self.common.epoch -= u64::from(delta);
     }
 
     #[doc(hidden)]

@@ -1044,7 +1044,7 @@ impl ClientExtensions<'_> {
         });
 
         order.sort_by_cached_key(|new_ext| {
-            let seed = ((self.order_seed as u32) << 16) | (u16::from(*new_ext) as u32);
+            let seed = (u32::from(self.order_seed) << 16) | u32::from(u16::from(*new_ext));
             low_quality_integer_hash(seed)
         });
 
