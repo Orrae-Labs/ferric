@@ -1,19 +1,15 @@
 use std::fmt;
 use std::path::Path;
-use std::process::Command;
 
-use anyhow::{Context, bail};
 use clap::ValueEnum;
-use serde_json::Value;
+
+use crate::process::{cargo, command, run};
+use crate::workspace::Workspace;
 
 const REPOSITORY_URL: &str = "https://github.com/Orrae-Labs/ferric";
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnu";
 const E2E_IMAGE: &str = "e2e-test-ferric:latest";
 
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
 #[derive(Clone, Copy, ValueEnum)]
 pub(crate) enum Step {
     /// Formatting of the Rust code
@@ -108,10 +104,6 @@ impl Step {
 
 /// Runs the end-to-end tests with `cargo test`: the tests of a file share their images, and
 /// `cargo-nextest` would build them again for each test.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
-)]
 pub(crate) fn run_e2e(root: &Path, args: &[String]) -> anyhow::Result<()> {
     run(command("docker", root).args([
         "build",
@@ -147,31 +139,16 @@ fn check_links(root: &Path) -> anyhow::Result<()> {
 
 /// All features of the workspace that build with MinGW, which the FIPS module does not.
 fn features_for_windows(root: &Path) -> anyhow::Result<String> {
-    let output = command("cargo", root)
-        .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
-        .output()
-        .context("cannot run cargo metadata")?;
-    if !output.status.success() {
-        bail!("{}", String::from_utf8_lossy(&output.stderr));
-    }
-    let metadata: Value = serde_json::from_slice(&output.stdout)?;
-    let packages = metadata
-        .get("packages")
-        .and_then(Value::as_array)
-        .context("cargo metadata names no packages")?;
-    Ok(packages
+    Ok(Workspace::load(root)?
+        .packages()
         .iter()
-        .filter_map(|package| {
-            let name = package.get("name")?.as_str()?;
-            let features = package.get("features")?.as_object()?;
-            Some(
-                features
-                    .keys()
-                    .filter(|feature| *feature != "fips" && *feature != "default")
-                    .map(move |feature| format!("{name}/{feature}")),
-            )
+        .flat_map(|package| {
+            package
+                .features
+                .keys()
+                .filter(|feature| *feature != "fips" && *feature != "default")
+                .map(|feature| format!("{}/{feature}", package.name))
         })
-        .flatten()
         .collect::<Vec<_>>()
         .join(","))
 }
@@ -183,25 +160,4 @@ fn clippy(root: &Path, args: &[&str]) -> anyhow::Result<()> {
         "-D",
         "warnings",
     ]))
-}
-
-fn cargo(root: &Path, args: &[&str]) -> anyhow::Result<()> {
-    run(command("cargo", root).args(args))
-}
-
-fn command(program: &str, directory: &Path) -> Command {
-    let mut command = Command::new(program);
-    command.current_dir(directory);
-    command
-}
-
-fn run(command: &mut Command) -> anyhow::Result<()> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    let status = command
-        .status()
-        .with_context(|| format!("cannot run {program}"))?;
-    if !status.success() {
-        bail!("{program} ended with {status}");
-    }
-    Ok(())
 }

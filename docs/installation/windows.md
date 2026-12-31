@@ -11,7 +11,7 @@ Before installing Ferric, check that you have:
 
 - Windows 10 or later, or Windows Server 2016 or later.
 - Administrator privileges to install the Windows service and modify the system PATH.
-- Git, Rust, [`just`](https://just.systems/) and [Inno Setup](https://jrsoftware.org/isinfo.php) to build the installer.
+- Git, Rust and [Inno Setup](https://jrsoftware.org/isinfo.php) to build the installer.
 
 ## Building the installer
 
@@ -21,8 +21,8 @@ There is no published installer. Build it on Windows:
 git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 git submodule update --init --recursive
-just build
-just package-windows
+cargo build --release
+cargo xtask package windows
 ```
 
 The installer is then in `dist`. Its name depends on the architecture:

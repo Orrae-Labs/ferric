@@ -8,13 +8,13 @@ step_archive() {
     if [ -z "${FERRIC_ARCHIVE_PATH:-}" ]; then
         ui_spinner_pause
         ask_input FERRIC_ARCHIVE_PATH \
-            "Path to the Ferric archive (built with 'just package')"
+            "Path to the Ferric archive (built with 'cargo xtask package archive')"
         ui_spinner_resume
     fi
 
     if [ ! -f "${FERRIC_ARCHIVE_PATH:-}" ]; then
         log_write "error: archive file not found: ${FERRIC_ARCHIVE_PATH:-(none)}"
-        log_write "build one with 'just package', and set FERRIC_ARCHIVE_PATH to its path"
+        log_write "build one with 'cargo xtask package archive', and set FERRIC_ARCHIVE_PATH to its path"
         return 1
     fi
     log_write "using archive: $FERRIC_ARCHIVE_PATH"

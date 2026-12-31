@@ -8,7 +8,7 @@ You can also run Ferric from an archive on Windows, macOS, Linux, and FreeBSD. T
 ## Prerequisites
 
 - A supported operating system: Windows 10 or later, Windows Server 2016 or later, macOS 12 or later, or a modern Linux distribution.
-- Git, Rust and [`just`](https://just.systems/) on the system that builds the archive.
+- Git and Rust on the system that builds the archive.
 - On Unix-like systems, `unzip` or `tar` in `PATH`.
 
 ## Building the archive
@@ -17,8 +17,8 @@ You can also run Ferric from an archive on Windows, macOS, Linux, and FreeBSD. T
 git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 git submodule update --init --recursive
-just build
-just package
+cargo build --release
+cargo xtask package archive
 ```
 
 The archive is then in `dist/`. Its name has the version and the target:
@@ -29,14 +29,14 @@ The archive is then in `dist/`. Its name has the version and the target:
 - FreeBSD: `.tar.gz` archive, for example `ferric-3.0.0-x86_64-unknown-freebsd.tar.gz`
 
 > [!note]
-> `just build true` and `just package "" true` build a FIPS-certified archive. It carries a `+fips` suffix, for example `ferric+fips-3.0.0-x86_64-unknown-linux-gnu.tar.gz`. A FIPS archive restricts cryptography to FIPS-approved algorithms:
+> `cargo build --release --features fips` and `cargo xtask package archive --fips` build a FIPS-certified archive. It carries a `+fips` suffix, for example `ferric+fips-3.0.0-x86_64-unknown-linux-gnu.tar.gz`. A FIPS archive restricts cryptography to FIPS-approved algorithms:
 >
 > - OCSP stapling, TLS cipher suites, and key exchange groups are filtered.
 > - HTTP basic auth password verification accepts only PBKDF2 hashes. Argon2, scrypt, and bcrypt are rejected.
 >
 > Use a FIPS archive when you must run Ferric in a FIPS-compliant environment.
 
-`just package-sbom` builds a software bill of materials (SBOM) archive. See [Software bill of materials](#software-bill-of-materials-sbom).
+`cargo xtask package sbom` builds a software bill of materials (SBOM) archive. See [Software bill of materials](#software-bill-of-materials-sbom).
 
 ## Installation steps
 
@@ -111,7 +111,8 @@ An SBOM is a machine-readable inventory of the third-party components in a softw
 ### Build the SBOM archive
 
 ```sh
-just package-sbom
+cargo install cargo-cyclonedx
+cargo xtask package sbom
 ```
 
 An SBOM archive has the same base name as the matching binary archive, with a `-sbom` suffix. The format follows the binary archive: `.tar.gz` for Unix-like systems and `.zip` for Windows.

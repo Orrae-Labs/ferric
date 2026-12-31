@@ -5,15 +5,13 @@ Self-extracting shell installer for Linux. It's run as a script in `dist/install
 ## Building
 
 ```
-just installer   # runs `make` in installer/
-# or, manually:
-make -C installer
+cargo xtask installer
 ```
 
 ## Running
 
 ```
-sudo FERRIC_ARCHIVE_PATH=<archive built with just package> ./dist/install.sh
+sudo FERRIC_ARCHIVE_PATH=<archive built with cargo xtask package archive> ./dist/install.sh
 ```
 
 See the [installation guide](../docs/installation/linux/installer.md) for usage.

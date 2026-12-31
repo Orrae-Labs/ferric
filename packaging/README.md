@@ -1,58 +1,26 @@
 # Ferric packaging
 
-Scripts that turn release binaries into distributable artifacts. Everything ends up in `dist/` at the repository root.
+The files for the packages of Ferric. `cargo xtask package` puts the programs of a release build into a package, which ends up in `dist/` at the repository root:
 
-## `archive/`
+```bash
+cargo build --release
+cargo xtask package archive
+```
 
-Generic release archives, platform-agnostic:
+| Command                       | Package                                                                                                             |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `cargo xtask package archive` | `ferric-<version>-<triple>.tar.gz`, or `.zip` for Windows. The installer for Linux installs it.                      |
+| `cargo xtask package deb`     | `ferric3_<version>_<arch>.deb`, with the files in `deb/`. Runs `dpkg-deb` in Docker if it is not installed.          |
+| `cargo xtask package rpm`     | `ferric3-<version>-1.<arch>.rpm`, with the files in `rpm/`. Runs `rpmbuild` in Docker if it is not installed.        |
+| `cargo xtask package sbom`    | `ferric-<version>-<triple>-sbom.tar.gz` (or `.zip`), CycloneDX in JSON and XML. Needs `cargo-cyclonedx`.             |
+| `cargo xtask package windows` | `ferric-<version>-<triple>-setup.exe`, with the files in `windows/`. Needs Windows and Inno Setup.                   |
 
-Run one of these:
-
-- `package.sh`: Unix. Produces `dist/ferric-<version>-<triple>.tar.gz` (or `.zip` for Windows targets).
-- `package.ps1`: PowerShell equivalent, using 7-Zip (with a `Compress-Archive` fallback) for Windows targets.
-
-The installer script for Linux installs this archive.
-
-## `deb/`
-
-Debian/Ubuntu packages built with `dpkg-deb`.
-
-Run `package.sh [triple]` (where `triple` would be the Rust target triple Ferric was compiled with) to build the packages. If you're not using Debian, run `package-docker.sh [triple]` instead (it uses Docker).
-
-The built package is in `dist/ferric3_<version>_<arch>.deb`.
-
-## `rpm/`
-
-RHEL/Fedora packages built with `rpmbuild`:
-
-Run `package.sh [triple]` (where `triple` would be the Rust target triple Ferric was compiled with) to build the packages. If you're not using Fedora, run `package-docker.sh [triple]` instead (it uses Docker).
-
-## `sbom/`
-
-SBOMs (Software Bill of Materials) using CycloneDX (XML and JSON format), packaged into archives, platform-agnostic:
-
-- `package.sh`: Unix. Produces `dist/ferric-<version>-<triple>-sbom.tar.gz` (or `.zip` for Windows targets).
-- `package.ps1`: PowerShell equivalent, using 7-Zip (with a `Compress-Archive` fallback) for Windows targets.
-
-## `windows/`
-
-Windows installer built with Inno Setup (Windows host only):
-
-Run `package.ps1 [triple]` (where `triple` would be the Rust target triple Ferric was compiled with) to build the installer using Inno Setup.
-
-Output: `dist/ferric-<version>-<triple>-setup.exe`.
+- `--target <triple>` takes the programs that were built with the same `--target`.
+- `--fips` is for programs that were built with `--features fips`. The names of these packages have `fips` in them.
 
 ## Nix
 
-Nix packaging lives outside this directory, next to the root `flake.nix`.
+Nix packaging lives outside this directory, next to the root `flake.nix`. See the [NixOS installation guide](../docs/installation/linux/nixos.md) for usage.
 
-See the [NixOS installation guide](../docs/installation/linux/nixos.md) for usage. Justfile shortcuts: `just package-nix [package]`, `just update-nix-pins`.
-
-## Justfile shortcuts (run from project root)
-
-```
-just package [target]           # release archive (delegates to packaging/archive)
-just package-deb [target]       # Debian package (uses Docker)
-just package-rpm [target]       # RPM package (uses Docker)
-just package-windows [target]   # Windows installer (Windows host only)
-```
+- `nix build .#default` builds the package.
+- `nix/update-pins.sh` sets the revisions of the Git submodules in `nix/package.nix`.

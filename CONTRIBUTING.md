@@ -37,7 +37,7 @@ Ferric 3 is a Rust workspace (resolver "2"). Key directories include:
 - `docs/`: user-facing docs; sidebar in `docs/links.json`
 - `doctest/`: setup for testing Ferric configurations in doc examples
 - `utils/`: CLI utilities (`fmt`, `passwd`, `precompress`, `serve`)
-- `xtask/`: the checks behind `cargo xtask`
+- `xtask/`: the checks, packages and other tasks behind `cargo xtask`
 
 ## Build and check locally
 
@@ -69,7 +69,7 @@ The steps of `cargo xtask check`, and the tools that they need besides Rust:
 | `links`               | Check links between files of the repository, without using the network   | [`lychee`](https://lychee.cli.rs/)               |
 | `aislop`              | Scan for possible AI-generated issues (false positives are possible)     | `npx`                                            |
 
-`just` automates packaging and related tasks. Run `just --list` to see available recipes.
+`cargo xtask` also builds the packages. Run `cargo xtask --help` to see all commands.
 
 ### Run the server from source
 

@@ -9,15 +9,15 @@ An installer script installs Ferric on Linux from an archive. There are no publi
 
 ### 1. Build the archive and the installer
 
-This needs Git, Rust and [`just`](https://just.systems/):
+This needs Git and Rust:
 
 ```bash
 git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 git submodule update --init --recursive
-just build
-just package
-just installer
+cargo build --release
+cargo xtask package archive
+cargo xtask installer
 ```
 
 The archive and `install.sh` are then in `dist/`.

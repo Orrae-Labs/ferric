@@ -79,20 +79,21 @@ cargo xtask check               # everything, needs the tools that CONTRIBUTING.
 cargo xtask check fmt clippy test
 ```
 
-Package Ferric for distribution (requires `just`):
+Package a release build for distribution:
 
 ```sh
-just package # Archive (.zip for Windows, .tar.gz for Unix)
-just package-deb # Debian package
-just package-rpm # RPM package
-just package-windows # Windows installer
-just installer # Linux installer
+cargo build --release
+cargo xtask package archive # Archive (.zip for Windows, .tar.gz for Unix)
+cargo xtask package deb # Debian package
+cargo xtask package rpm # RPM package
+cargo xtask package windows # Windows installer
+cargo xtask installer # Linux installer
 ```
 
 Cross-build optimized binaries for Ferric (see [README for the build files](./cross-build/README.md); available on Linux only):
 
 ```sh
-just cross-build
+./cross-build/build.sh <target> --pgo
 ```
 
 ## Configuration

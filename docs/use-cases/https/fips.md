@@ -20,10 +20,9 @@ Build from source with the `fips` feature:
 cargo build --release --features=fips
 ```
 
-Or use the build tooling:
+Or build for another Linux target:
 
 ```bash
-just build fips=true
 ./cross-build/build.sh <target> --fips
 ```
 

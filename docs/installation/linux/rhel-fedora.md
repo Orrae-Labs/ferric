@@ -9,14 +9,14 @@ There are no published packages of Ferric. Build one from the source code first.
 
 ### 1. Build the package
 
-This needs Git, Rust, [`just`](https://just.systems/) and Docker:
+This needs Git and Rust. If `rpmbuild` is not installed, it also needs Docker:
 
 ```bash
 git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 git submodule update --init --recursive
-just build
-just package-rpm
+cargo build --release
+cargo xtask package rpm
 ```
 
 The package is then in `dist/`.
@@ -43,8 +43,8 @@ sudo zypper install ./dist/ferric3-3*.rpm
 You can also build a FIPS-certified variant, the `ferric3-fips` package. Install it when you must run Ferric in a FIPS-compliant environment:
 
 ```bash
-just build true
-just package-rpm "" true
+cargo build --release --features fips
+cargo xtask package rpm --fips
 sudo yum install ./dist/ferric3-fips-*.rpm # RHEL/Fedora
 sudo zypper install ./dist/ferric3-fips-*.rpm # openSUSE
 ```

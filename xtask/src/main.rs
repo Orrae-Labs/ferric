@@ -1,10 +1,16 @@
-//! The checks of this repository, as `cargo xtask <command>`.
-//!
-//! Building and packaging is in the `Justfile`.
+//! The tasks of this repository, as `cargo xtask <command>`.
 
 #![forbid(unsafe_code)]
+#![expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
 
+mod installer;
+mod package;
+mod process;
 mod steps;
+mod workspace;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -15,7 +21,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use crate::steps::Step;
 
 #[derive(Parser)]
-#[command(name = "cargo xtask", about = "Run the checks of this repository")]
+#[command(name = "cargo xtask", about = "Run the tasks of this repository")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -34,14 +40,14 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Put a release build into a package in `dist`
+    Package(package::Options),
+    /// Build the installer for Linux, `dist/install.sh`
+    Installer,
 }
 
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
-        Command::Check { steps } => check(&steps),
-        Command::E2e { args } => root().and_then(|root| steps::run_e2e(root, &args)),
-    };
-    match result {
+    match execute(Cli::parse().command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -50,9 +56,20 @@ fn main() -> ExitCode {
     }
 }
 
+fn execute(command: Command) -> anyhow::Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .context("the xtask crate has no parent directory")?;
+    match command {
+        Command::Check { steps } => check(root, &steps),
+        Command::E2e { args } => steps::run_e2e(root, &args),
+        Command::Package(options) => package::package(root, options),
+        Command::Installer => installer::build(root),
+    }
+}
+
 /// Runs all steps, also after one has failed, and names the failed ones at the end.
-fn check(steps: &[Step]) -> anyhow::Result<()> {
-    let root = root()?;
+fn check(root: &Path, steps: &[Step]) -> anyhow::Result<()> {
     let steps = if steps.is_empty() {
         Step::value_variants()
     } else {
@@ -77,10 +94,4 @@ fn check(steps: &[Step]) -> anyhow::Result<()> {
         bail!("failed: {}", failed.join(", "));
     }
     Ok(())
-}
-
-fn root() -> anyhow::Result<&'static Path> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .context("the xtask crate has no parent directory")
 }

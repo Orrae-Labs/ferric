@@ -99,7 +99,7 @@ Run the custom server with a configuration file:
 
 ## Packaging a custom build
 
-You can package a custom Ferric binary like the default build. The `packaging/` scripts and `just` commands expect compiled binaries in `target/`. Because the custom binary lives outside the main repository, copy its `target/` directory into a clone of the stock Ferric source and run the packaging commands there.
+You can package a custom Ferric binary like the default build. `cargo xtask package` expects compiled binaries in `target/`. Because the custom binary lives outside the main repository, copy its `target/` directory into a clone of the stock Ferric source and run the packaging commands there.
 
 ### 1. Build the custom binary
 
@@ -116,11 +116,11 @@ git clone https://github.com/Orrae-Labs/ferric -b main ferric-stock
 cd ferric-stock
 ```
 
-Keep this clone clean. It provides the packaging scripts (`packaging/`, `Justfile`, `cross-build/`) and the default configuration files (`configs/`, `wwwroot/`).
+Keep this clone clean. It provides `cargo xtask`, the files in `packaging/` and the default configuration files (`configs/`, `wwwroot/`).
 
 ### 3. Copy the `target` directory
 
-Copy the whole `target` directory from the custom project into the stock clone. The packaging scripts look for binaries in `target/release` or `target/<triple>/release`.
+Copy the whole `target` directory from the custom project into the stock clone. `cargo xtask package` looks for binaries in `target/release` or `target/<triple>/release`.
 
 ```bash
 # From the stock clone directory
@@ -129,35 +129,31 @@ cp -r /path/to/my-custom-ferric/target target
 ```
 
 > [!note]
-> The packaging scripts pick up every file in `target/release` that has no extension, or that has an `.exe`, `.so`, `.dll`, or `.dylib` extension on Windows. Make sure the custom binary name does not clash with build artifacts that you do not want to ship. `packaging/archive/package.sh` copies the binary plus `configs/ferric.release.conf` and `wwwroot/`.
+> `cargo xtask package` picks up every file in `target/release` that has no extension, or that has an `.exe`, `.so`, `.dll`, or `.dylib` extension. Make sure the custom binary name does not clash with build artifacts that you do not want to ship. An archive has these files plus `configs/ferric.release.conf` and `wwwroot/`.
 
-### 4. Run packaging commands with `just`
+### 4. Build the package
 
-Install `just` from [just.systems](https://just.systems/) and run the command you need:
+Run the command you need:
 
 ```bash
-just package                           # archive for host triple (tar.gz or zip)
-just package x86_64-unknown-linux-musl # archive for explicit target
-just package-deb x86_64-unknown-linux-musl  # Debian package (uses Docker)
-just package-rpm x86_64-unknown-linux-musl  # RPM package (uses Docker)
-
-# Windows (run in PowerShell)
-just package                           # zip for host
-just package-windows x86_64-pc-windows-msvc
+cargo xtask package archive                                     # archive for the host (tar.gz or zip)
+cargo xtask package archive --target x86_64-unknown-linux-musl  # archive for another target
+cargo xtask package deb --target x86_64-unknown-linux-gnu       # Debian package
+cargo xtask package rpm --target x86_64-unknown-linux-gnu       # RPM package
+cargo xtask package windows                                     # installer, on Windows only
 ```
 
-For FIPS builds, pass the FIPS flag:
+For FIPS builds, add `--fips`:
 
 ```bash
-just package "" true                   # FIPS archive for host
-just package x86_64-unknown-linux-musl true
-just package-deb x86_64-unknown-linux-musl true
+cargo xtask package archive --fips
+cargo xtask package deb --target x86_64-unknown-linux-gnu --fips
 ```
 
 The output appears in `dist/` in the stock clone directory, for example `dist/ferric-3.0.0-beta.11-x86_64-unknown-linux-musl.tar.gz`.
 
 > [!tip]
-> For cross-compilation, run `just cross-build <target> true` in the custom project first, then copy `target/` and run `just package <target>`.
+> For cross-compilation, build the custom project with `--target <target>`, then copy `target/` and pass the same `--target` to `cargo xtask package`.
 
 ### 5. Verify the package
 
