@@ -2960,7 +2960,6 @@ dependencies = [
  "http-body-util",
  "httpdate",
  "hyper-util",
- "rcgen",
  "rustls-pki-types",
  "serde",
  "serde_json",

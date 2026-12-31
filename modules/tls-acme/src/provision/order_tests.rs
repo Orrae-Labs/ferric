@@ -127,7 +127,7 @@ impl AcmeServer {
         let mut config = test_config(&["example.com"], CertKeySpec::default());
         let directory = format!("{}/directory", self.url);
         config.provider_list.write().await.primary.directory = directory.clone();
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
         let credentials = json!({
             "id": format!("{}/account/1", self.url),
             "key_pkcs8": URL_SAFE_NO_PAD.encode(key.serialize_der()),
@@ -768,4 +768,43 @@ async fn all_txt_values_of_an_order_exist_at_the_same_time() {
     assert!(error.to_string().contains("order is invalid"), "{error}");
     assert_eq!(*seen.lock(), [2, 2]);
     assert!(dns.records.lock().is_empty());
+}
+
+// Requirement: the account key is ECDSA P-384. An account with another key is refused with that
+// reason, and no other account is registered in its place.
+#[tokio::test]
+async fn an_account_with_a_p256_key_is_refused() {
+    let server = AcmeServer::start(Box::new(|_| Answer {
+        status: 500,
+        body: Value::Null,
+    }))
+    .await;
+    let mut config = server.config().await;
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let credentials = json!({
+        "id": format!("{}/account/1", server.url),
+        "key_pkcs8": URL_SAFE_NO_PAD.encode(key.serialize_der()),
+        "directory": config.directory,
+    });
+    config
+        .account_cache
+        .set(
+            &get_account_cache_key(&[], &config.directory),
+            credentials.to_string().into_bytes(),
+        )
+        .await
+        .unwrap();
+
+    let error = provision_certificate(&mut config, &event_sink())
+        .await
+        .unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("the ACME account key is not an ECDSA P-384 private key"),
+        "{error}"
+    );
+    assert!(server.requests("/account").is_empty());
+    assert!(server.requests("/order").is_empty());
 }

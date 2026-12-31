@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use aws_lc_rs::hmac;
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Signature};
+use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, Signature};
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use bytes::Bytes;
 use http::header::{ACCEPT, CONTENT_TYPE, LOCATION, USER_AGENT};
@@ -464,7 +464,7 @@ struct Key {
 impl Key {
     fn generate() -> Result<(Self, PrivatePkcs8KeyDer<'static>), Error> {
         let pkcs8 =
-            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &SystemRandom::new())
                 .map_err(|_| Error::Crypto)?;
         let pkcs8 = PrivatePkcs8KeyDer::from(pkcs8.as_ref().to_vec());
         Ok((Self::from_pkcs8_der(&pkcs8)?, pkcs8))
@@ -472,7 +472,7 @@ impl Key {
 
     fn from_pkcs8_der(pkcs8: &PrivatePkcs8KeyDer<'_>) -> Result<Self, Error> {
         let pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.secret_pkcs8_der())
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, pkcs8.secret_pkcs8_der())
                 .map_err(|_| Error::AccountKey)?;
         let jwk = Jwk::new(&pair)?;
         let thumbprint = BASE64_URL_SAFE_NO_PAD.encode(jwk.thumbprint_sha256()?);
@@ -488,7 +488,7 @@ impl Signer for Key {
     type Signature = Signature;
 
     fn algorithm(&self) -> SigningAlgorithm {
-        SigningAlgorithm::Es256
+        SigningAlgorithm::Es384
     }
 
     fn key_or_id(&self) -> KeyOrKeyId<'_> {

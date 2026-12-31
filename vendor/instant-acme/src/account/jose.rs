@@ -60,8 +60,8 @@ fn base64(data: &impl Serialize) -> Result<String, serde_json::Error> {
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub(super) enum SigningAlgorithm {
-    /// ECDSA using P-256 and SHA-256
-    Es256,
+    /// ECDSA using P-384 and SHA-384 (RFC 7518 section 3.4)
+    Es384,
     /// HMAC with SHA-256
     Hs256,
 }
@@ -102,10 +102,10 @@ impl Jwk {
         let point = key.public_key().as_ref();
         let (x, y) = point
             .split_first()
-            .and_then(|(_, coordinates)| coordinates.split_at_checked(32))
+            .and_then(|(_, coordinates)| coordinates.split_at_checked(48))
             .ok_or(Error::Crypto)?;
         Ok(Self {
-            crv: "P-256",
+            crv: "P-384",
             kty: "EC",
             x: BASE64_URL_SAFE_NO_PAD.encode(x),
             y: BASE64_URL_SAFE_NO_PAD.encode(y),
@@ -122,17 +122,90 @@ pub(super) struct Empty {}
 
 #[cfg(test)]
 mod tests {
+    use aws_lc_rs::signature::{
+        ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED, UnparsedPublicKey,
+    };
+    use rustls_pki_types::PrivatePkcs8KeyDer;
+    use serde_json::{Value, json};
+
+    use super::super::Key;
     use super::*;
 
-    // Requirement: some servers refuse members that a key does not need.
+    // A P-384 key from `openssl genpkey`. The coordinates of its public key, and the SHA-256 of
+    // its canonical JWK (RFC 7638 section 3), come from openssl and Python, not from this crate.
+    const P384_KEY: &str = "MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDCds-NjSy7Y118Vpmg8_X3Y7QzcM4mSWi-VqEkJQkEjz9WohMlrvrmzLXKKX2tG2mWhZANiAAQvPFEpm7Y-xwOxKHPNoX8rQZx-OUU844aDQgWSe39iyd2CeMVkpbl7rpMJr5LpfEuNvum4sYhroaNT4NTihtFdCVK41sfKTTHHqG-sR_INTDfgjKxUCqL16ki4JDVYr1k";
+    const X: &str = "LzxRKZu2PscDsShzzaF_K0GcfjlFPOOGg0IFknt_YsndgnjFZKW5e66TCa-S6XxL";
+    const Y: &str = "jb7puLGIa6GjU-DU4obRXQlSuNbHyk0xx6hvrEfyDUw34IysVAqi9epIuCQ1WK9Z";
+    const THUMBPRINT: &str = "YexUxy7XB4l3jC4OBGXcayMwSx3zKQiaNbRc8-4nehk";
+
+    fn pkcs8(base64url: &str) -> PrivatePkcs8KeyDer<'static> {
+        BASE64_URL_SAFE_NO_PAD.decode(base64url).unwrap().into()
+    }
+
+    fn json_of(base64url: &str) -> Value {
+        serde_json::from_slice(&BASE64_URL_SAFE_NO_PAD.decode(base64url).unwrap()).unwrap()
+    }
+
+    // Requirement: some servers refuse members that a key does not need (RFC 7518 section 6.2.1),
+    // and the coordinates of P-384 have 48 bytes.
     #[test]
     fn a_jwk_has_only_the_required_members() {
-        let key = rcgen::KeyPair::generate().unwrap().serialize_der();
-        let key =
-            EcdsaKeyPair::from_pkcs8(&aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING, &key)
-                .unwrap();
-        let jwk = serde_json::to_value(Jwk::new(&key).unwrap()).unwrap();
-        let members: Vec<_> = jwk.as_object().unwrap().keys().collect();
-        assert_eq!(members, ["crv", "kty", "x", "y"]);
+        let key = Key::from_pkcs8_der(&pkcs8(P384_KEY)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&key.jwk).unwrap(),
+            json!({"crv": "P-384", "kty": "EC", "x": X, "y": Y})
+        );
+    }
+
+    // Requirement (RFC 8555 section 8.1, RFC 7638): the thumbprint is the SHA-256 digest.
+    #[test]
+    fn the_thumbprint_is_that_of_the_key() {
+        let key = Key::from_pkcs8_der(&pkcs8(P384_KEY)).unwrap();
+        assert_eq!(key.thumbprint, THUMBPRINT);
+    }
+
+    // Requirement (RFC 7518 section 3.4): an ES384 signature is R and S, 48 bytes each.
+    #[test]
+    fn a_request_is_signed_with_es384() {
+        let (key, key_pkcs8) = Key::generate().unwrap();
+        let signed = JoseJson::new(
+            Some(&json!({})),
+            &key,
+            Some("nonce"),
+            "https://ca.test/new-account",
+        )
+        .unwrap();
+
+        let header = json_of(&signed.protected);
+        assert_eq!(header["alg"], "ES384");
+        assert_eq!(header["jwk"]["crv"], "P-384");
+        let signature = BASE64_URL_SAFE_NO_PAD.decode(&signed.signature).unwrap();
+        assert_eq!(signature.len(), 96);
+        let pair = EcdsaKeyPair::from_pkcs8(
+            &aws_lc_rs::signature::ECDSA_P384_SHA384_FIXED_SIGNING,
+            key_pkcs8.secret_pkcs8_der(),
+        )
+        .unwrap();
+        UnparsedPublicKey::new(&ECDSA_P384_SHA384_FIXED, pair.public_key().as_ref())
+            .verify(
+                format!("{}.{}", signed.protected, signed.payload).as_bytes(),
+                &signature,
+            )
+            .unwrap();
+    }
+
+    // Requirement: an account key is a P-384 key.
+    #[test]
+    fn a_key_of_another_curve_is_refused() {
+        let other = EcdsaKeyPair::generate_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            &aws_lc_rs::rand::SystemRandom::new(),
+        )
+        .unwrap();
+        let other = PrivatePkcs8KeyDer::from(other.as_ref().to_vec());
+        assert!(matches!(
+            Key::from_pkcs8_der(&other),
+            Err(Error::AccountKey)
+        ));
     }
 }

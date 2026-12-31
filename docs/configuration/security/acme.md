@@ -134,6 +134,12 @@ example.com {
 
 NIST has [deprecated](https://csrc.nist.gov/projects/crypto-transitions/timelines) P-256 and Ed25519 and disallows them for new signatures after 2027. RSA and the larger curves are deprecated after 2028. The ACME server decides which algorithms it accepts.
 
+### Account key
+
+Ferric signs its requests to the ACME server with an account key, apart from the key of the certificate. The account key is always ECDSA P-384 (`ES384`), and `key_algo` does not change it. A server that does not accept `ES384` refuses the account with `badSignatureAlgorithm`. The thumbprint of the key in challenge responses is SHA-256, as RFC 8555 requires.
+
+Ferric does not use an `account_<hash>` file whose key is of another type: provisioning fails with `the ACME account key is not an ECDSA P-384 private key in PKCS#8`. Remove the file, and Ferric registers a new account.
+
 ## Modes
 
 ### Eager mode

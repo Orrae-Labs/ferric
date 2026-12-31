@@ -17,7 +17,7 @@ pub enum Error {
     Api(#[from] Problem),
     #[error("cryptographic operation failed")]
     Crypto,
-    #[error("the ACME account key is not an ECDSA P-256 private key in PKCS#8")]
+    #[error("the ACME account key is not an ECDSA P-384 private key in PKCS#8")]
     AccountKey,
     #[error("invalid request to the ACME server: {0}")]
     Request(#[from] http::Error),
