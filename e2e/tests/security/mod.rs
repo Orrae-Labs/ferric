@@ -8,7 +8,7 @@ mod fproxy;
 mod http;
 mod ip_access;
 mod limit;
-mod limit_redis;
+mod limit_valkey;
 mod limit_zones;
 mod routing;
 

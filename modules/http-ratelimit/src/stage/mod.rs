@@ -25,9 +25,9 @@ use parking_lot::Mutex;
 use typemap_rev::TypeMapKey;
 
 use crate::backends::runtime::sleep_for_throttle;
-use crate::backends::{MemoryBackend, RateLimitDecision, RedisBackend, RedisBackendError};
+use crate::backends::{MemoryBackend, RateLimitDecision, ValkeyBackend, ValkeyBackendError};
 use crate::config::{
-    BackendConfig, ConfiguredLimits, RateLimitConfig, RateLimitZoneId, RedisConfig,
+    BackendConfig, ConfiguredLimits, RateLimitConfig, RateLimitZoneId, ValkeyConfig,
     parse_backend_config, parse_rate_limit_config, resolve_zone_id,
 };
 use crate::key_extractor::KeyExtractor;
@@ -48,7 +48,7 @@ const MAX_REJECTION_LOG_KEYS: usize = 10_000;
 /// The engine is created once during module loading and shared across all
 /// stage invocations. It maintains one in-memory backend per unique
 /// (zone, rule fingerprint) pair so that hosts in different zones get isolated
-/// state, and one Redis backend per configured server. In Redis, the keys keep
+/// state, and one Valkey backend per configured server. In Valkey, the keys keep
 /// zones and rules apart.
 #[expect(
     clippy::redundant_pub_crate,
@@ -57,7 +57,7 @@ const MAX_REJECTION_LOG_KEYS: usize = 10_000;
 pub(crate) struct RateLimitEngine {
     /// In-memory backends by zone and rule fingerprint.
     memory_backends: Mutex<RuleBackends<MemoryBackend>>,
-    redis_backends: Mutex<RedisBackends>,
+    valkey_backends: Mutex<ValkeyBackends>,
     /// Last rejection-log time per zone, rule fingerprint and lookup key.
     /// Bounds transition-log volume: a key logs at most once per
     /// suppression window while it stays over limit.
@@ -66,10 +66,10 @@ pub(crate) struct RateLimitEngine {
     last_rejection_log_sweep: Mutex<Option<Instant>>,
 }
 
-/// The Redis backends by backend fingerprint.
+/// The Valkey backends by backend fingerprint.
 #[derive(Default)]
-struct RedisBackends {
-    shared: HashMap<String, Arc<RedisBackend>>,
+struct ValkeyBackends {
+    shared: HashMap<String, Arc<ValkeyBackend>>,
     /// The servers of the configuration in use, `None` before the first one.
     configured: Option<HashSet<String>>,
 }
@@ -83,23 +83,27 @@ impl RateLimitEngine {
     pub(crate) fn new() -> Self {
         Self {
             memory_backends: Mutex::new(HashMap::new()),
-            redis_backends: Mutex::default(),
+            valkey_backends: Mutex::default(),
             rejection_logs: DashMap::with_hasher(FxBuildHasher),
             last_rejection_log_sweep: Mutex::new(None),
         }
     }
 
-    /// Drops the buckets and the Redis connections that `limits`, those of a new configuration,
+    /// Drops the buckets and the Valkey connections that `limits`, those of a new configuration,
     /// don't use. A request that began before that can still bring buckets back, until the next
     /// load.
     pub(crate) fn retain(&self, limits: &ConfiguredLimits) {
         let rules: HashSet<String> = limits.rules.iter().map(Self::rule_fingerprint).collect();
-        let servers: HashSet<String> = limits.redis.iter().map(RedisConfig::fingerprint).collect();
+        let servers: HashSet<String> = limits
+            .valkey
+            .iter()
+            .map(ValkeyConfig::fingerprint)
+            .collect();
         self.memory_backends.lock().retain(|_, backends| {
             backends.retain(|fingerprint, _| rules.contains(fingerprint));
             !backends.is_empty()
         });
-        let mut backends = self.redis_backends.lock();
+        let mut backends = self.valkey_backends.lock();
         backends
             .shared
             .retain(|fingerprint, _| servers.contains(fingerprint));
@@ -125,7 +129,7 @@ impl RateLimitEngine {
     /// Namespaced key for distributed backends.
     ///
     /// Memory backends are already sharded per rule, so they use the raw
-    /// user key. Redis keys embed zone + fingerprint to isolate rules sharing
+    /// user key. Valkey keys embed zone + fingerprint to isolate rules sharing
     /// one server. The braces keep all keys of a rule in one hash slot of a
     /// cluster, because one script call uses several of them.
     fn namespaced_key(zone_id: &RateLimitZoneId, fingerprint: &str, user_key: &str) -> String {
@@ -155,29 +159,29 @@ impl RateLimitEngine {
         backend
     }
 
-    /// The backend for a Redis server. All rules share it and its connection, so that
+    /// The backend for a Valkey server. All rules share it and its connection, so that
     /// a new connection works for all of them at once. A request that began with an earlier
     /// configuration gets its own one if the server is not configured any more.
-    fn redis_backend(
+    fn valkey_backend(
         &self,
-        redis_config: &RedisConfig,
-    ) -> Result<Arc<RedisBackend>, RedisBackendError> {
-        let backend_fingerprint = redis_config.fingerprint();
+        valkey_config: &ValkeyConfig,
+    ) -> Result<Arc<ValkeyBackend>, ValkeyBackendError> {
+        let backend_fingerprint = valkey_config.fingerprint();
 
-        if let Some(existing) = self.redis_backends.lock().shared.get(&backend_fingerprint) {
+        if let Some(existing) = self.valkey_backends.lock().shared.get(&backend_fingerprint) {
             return Ok(existing.clone());
         }
 
-        if redis_config.url.is_empty() {
-            return Err(RedisBackendError::MissingUrl);
+        if valkey_config.url.is_empty() {
+            return Err(ValkeyBackendError::MissingUrl);
         }
-        let backend = Arc::new(RedisBackend::new(
-            &redis_config.url,
-            redis_config.key_prefix.clone(),
-            redis_config.timeout,
+        let backend = Arc::new(ValkeyBackend::new(
+            &valkey_config.url,
+            valkey_config.key_prefix.clone(),
+            valkey_config.timeout,
         )?);
 
-        let mut backends = self.redis_backends.lock();
+        let mut backends = self.valkey_backends.lock();
         let is_configured = backends
             .configured
             .as_ref()
@@ -281,7 +285,7 @@ impl RateLimitEngine {
 
         let earlier = ctx.remove::<CheckedRules>();
         let mut progress = Progress {
-            has_redis_timed_out: false,
+            has_valkey_timed_out: false,
             earlier: earlier
                 .filter(|earlier| earlier.zone_id == zone_id && earlier.backend == backend_config)
                 .map_or_else(Vec::new, |earlier| earlier.rules),
@@ -347,14 +351,14 @@ impl RateLimitEngine {
                 self.check_memory_rule(ctx, scope, &fingerprint, &keys)
                     .await
             }
-            BackendConfig::Redis(redis_config) => {
-                self.check_redis_rule(
+            BackendConfig::Valkey(valkey_config) => {
+                self.check_valkey_rule(
                     ctx,
                     scope,
-                    redis_config,
+                    valkey_config,
                     &fingerprint,
                     &keys,
-                    &mut progress.has_redis_timed_out,
+                    &mut progress.has_valkey_timed_out,
                 )
                 .await
             }
@@ -418,25 +422,25 @@ impl RateLimitEngine {
         clippy::future_not_send,
         reason = "the throttle sleep may use zincio timers, which belong to one thread-per-core runtime and never move between threads"
     )]
-    async fn check_redis_rule(
+    async fn check_valkey_rule(
         &self,
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
-        redis_config: &RedisConfig,
+        valkey_config: &ValkeyConfig,
         fingerprint: &str,
         keys: &[String],
-        has_redis_timed_out: &mut bool,
+        has_valkey_timed_out: &mut bool,
     ) -> RuleOutcome {
         let config = scope.config;
-        let fail_open = redis_config.fail_open;
-        if *has_redis_timed_out {
-            let error = RedisBackendError::Timeout;
+        let fail_open = valkey_config.fail_open;
+        if *has_valkey_timed_out {
+            let error = ValkeyBackendError::Timeout;
             return Self::backend_failure(ctx, scope, fail_open, &error, false);
         }
-        let backend = match self.redis_backend(redis_config) {
+        let backend = match self.valkey_backend(valkey_config) {
             Ok(b) => b,
             Err(e) => {
-                // Invalid backend config (e.g. redis without URL).
+                // Invalid backend config (e.g. valkey without URL).
                 return Self::backend_failure(ctx, scope, fail_open, &e, false);
             }
         };
@@ -455,7 +459,7 @@ impl RateLimitEngine {
         let decision = match request.send(&backend).await {
             Ok(decision) => decision,
             Err(error) => {
-                *has_redis_timed_out = error.is_timeout();
+                *has_valkey_timed_out = error.is_timeout();
                 return Self::backend_failure(ctx, scope, fail_open, &error, false);
             }
         };
@@ -478,7 +482,7 @@ impl RateLimitEngine {
                         key_index,
                     },
                     Err(e) => {
-                        *has_redis_timed_out = e.is_timeout();
+                        *has_valkey_timed_out = e.is_timeout();
                         return Self::backend_failure(ctx, scope, fail_open, &e, true);
                     }
                 }
@@ -524,7 +528,7 @@ impl RateLimitEngine {
         ctx: &mut HttpContext,
         scope: &RuleScope<'_>,
         fail_open: bool,
-        error: &RedisBackendError,
+        error: &ValkeyBackendError,
         throttled: bool,
     ) -> RuleOutcome {
         Self::emit_backend_error(ctx, scope, &error.to_string());
@@ -704,7 +708,7 @@ impl RateLimitEngine {
         );
     }
 
-    /// Emit `ferric.ratelimit.backend_errors` and a WARN log for Redis failures.
+    /// Emit `ferric.ratelimit.backend_errors` and a WARN log for Valkey failures.
     fn emit_backend_error(ctx: &mut HttpContext, scope: &RuleScope<'_>, error: &str) {
         let zone_id = scope.zone_id;
         let backend_label = scope.backend_label;
@@ -734,7 +738,7 @@ impl RateLimitEngine {
             attributes: scope.metric_attributes(),
             measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
             unit: Some(ERROR_UNIT),
-            description: Some("Rate limit backend errors (e.g. Redis unavailable)."),
+            description: Some("Rate limit backend errors (e.g. Valkey unavailable)."),
             trace_context: current_event_trace_context(ctx),
         }));
         let sa = ctx.get_span_attributes();
@@ -780,8 +784,8 @@ const ERROR_UNIT: &str = "{error}";
 
 /// What a check of the rules of a request goes through.
 struct Progress {
-    /// After a timeout, the other rules don't wait for Redis as well.
-    has_redis_timed_out: bool,
+    /// After a timeout, the other rules don't wait for Valkey as well.
+    has_valkey_timed_out: bool,
     /// The rules that the first run checked, if this is the second one.
     earlier: Vec<CheckedRule>,
     checked: Vec<CheckedRule>,
@@ -878,7 +882,7 @@ impl RuleScope<'_> {
     }
 }
 
-/// One request for a token from each of some Redis buckets.
+/// One request for a token from each of some Valkey buckets.
 struct TokenRequest<'a> {
     lookup_keys: &'a [String],
     capacity: u64,
@@ -887,7 +891,7 @@ struct TokenRequest<'a> {
 }
 
 impl TokenRequest<'_> {
-    async fn send(&self, backend: &RedisBackend) -> Result<RateLimitDecision, RedisBackendError> {
+    async fn send(&self, backend: &ValkeyBackend) -> Result<RateLimitDecision, ValkeyBackendError> {
         backend
             .try_consume(
                 self.lookup_keys.to_vec(),

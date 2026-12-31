@@ -87,7 +87,7 @@
    "modules/http-ratelimit/src/backends/memory/registry.rs",
    "modules/http-ratelimit/src/backends/memory/token_bucket.rs",
    "modules/http-ratelimit/src/backends/mod.rs",
-   "modules/http-ratelimit/src/backends/redis.rs",
+   "modules/http-ratelimit/src/backends/valkey.rs",
    "modules/http-ratelimit/src/backends/runtime.rs",
    "modules/http-ratelimit/src/config.rs",
    "modules/http-ratelimit/src/key_extractor.rs",
@@ -1005,7 +1005,7 @@
    "e2e/tests/security/http.rs",
    "e2e/tests/security/ip_access.rs",
    "e2e/tests/security/limit.rs",
-   "e2e/tests/security/limit_redis.rs",
+   "e2e/tests/security/limit_valkey.rs",
    "e2e/tests/security/limit_zones.rs",
    "e2e/tests/security/mod.rs",
    "e2e/tests/security/routing.rs"

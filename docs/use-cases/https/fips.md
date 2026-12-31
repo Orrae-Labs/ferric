@@ -109,7 +109,6 @@ FIPS builds still contain non-approved hashes and random generators for non-cryp
 - Hash-map hashers for in-memory tables, load balancer rings, and connection dispatch.
 - Non-security random values for OCSP refresh jitter, load balancer selection, trace identifiers, and multipart boundaries, as well as non-security-related uses for QUIC and DNS resolution.
 - Base64 and hex encodings for configuration and protocol formatting.
-- SHA-1 hashes (deprecated for cryptographic use) for Redis/Valkey Lua script hashing. This also uses non-FIPS-certified SHA-1 implementation.
 
 ## Known limitations
 

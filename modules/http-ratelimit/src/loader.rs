@@ -18,8 +18,8 @@ pub struct HttpRateLimitModuleLoader {
     engine: Arc<RateLimitEngine>,
 }
 
-/// Runtime module that captures the secondary Tokio handle for Redis I/O, and
-/// checks the Redis servers.
+/// Runtime module that captures the secondary Tokio handle for Valkey I/O, and
+/// checks the Valkey servers.
 pub struct HttpRateLimitModule {
     engine: Arc<RateLimitEngine>,
     limits: ConfiguredLimits,
@@ -39,8 +39,8 @@ impl ferric_core::Module for HttpRateLimitModule {
         // Not before this, because Ferric could still refuse the configuration.
         self.engine.retain(&self.limits);
         let handle = capture_secondary_handle(runtime);
-        // The server starts without waiting, because it also works while Redis is down.
-        for config in self.limits.redis.clone() {
+        // The server starts without waiting, because it also works while Valkey is down.
+        for config in self.limits.valkey.clone() {
             handle.spawn(async move {
                 if let Err(message) = check(&config).await {
                     ferric_core::log_error!("{message}");
@@ -238,7 +238,7 @@ fn register_backend_directives(registry: &mut ferric_core::directives::Directive
             Directive {
                 name: "rate_limit_backend",
                 usage: "rate_limit_backend { ... }",
-                description: "This directive configures the rate limit storage backend (memory or Redis/Valkey). Inherits from global scope when not set.",
+                description: "This directive configures the rate limit storage backend (memory or Valkey). Inherits from global scope when not set.",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
                 subblock_link: Some(DirectiveSubblock::custom("http_ratelimit_backend")),
@@ -248,7 +248,7 @@ fn register_backend_directives(registry: &mut ferric_core::directives::Directive
         .register(
             Directive {
                 name: "type",
-                usage: "type <memory|redis>",
+                usage: "type <memory|valkey>",
                 description: "This directive selects the rate limit backend type.",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
@@ -259,8 +259,8 @@ fn register_backend_directives(registry: &mut ferric_core::directives::Directive
         .register(
             Directive {
                 name: "url",
-                usage: "url <redis-url>",
-                description: "This directive sets the Redis/Valkey URL (required for redis backends).",
+                usage: "url <valkey-url>",
+                description: "This directive sets the Valkey URL (required for valkey backends).",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
                 subblock_link: None,
@@ -271,7 +271,7 @@ fn register_backend_directives(registry: &mut ferric_core::directives::Directive
             Directive {
                 name: "key_prefix",
                 usage: "key_prefix <prefix>",
-                description: "This directive sets the prefix for Redis rate limit keys.",
+                description: "This directive sets the prefix for Valkey rate limit keys.",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
                 subblock_link: None,
@@ -282,7 +282,7 @@ fn register_backend_directives(registry: &mut ferric_core::directives::Directive
             Directive {
                 name: "timeout",
                 usage: "timeout <milliseconds>|<duration>",
-                description: "This directive sets the per-request timeout for Redis operations.",
+                description: "This directive sets the per-request timeout for Valkey operations.",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
                 subblock_link: None,
@@ -293,7 +293,7 @@ fn register_backend_directives(registry: &mut ferric_core::directives::Directive
             Directive {
                 name: "fail_open",
                 usage: "fail_open [bool]",
-                description: "This directive controls whether Redis errors allow (true, default) or deny (false) requests.",
+                description: "This directive controls whether Valkey errors allow (true, default) or deny (false) requests.",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
                 subblock_link: None,

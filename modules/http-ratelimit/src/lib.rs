@@ -10,7 +10,14 @@ mod config;
 mod key_extractor;
 mod loader;
 mod stage;
+#[cfg(test)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+mod test_valkey;
 mod validator;
+mod valkey;
 
 /// Items the fuzz targets in `fuzz/` reach. Built only with the `fuzz` feature; not a stable API.
 #[cfg(feature = "fuzz")]

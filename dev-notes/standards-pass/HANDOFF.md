@@ -75,7 +75,7 @@ The fixer prompt in standards-wf.js already carries these. They are the mistakes
 - Keep doc comments attached to their item when inserting new items.
 - A known open problem gets a `// FIXME:` at the code, not only a line in the commit message.
 - Never delete a test without a replacement; never pin wrong behaviour in a test.
-- An error type whose `Display` prints the wrapped error returns that error's own `source()`, so chains print each message once. Check the wrapped type: `redis::RedisError` prints its own source.
+- An error type whose `Display` prints the wrapped error returns that error's own `source()`, so chains print each message once. Check the wrapped type, because some print their own source.
 - Commit messages must be accurate, including claims about dependencies. Check the dependency's source before asserting how it behaves.
 - A partial fix must not leave a hand-kept duplicate (for example a validator list next to a shared table).
 

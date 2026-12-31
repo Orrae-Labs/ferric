@@ -39,8 +39,8 @@ pub(crate) enum BackendType {
     /// Single-node in-memory buckets (default).
     #[default]
     Memory,
-    /// Distributed Redis/Valkey buckets.
-    Redis,
+    /// Distributed Valkey buckets.
+    Valkey,
 }
 
 impl BackendType {
@@ -48,7 +48,7 @@ impl BackendType {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "memory" => Some(Self::Memory),
-            "redis" | "valkey" => Some(Self::Redis),
+            "valkey" => Some(Self::Valkey),
             _ => None,
         }
     }
@@ -68,8 +68,8 @@ pub(crate) enum BackendConfig {
     /// Single-node in-memory buckets.
     #[default]
     Memory,
-    /// Distributed Redis/Valkey buckets.
-    Redis(RedisConfig),
+    /// Distributed Valkey buckets.
+    Valkey(ValkeyConfig),
 }
 
 impl BackendConfig {
@@ -78,29 +78,29 @@ impl BackendConfig {
     pub(crate) const fn label(&self) -> &'static str {
         match self {
             Self::Memory => "memory",
-            Self::Redis(_) => "redis",
+            Self::Valkey(_) => "valkey",
         }
     }
 }
 
-/// Settings of a Redis/Valkey backend.
+/// Settings of a Valkey backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) struct RedisConfig {
-    /// Redis/Valkey URL (`redis://`, `valkey://`).
+pub(crate) struct ValkeyConfig {
+    /// Valkey URL (`valkey://`).
     pub url: String,
-    /// Prefix prepended to every Redis key.
+    /// Prefix prepended to every Valkey key.
     pub key_prefix: String,
-    /// Per-request Redis timeout.
+    /// Per-request Valkey timeout.
     pub timeout: std::time::Duration,
-    /// On Redis errors, allow (`true`) or deny (`false`) the request.
+    /// On Valkey errors, allow (`true`) or deny (`false`) the request.
     pub fail_open: bool,
 }
 
-impl RedisConfig {
+impl ValkeyConfig {
     const DEFAULT_KEY_PREFIX: &'static str = "ferric:rl:";
     const DEFAULT_TIMEOUT_MS: u64 = 200;
 
@@ -108,7 +108,7 @@ impl RedisConfig {
     #[must_use]
     pub(crate) fn fingerprint(&self) -> String {
         format!(
-            "backend:redis|url:{}|prefix:{}|timeout:{}|fail_open:{}",
+            "backend:valkey|url:{}|prefix:{}|timeout:{}|fail_open:{}",
             self.url,
             self.key_prefix,
             self.timeout.as_millis(),
@@ -146,11 +146,11 @@ pub(crate) fn parse_backend_config(
 )]
 pub(crate) struct ConfiguredLimits {
     pub rules: Vec<RateLimitConfig>,
-    /// The Redis servers, each once. Empty if there is no rule.
-    pub redis: Vec<RedisConfig>,
+    /// The Valkey servers, each once. Empty if there is no rule.
+    pub valkey: Vec<ValkeyConfig>,
 }
 
-/// All rules and Redis servers of a configuration, those of nested blocks too.
+/// All rules and Valkey servers of a configuration, those of nested blocks too.
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -168,16 +168,16 @@ pub(crate) fn configured_limits(config: &ServerConfiguration) -> ConfiguredLimit
                     limits.rules.extend(parse_rate_limit_block(children));
                 } else if name != "rate_limit_backend" {
                     blocks.push(children);
-                } else if let BackendConfig::Redis(redis) = parse_backend_block(children)
-                    && !limits.redis.contains(&redis)
+                } else if let BackendConfig::Valkey(valkey) = parse_backend_block(children)
+                    && !limits.valkey.contains(&valkey)
                 {
-                    limits.redis.push(redis);
+                    limits.valkey.push(valkey);
                 }
             }
         }
     }
     if limits.rules.is_empty() {
-        limits.redis.clear();
+        limits.valkey.clear();
     }
     limits
 }
@@ -191,11 +191,11 @@ fn parse_backend_block(block: &ServerConfigurationBlock) -> BackendConfig {
 
     match backend_type {
         BackendType::Memory => BackendConfig::Memory,
-        BackendType::Redis => BackendConfig::Redis(parse_redis_config(block)),
+        BackendType::Valkey => BackendConfig::Valkey(parse_valkey_config(block)),
     }
 }
 
-fn parse_redis_config(block: &ServerConfigurationBlock) -> RedisConfig {
+fn parse_valkey_config(block: &ServerConfigurationBlock) -> ValkeyConfig {
     let url = block
         .get_value("url")
         .and_then(|v| v.as_str())
@@ -205,13 +205,13 @@ fn parse_redis_config(block: &ServerConfigurationBlock) -> RedisConfig {
     let key_prefix = block
         .get_value("key_prefix")
         .and_then(|v| v.as_str())
-        .unwrap_or(RedisConfig::DEFAULT_KEY_PREFIX)
+        .unwrap_or(ValkeyConfig::DEFAULT_KEY_PREFIX)
         .to_string();
 
     let timeout = block
         .get_value("timeout")
         .and_then(parse_timeout_value)
-        .unwrap_or_else(|| std::time::Duration::from_millis(RedisConfig::DEFAULT_TIMEOUT_MS));
+        .unwrap_or_else(|| std::time::Duration::from_millis(ValkeyConfig::DEFAULT_TIMEOUT_MS));
 
     // `fail_open` defaults to true. Absent means true; present flag without
     // args means true; explicit boolean is honored.
@@ -221,7 +221,7 @@ fn parse_redis_config(block: &ServerConfigurationBlock) -> RedisConfig {
         true
     };
 
-    RedisConfig {
+    ValkeyConfig {
         url,
         key_prefix,
         timeout,
@@ -515,16 +515,16 @@ mod tests {
         }
     }
 
-    fn redis(url: &str) -> ServerConfigurationBlock {
+    fn valkey(url: &str) -> ServerConfigurationBlock {
         block(vec![
-            ("type", Some("redis"), None),
+            ("type", Some("valkey"), None),
             ("url", Some(url), None),
         ])
     }
 
-    // Requirement: every Redis server that a rule can use is checked once at startup.
+    // Requirement: every Valkey server that a rule can use is checked once at startup.
     #[test]
-    fn all_redis_servers_are_found_once() {
+    fn all_valkey_servers_are_found_once() {
         let rule = || {
             let mut rule = block(vec![("rate", None, None)]);
             for entry in Arc::make_mut(&mut rule.directives).values_mut().flatten() {
@@ -532,11 +532,17 @@ mod tests {
             }
             Some(rule)
         };
-        let location = |name| Some(block(vec![("rate_limit_backend", None, Some(redis(name)))]));
+        let location = |name| {
+            Some(block(vec![(
+                "rate_limit_backend",
+                None,
+                Some(valkey(name)),
+            )]))
+        };
         let host = |rule| {
             let host = block(vec![
-                ("rate_limit_backend", None, Some(redis("redis://a"))),
-                ("location", None, location("redis://b")),
+                ("rate_limit_backend", None, Some(valkey("valkey://a"))),
+                ("location", None, location("valkey://b")),
                 ("rate_limit", None, rule),
             ]);
             ServerConfigurationPort {
@@ -548,18 +554,18 @@ mod tests {
             global_config: Arc::new(block(vec![(
                 "rate_limit_backend",
                 None,
-                Some(redis("redis://a")),
+                Some(valkey("valkey://a")),
             )])),
             ports: std::iter::once(("http".to_string(), vec![host(rule())])).collect(),
         };
         let limits = configured_limits(&config);
         assert_eq!(limits.rules.len(), 1);
-        let mut urls: Vec<_> = limits.redis.into_iter().map(|c| c.url).collect();
+        let mut urls: Vec<_> = limits.valkey.into_iter().map(|c| c.url).collect();
         urls.sort_unstable();
-        assert_eq!(urls, ["redis://a", "redis://b"]);
+        assert_eq!(urls, ["valkey://a", "valkey://b"]);
 
         // Without a rule, no request needs the server.
         config.ports.clear();
-        assert_eq!(configured_limits(&config).redis, []);
+        assert_eq!(configured_limits(&config).valkey, []);
     }
 }

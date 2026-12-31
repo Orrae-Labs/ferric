@@ -130,18 +130,18 @@ api.example.com {
 
 ## Distributed limits
 
-In-memory buckets apply to one Ferric instance and do not survive a configuration reload. To share limits across instances, configure a `rate_limit_backend` block with `type redis`:
+In-memory buckets apply to one Ferric instance and do not survive a configuration reload. To share limits across instances, configure a `rate_limit_backend` block with `type valkey`:
 
 ```ferric
 {
     rate_limit_backend {
-        type redis
-        url redis://127.0.0.1:6379/0
+        type valkey
+        url valkey://127.0.0.1:6379/0
     }
 }
 ```
 
-Redis-backed buckets survive reloads. By default, `fail_open true` allows traffic when Redis is unavailable. Set `fail_open false` for high-security endpoints such as login.
+Valkey-backed buckets survive reloads. By default, `fail_open true` allows traffic when Valkey is unavailable. Set `fail_open false` for high-security endpoints such as login.
 
 > [!info]
 > For all options, see [Configuration: rate limiting](/docs/configuration/content/rate-limit).

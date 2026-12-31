@@ -1,6 +1,6 @@
 use super::*;
-use crate::backends::test_redis::{TEST_REDIS_URL, closed_port_url, slow_server, unique_suffix};
 use crate::loader::HttpRateLimitModuleLoader;
+use crate::test_valkey::{TEST_VALKEY_URL, closed_port_url, slow_server, unique_suffix};
 use bytes::Bytes;
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::{
@@ -459,12 +459,12 @@ async fn a_refused_request_uses_no_tokens() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
-async fn a_refused_request_uses_no_tokens_in_redis() {
+#[ignore = "needs a Valkey server at TEST_VALKEY_URL"]
+async fn a_refused_request_uses_no_tokens_in_valkey() {
     let mut config = make_config_with_key(1, "request.header.X-Api-Key");
     config.add_layer(backend_layer(make_backend_block(
-        "redis",
-        Some(TEST_REDIS_URL),
+        "valkey",
+        Some(TEST_VALKEY_URL),
         Some(false),
         Some(unique_prefix("refused")),
     )));
@@ -472,9 +472,9 @@ async fn a_refused_request_uses_no_tokens_in_redis() {
     assert_eq!(run_with_values(&config, &requests).await, expected);
 }
 
-/// Rules in the order in which they are checked, on the Redis server at `url`.
-fn redis_rules(rates: &[u64], url: &str, timeout: &str) -> LayeredConfiguration {
-    let mut backend = make_backend_block("redis", Some(url), Some(true), None);
+/// Rules in the order in which they are checked, on the Valkey server at `url`.
+fn valkey_rules(rates: &[u64], url: &str, timeout: &str) -> LayeredConfiguration {
+    let mut backend = make_backend_block("valkey", Some(url), Some(true), None);
     let timeout = timeout.parse().map_or_else(
         |_| ServerConfigurationValue::String(timeout.to_string(), None),
         |millis| ServerConfigurationValue::Number(millis, None),
@@ -493,32 +493,32 @@ fn redis_rules(rates: &[u64], url: &str, timeout: &str) -> LayeredConfiguration 
     config
 }
 
-// Requirement: a Redis server that is slow but answers in time never causes a
+// Requirement: a Valkey server that is slow but answers in time never causes a
 // rule to be skipped, however long all checks take together.
 #[tokio::test]
-async fn a_slow_redis_is_asked_for_every_rule() {
+async fn a_slow_valkey_is_asked_for_every_rule() {
     for (rates, delay, timeout) in [
         (&[4, 3, 2, 1][..], 400, "1s"),
         // The client library has a limit of its own, which is shorter.
         (&[1][..], 700, "2s"),
     ] {
         let server = slow_server(Duration::from_millis(delay), 1).await;
-        let config = redis_rules(rates, &server.url, timeout);
+        let config = valkey_rules(rates, &server.url, timeout);
         assert_eq!(run_with_values(&config, &[&[]]).await, [false], "{rates:?}");
     }
 }
 
-// Requirement: a Redis server that hangs delays a request for one timeout,
+// Requirement: a Valkey server that hangs delays a request for one timeout,
 // however many rules the request has.
 #[tokio::test]
-async fn a_hanging_redis_costs_one_timeout() {
+async fn a_hanging_valkey_costs_one_timeout() {
     let hanging = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     for url in [
         // It hangs before and after the connection is set up.
-        format!("redis://{}/0", hanging.local_addr().unwrap()),
+        format!("valkey://{}/0", hanging.local_addr().unwrap()),
         slow_server(Duration::from_hours(1), 1).await.url,
     ] {
-        let config = redis_rules(&[4, 3, 2, 1], &url, "1s");
+        let config = valkey_rules(&[4, 3, 2, 1], &url, "1s");
         let started = Instant::now();
         assert_eq!(run_with_values(&config, &[&[]]).await, [true]);
         let elapsed = started.elapsed();
@@ -543,9 +543,9 @@ async fn passes(stage: &RateLimitStage, config: &LayeredConfiguration) -> bool {
 // example after a failover behind one address, all rules work again within a few
 // seconds, with one new connection and no longer waits for the requests.
 #[tokio::test]
-async fn a_dead_redis_connection_is_replaced() {
+async fn a_dead_valkey_connection_is_replaced() {
     let server = slow_server(Duration::ZERO, 1).await;
-    let config = redis_rules(&[4, 3, 2, 1], &server.url, "200");
+    let config = valkey_rules(&[4, 3, 2, 1], &server.url, "200");
     let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
     assert!(!passes(&stage, &config).await);
 
@@ -570,9 +570,9 @@ async fn a_dead_redis_connection_is_replaced() {
 
 // Requirement: a server that answers too late, but does answer, keeps its connection.
 #[tokio::test]
-async fn a_slow_redis_keeps_its_connection() {
+async fn a_slow_valkey_keeps_its_connection() {
     let server = slow_server(Duration::from_millis(500), 1).await;
-    let config = redis_rules(&[1], &server.url, "200");
+    let config = valkey_rules(&[1], &server.url, "200");
     let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(5) {
@@ -623,13 +623,13 @@ async fn sets_retry_after_header() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
-async fn redis_backend_shares_limit_across_engines() {
-    // Two engines with the same Redis URL simulate two Ferric nodes.
+#[ignore = "needs a Valkey server at TEST_VALKEY_URL"]
+async fn valkey_backend_shares_limit_across_engines() {
+    // Two engines with the same Valkey URL simulate two Ferric nodes.
     // rate 1 + burst 1 = capacity 2, refill 1/sec (robust against
     // timing flakes; 1s between refills).
     let prefix = unique_prefix("shared");
-    let backend = make_backend_block("redis", Some(TEST_REDIS_URL), None, Some(prefix));
+    let backend = make_backend_block("valkey", Some(TEST_VALKEY_URL), None, Some(prefix));
     let config = make_config_with_backend(1, 1, false, Some(backend));
 
     let engine_a = Arc::new(RateLimitEngine::new());
@@ -651,9 +651,14 @@ async fn redis_backend_shares_limit_across_engines() {
 }
 
 #[tokio::test]
-async fn redis_fail_open_allows_when_unreachable() {
+async fn valkey_fail_open_allows_when_unreachable() {
     let url = closed_port_url();
-    let backend = make_backend_block("redis", Some(&url), Some(true), Some(unique_prefix("open")));
+    let backend = make_backend_block(
+        "valkey",
+        Some(&url),
+        Some(true),
+        Some(unique_prefix("open")),
+    );
     let config = make_config_with_backend(1, 0, false, Some(backend));
     let stage = RateLimitStage::new(Arc::new(RateLimitEngine::new()));
 
@@ -670,10 +675,10 @@ async fn redis_fail_open_allows_when_unreachable() {
 }
 
 #[tokio::test]
-async fn redis_fail_closed_denies_when_unreachable() {
+async fn valkey_fail_closed_denies_when_unreachable() {
     let url = closed_port_url();
     let backend = make_backend_block(
-        "redis",
+        "valkey",
         Some(&url),
         Some(false),
         Some(unique_prefix("closed")),
@@ -695,11 +700,11 @@ async fn redis_fail_closed_denies_when_unreachable() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Redis/Valkey server at TEST_REDIS_URL"]
-async fn redis_throttle_sleeps_once_and_allows() {
+#[ignore = "needs a Valkey server at TEST_VALKEY_URL"]
+async fn valkey_throttle_sleeps_once_and_allows() {
     let backend = make_backend_block(
-        "redis",
-        Some(TEST_REDIS_URL),
+        "valkey",
+        Some(TEST_VALKEY_URL),
         None,
         Some(unique_prefix("throttle")),
     );
@@ -876,7 +881,7 @@ fn every_kind_of_key_has_its_own_buckets() {
 // Requirement: different zones never share buckets, whatever the names of zones
 // and hosts, which clients can choose for a wildcard host.
 #[test]
-fn every_zone_has_its_own_redis_keys() {
+fn every_zone_has_its_own_valkey_keys() {
     let named = |name: &str| RateLimitZoneId::Named(name.to_string());
     let host = |name: &str| RateLimitZoneId::Host(name.to_string());
     let mut config = LayeredConfiguration::new();
@@ -929,7 +934,7 @@ async fn every_denial_is_recorded() {
     // The server is not there, also after a wait for a token.
     let url = closed_port_url();
     let unreachable = |throttle| {
-        let backend = make_backend_block("redis", Some(&url), Some(false), None);
+        let backend = make_backend_block("valkey", Some(&url), Some(false), None);
         make_config_with_backend(1, 0, throttle, Some(backend))
     };
     for config in [limited, unreachable(false), unreachable(true)] {
@@ -994,12 +999,12 @@ async fn an_equal_global_rule_takes_no_second_token() {
     }
 }
 
-// Requirement: a new configuration closes the Redis connections and drops the buckets that it
+// Requirement: a new configuration closes the Valkey connections and drops the buckets that it
 // does not use, and keeps the others.
 #[test]
 fn a_new_configuration_drops_what_it_does_not_use() {
     let engine = RateLimitEngine::new();
-    let redis = |url: &str| RedisConfig {
+    let valkey = |url: &str| ValkeyConfig {
         url: url.to_string(),
         key_prefix: String::new(),
         timeout: Duration::from_millis(200),
@@ -1008,7 +1013,7 @@ fn a_new_configuration_drops_what_it_does_not_use() {
     let rule = |rate| parse_rate_limit_config(&make_rate_limit_config(rate, 0)).remove(0);
     let limits = |rate, url| ConfiguredLimits {
         rules: vec![rule(rate)],
-        redis: vec![redis(url)],
+        valkey: vec![valkey(url)],
     };
     let use_rule = |rate| {
         let rule = rule(rate);
@@ -1017,21 +1022,21 @@ fn a_new_configuration_drops_what_it_does_not_use() {
         backend.try_consume(&["key".to_string()]).unwrap() == RateLimitDecision::Allowed
     };
 
-    let server = engine.redis_backend(&redis("redis://a")).unwrap();
+    let server = engine.valkey_backend(&valkey("valkey://a")).unwrap();
     assert!(use_rule(1));
-    engine.retain(&limits(1, "redis://a"));
+    engine.retain(&limits(1, "valkey://a"));
     assert!(Arc::ptr_eq(
         &server,
-        &engine.redis_backend(&redis("redis://a")).unwrap()
+        &engine.valkey_backend(&valkey("valkey://a")).unwrap()
     ));
     assert!(!use_rule(1), "the bucket is still empty");
 
-    engine.retain(&limits(2, "redis://b"));
+    engine.retain(&limits(2, "valkey://b"));
     assert_eq!(Arc::strong_count(&server), 1);
     assert!(engine.memory_backends.lock().is_empty());
 
     // A request that began before the reload still gets the old server.
-    let server = engine.redis_backend(&redis("redis://a")).unwrap();
+    let server = engine.valkey_backend(&valkey("valkey://a")).unwrap();
     assert_eq!(Arc::strong_count(&server), 1);
 }
 

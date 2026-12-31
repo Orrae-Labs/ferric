@@ -1,8 +1,7 @@
 //! Secondary Tokio runtime handle for blocking/distributed backends.
 //!
-//! Request stages run on primary `zincio` threads. The `redis` crate
-//! requires a Tokio runtime, so all Redis I/O is spawned onto the
-//! secondary Tokio runtime captured during `Module::start` (same pattern
+//! Request stages run on primary `zincio` threads. They share one connection
+//! to a Valkey server, so all Valkey I/O is spawned onto the secondary Tokio runtime captured during `Module::start` (same pattern
 //! as `http-proxy` and `http-cache`).
 
 use std::sync::OnceLock;

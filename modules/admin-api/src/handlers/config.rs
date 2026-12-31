@@ -276,7 +276,7 @@ mod tests {
             ("service_account_json", &["s3cret"]),
             ("request_header", &["+X-Api", "s3cret"]),
             ("environment", &["DB_PASS", "s3cret"]),
-            ("url", &["redis://user:s3cret@cache:6379/0"]),
+            ("url", &["valkey://user:s3cret@cache:6379/0"]),
             ("proxy", &["http://127.0.0.1:3000/@home"]),
         ]);
 
@@ -289,7 +289,7 @@ mod tests {
                 "service_account_json": "[redacted]",
                 "request_header": [{ "args": ["+X-Api", "[redacted]"] }],
                 "environment": [{ "args": ["DB_PASS", "[redacted]"] }],
-                "url": [{ "args": ["redis://[redacted]@cache:6379/0"] }],
+                "url": [{ "args": ["valkey://[redacted]@cache:6379/0"] }],
                 "proxy": [{ "args": ["http://127.0.0.1:3000/@home"] }],
             })
         );
@@ -300,7 +300,7 @@ mod tests {
         for (value, expected) in [
             ("plain", "plain"),
             ("user@example.com", "user@example.com"),
-            ("redis://:p@ss@cache", "redis://[redacted]@cache"),
+            ("valkey://:p@ss@cache", "valkey://[redacted]@cache"),
             (
                 "curl http://a:b@one/x http://two/@y https://c@three?z",
                 "curl http://[redacted]@one/x http://two/@y https://[redacted]@three?z",

@@ -1,6 +1,6 @@
 ---
 title: "Configuration: rate limiting"
-description: "Token bucket rate limits per IP address, URI, or request header, with an optional Redis backend."
+description: "Token bucket rate limits per IP address, URI, or request header, with an optional Valkey backend."
 ---
 
 `rate_limit` limits requests with token buckets. A client that exceeds the limit gets `429 Too Many Requests` with a `Retry-After` header.
@@ -77,7 +77,7 @@ example.com {
 
 ## Behavior
 
-By default Ferric keeps rate limit state in memory, per server instance. For shared state across instances, configure a `rate_limit_backend` block with `type redis` (Redis or Valkey, which use the same RESP protocol).
+By default Ferric keeps rate limit state in memory, per server instance. For shared state across instances, configure a `rate_limit_backend` block with `type valkey`.
 
 ### Token bucket algorithm
 
@@ -93,9 +93,9 @@ When the bucket is empty, Ferric rejects the request with `deny_status`. The res
 
 A bucket without activity for longer than `bucket_ttl` is stale. Ferric removes stale buckets when a rule has reached `max_buckets` and a new key needs a place, usually a few of them for each such request. If many buckets that seemed old were used again in the meantime, one request looks at up to 10,000 of them, and the next one goes on from there.
 
-`max_buckets` is a hard upper limit per rule. At the limit, Ferric rejects requests with a new key until a bucket is stale. Requests whose key has a bucket are not affected. `max_buckets` applies only to the in-memory backend. Redis keys expire through `bucket_ttl`.
+`max_buckets` is a hard upper limit per rule. At the limit, Ferric rejects requests with a new key until a bucket is stale. Requests whose key has a bucket are not affected. `max_buckets` applies only to the in-memory backend. Valkey keys expire through `bucket_ttl`.
 
-### Distributed backend with Redis or Valkey
+### Distributed backend with Valkey
 
 `rate_limit_backend` is a sibling of `rate_limit`, not a nested directive. A host or location without its own block inherits the global block. Without any block, Ferric uses the in-memory backend.
 
@@ -104,8 +104,8 @@ A named host does not inherit `rate_limit_backend` from the wildcard `*` host. I
 ```ferric
 {
     rate_limit_backend {
-        type redis
-        url redis://127.0.0.1:6379/0
+        type valkey
+        url valkey://127.0.0.1:6379/0
         key_prefix "ferric:rl:"
         timeout 200
         fail_open
@@ -123,39 +123,41 @@ example.com {
 
 | Nested directive | Arguments    | Description                                                                 | Default      |
 | ---------------- | ------------ | --------------------------------------------------------------------------- | ------------ |
-| `type`           | `<string>`   | `memory` or `redis`. `valkey` is an alias for `redis`.                      | `memory`     |
-| `url`            | `<string>`   | Redis or Valkey URL. Required for `type redis`.                             | none         |
-| `key_prefix`     | `<string>`   | Prefix for every Redis key. Zone, rule fingerprint, and user key are appended. | `ferric:rl:` |
-| `timeout`        | `<duration>` | Redis timeout for each check in milliseconds, or a duration string such as `"2s"`. Must be above zero. | `200`        |
-| `fail_open`      | `<bool>`     | Allow (`true`) or deny (`false`) requests on Redis errors.                  | `true`       |
+| `type`           | `<string>`   | `memory` or `valkey`.                                                       | `memory`     |
+| `url`            | `<string>`   | URL of the Valkey server. Required for `type valkey`.                       | none         |
+| `key_prefix`     | `<string>`   | Prefix for every Valkey key. Zone, rule fingerprint, and user key are appended. | `ferric:rl:` |
+| `timeout`        | `<duration>` | Valkey timeout for each check in milliseconds, or a duration string such as `"2s"`. Must be above zero. | `200`        |
+| `fail_open`      | `<bool>`     | Allow (`true`) or deny (`false`) requests on Valkey errors.                 | `true`       |
 
-`url` must start with `redis://` or `valkey://`. TLS connections (`rediss://`) are not supported and are a configuration error. Keep the traffic on a trusted network, or send it through a TLS tunnel such as `stunnel` or a VPN.
+`url` has the form `valkey://user:password@host:port/database`. Only the host is required. Without a port, Ferric uses 6379, and without a database, 0. Without a user, the password is the one of the default user. Write special characters in the user and the password percent-encoded, such as `%40` for `@`. Other URLs, also those with a query, are a configuration error.
 
-Each check of a rule has its own `timeout`, so a request with several rules can take longer in total while Redis is slow. After the first check that times out, Ferric doesn't ask Redis for the remaining rules of the request, and `fail_open` decides about them. A Redis server that hangs thus delays a request only once.
+TLS connections (`valkeys://`) are not supported. Keep the traffic on a trusted network, or send it through a TLS tunnel such as `stunnel` or a VPN.
 
-If the server then gives no answer for 3 seconds, Ferric opens a new connection in the background, uses it once Redis answers on it, and logs a warning. After a failover behind the same address, the limits thus work again within a few seconds.
+Each check of a rule has its own `timeout`, so a request with several rules can take longer in total while Valkey is slow. After the first check that times out, Ferric doesn't ask Valkey for the remaining rules of the request, and `fail_open` decides about them. A Valkey server that hangs thus delays a request only once.
 
-Redis Cluster is not supported without a proxy, because Ferric doesn't follow the slots of a cluster: a rule can then fail, and with `fail_open`, which is on by default, its requests pass without a limit.
+If the server then gives no answer for 3 seconds, Ferric opens a new connection in the background, uses it once Valkey answers on it, and logs a warning. After a failover behind the same address, the limits thus work again within a few seconds.
 
-Redis uses the same token bucket rules as memory, through an atomic Lua script: capacity `rate + burst`, refill `rate` per second, and key TTL `bucket_ttl`. The script uses the clock of the Redis server, so the clocks of the Ferric instances don't need to match.
+Valkey Cluster is not supported without a proxy, because Ferric doesn't follow the slots of a cluster: a rule can then fail, and with `fail_open`, which is on by default, its requests pass without a limit.
 
-If you restrict the Redis user with an ACL, allow it to use the keys under `key_prefix` and the commands `EVALSHA`, `SCRIPT LOAD`, `HMGET`, `HSET`, `PEXPIRE` and `TIME`.
+Valkey uses the same token bucket rules as memory, through an atomic Lua script: capacity `rate + burst`, refill `rate` per second, and key TTL `bucket_ttl`. The script uses the clock of the Valkey server, so the clocks of the Ferric instances don't need to match.
 
-Buckets use the clock of the Redis server. If the user may not run `TIME`, or the server is older than Redis 3.2, Ferric logs a warning and uses the clock of each instance instead. The limits still hold, but keep the clocks in sync then: behind an instance whose clock is ahead, buckets refill later for the others.
+If you restrict the Valkey user with an ACL, allow it to use the keys under `key_prefix` and the commands `EVALSHA`, `SCRIPT LOAD`, `HMGET`, `HSET`, `PEXPIRE` and `TIME`, and `SELECT` if the URL has a database.
 
-At startup and after a reload, Ferric runs the script for the limits once on each Redis server, with the key `check` under `key_prefix`. If that fails, it logs an error that says that rate limits don't work. The server starts anyway, and the limits work as soon as Redis runs the script.
+All requests share one connection to a server. While a server is down or refuses the sign-in, Ferric tries to connect at most twice per second, and requests in between don't wait for it.
 
-`fail_open true`, the default, favors availability. Traffic is allowed during a Redis outage. For high-security endpoints such as login, set `fail_open false`. Either way, Ferric emits `ferric.ratelimit.backend_errors` and a `WARN` log on backend failures.
+At startup and after a reload, Ferric runs the script for the limits once on each Valkey server, with the key `check` under `key_prefix`. If that fails, it logs an error that says that rate limits don't work. The server starts anyway, and the limits work as soon as Valkey runs the script.
 
-With `throttle true` over Redis, Ferric sleeps once for `Retry-After`, capped at 30 seconds, and retries once. Memory throttling can wait longer through the bucket.
+`fail_open true`, the default, favors availability. Traffic is allowed during a Valkey outage. For high-security endpoints such as login, set `fail_open false`. Either way, Ferric emits `ferric.ratelimit.backend_errors` and a `WARN` log on backend failures.
+
+With `throttle true` over Valkey, Ferric sleeps once for `Retry-After`, capped at 30 seconds, and retries once. Memory throttling can wait longer through the bucket.
 
 Override the backend for one location:
 
 ```ferric
 example.com {
     rate_limit_backend {
-        type redis
-        url redis://127.0.0.1:6379/0
+        type valkey
+        url valkey://127.0.0.1:6379/0
     }
 
     rate_limit {
@@ -278,7 +280,7 @@ internal.example.com {
 
 ### Configuration reload
 
-In-memory buckets survive a configuration reload if their rule still exists, with the same `rate`, `burst`, `key`, `bucket_ttl` and `max_buckets`. Ferric drops the buckets of other rules, and closes connections to Redis that the new configuration does not use. A configuration that Ferric refuses changes nothing. Redis-backed buckets survive reloads because they live in Redis and expire through `bucket_ttl`.
+In-memory buckets survive a configuration reload if their rule still exists, with the same `rate`, `burst`, `key`, `bucket_ttl` and `max_buckets`. Ferric drops the buckets of other rules, and closes connections to Valkey that the new configuration does not use. A configuration that Ferric refuses changes nothing. Valkey-backed buckets survive reloads because they live in Valkey and expire through `bucket_ttl`.
 
 ## Examples
 
@@ -315,16 +317,16 @@ api.example.com {
 | `ferric.ratelimit.allowed`        | Counter | `ferric.ratelimit.zone`, `ferric.ratelimit.key_type` (`ip`, `header`, `uri`), `ferric.ratelimit.backend`          | Requests that passed rate limiting.                                  |
 | `ferric.ratelimit.rejected`       | Counter | `ferric.ratelimit.zone`, `ferric.ratelimit.key_type` (`ip`, `header`, `uri`), `ferric.ratelimit.backend`          | Requests rejected by empty buckets or a registry at capacity.        |
 | `ferric.ratelimit.throttled`      | Counter | `ferric.ratelimit.zone`, `ferric.ratelimit.key_type` (`ip`, `header`, `uri`), `ferric.ratelimit.backend`          | Requests delayed by throttling.                                      |
-| `ferric.ratelimit.backend_errors` | Counter | `ferric.ratelimit.zone`, `ferric.ratelimit.key_type`, `ferric.ratelimit.backend`                                  | Backend errors, such as Redis unavailable or a timeout.              |
+| `ferric.ratelimit.backend_errors` | Counter | `ferric.ratelimit.zone`, `ferric.ratelimit.key_type`, `ferric.ratelimit.backend`                                  | Backend errors, such as Valkey unavailable or a timeout.              |
 
-`ferric.ratelimit.zone` is `global` for the shared zone, the zone name for named zones, and the hostname for per-host zones. `ferric.ratelimit.backend` is `memory` or `redis`.
+`ferric.ratelimit.zone` is `global` for the shared zone, the zone name for named zones, and the hostname for per-host zones. `ferric.ratelimit.backend` is `memory` or `valkey`.
 
 ### Logs
 
 - `INFO`: the first rejection for a key, then at most one per minute while the key stays over limit. The raw key is omitted because it can identify a client. The `ferric.ratelimit.rejected` counter shows rejection volume.
 - `DEBUG`: per-request `Rate limit bucket exhausted` logs, only with `log_rejections`.
 - `WARN`: the registry reaches `max_buckets` and applies backpressure.
-- `WARN`: the Redis backend errors (`Rate limit backend error`). Fail-open allows the request, fail-closed denies it.
+- `WARN`: the Valkey backend errors (`Rate limit backend error`). Fail-open allows the request, fail-closed denies it.
 
 | Event                       | Level | Attributes                                                                                                                                         |
 | --------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -348,6 +350,6 @@ The rate limit stage sets these attributes on its `ferric.stage.rate_limit` span
 | `ferric.ratelimit.result`           | string | `allowed`, `throttled`, or `rejected`.                            |
 | `ferric.ratelimit.zone`             | string | Rate limit zone name.                                             |
 | `ferric.ratelimit.key_type`         | string | Key extractor type: `ip`, `uri`, or `header`.                     |
-| `ferric.ratelimit.backend`          | string | Backend type: `memory` or `redis`.                                |
+| `ferric.ratelimit.backend`          | string | Backend type: `memory` or `valkey`.                                |
 | `ferric.ratelimit.limit`            | int    | Configured rate limit in requests per second.                     |
 | `ferric.ratelimit.retry_after_secs` | int    | Seconds until the bucket is available. Rejection only.            |

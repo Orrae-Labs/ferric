@@ -8,6 +8,7 @@ use ferric_core::config::{
 
 use crate::config::BackendType;
 use crate::key_extractor::KeyExtractor;
+use crate::valkey::Server;
 
 /// Directives allowed inside a `rate_limit_backend { ... }` block.
 const BACKEND_DIRECTIVES: &[&str] = &["type", "url", "key_prefix", "timeout", "fail_open"];
@@ -159,9 +160,9 @@ impl RateLimitValidator {
         let backend_type = Self::validate_backend_type(block, &mut sub)?;
         Self::validate_backend_url(block, &mut sub)?;
 
-        if backend_type == Some(BackendType::Redis) && !block.directives.contains_key("url") {
+        if backend_type == Some(BackendType::Valkey) && !block.directives.contains_key("url") {
             return Err(ConfigurationValidationError::from(
-                "Invalid `rate_limit_backend` — `url` is required when `type redis` is set",
+                "Invalid `rate_limit_backend` — `url` is required when `type valkey` is set",
             )
             .with_span(block.span.clone()));
         }
@@ -211,7 +212,7 @@ impl RateLimitValidator {
                 })?;
                 backend_type = Some(BackendType::parse(type_name).ok_or_else(|| {
                     ConfigurationValidationError::from(format!(
-                        "Invalid `type` — must be one of: memory, redis (got '{type_name}')"
+                        "Invalid `type` — must be one of: memory, valkey (got '{type_name}')"
                     ))
                     .with_span(entry_span(entry))
                 })?);
@@ -231,7 +232,7 @@ impl RateLimitValidator {
     /// # Errors
     ///
     /// Returns an error if a `url` entry is not exactly one string, has a nested block,
-    /// or does not use the `redis://` or `valkey://` scheme.
+    /// or does not use the `valkey://` scheme.
     fn validate_backend_url(
         block: &ServerConfigurationBlock,
         sub: &mut SeenDirectives,
@@ -243,7 +244,7 @@ impl RateLimitValidator {
         for entry in entries {
             if entry.args.len() != 1 || entry.args.first().and_then(|v| v.as_str()).is_none() {
                 return Err(ConfigurationValidationError::from(
-                    "Invalid `url` — expected exactly one string argument (the Redis/Valkey URL)",
+                    "Invalid `url` — expected exactly one string argument (the Valkey URL)",
                 )
                 .with_span(entry_span(entry)));
             }
@@ -254,22 +255,7 @@ impl RateLimitValidator {
                 .with_span(entry_span(entry)));
             }
             if let Some(url) = entry.args.first().and_then(|v| v.as_str()) {
-                let lower = url.to_ascii_lowercase();
-                // The Redis client is built without TLS, so every request to
-                // such a server fails, and `fail_open` then allows everything.
-                if lower.starts_with("rediss://") {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid `url` in `rate_limit_backend` - `rediss://` (TLS) is not supported; use `redis://` over a trusted network or through a TLS tunnel",
-                    )
-                    .with_span(entry_span(entry)));
-                }
-                if !(lower.starts_with("redis://") || lower.starts_with("valkey://")) {
-                    return Err(ConfigurationValidationError::from(
-                        "Invalid `url` - must start with redis:// or valkey://",
-                    )
-                    .with_span(entry_span(entry)));
-                }
-                redis::Client::open(url).map_err(|error| {
+                Server::from_url(url).map_err(|error| {
                     ConfigurationValidationError::from(format!(
                         "Invalid `url` in `rate_limit_backend` - {error}"
                     ))
@@ -772,7 +758,7 @@ mod tests {
         }
     }
 
-    // Requirement: a URL that the Redis client cannot use is refused.
+    // Requirement: a URL that the Valkey client cannot use is refused.
     #[test]
     fn accepted_url_schemes_work_and_others_are_refused() {
         let validate_url = |url: &str| {
@@ -780,15 +766,8 @@ mod tests {
             let children = block("url", vec![url], None);
             validate(&block("rate_limit_backend", vec![], Some(children)), true)
         };
-        for url in ["redis://127.0.0.1:6379/0", "valkey://127.0.0.1:6379/0"] {
-            assert_eq!(validate_url(url), Ok(()));
-        }
-        for url in [
-            "rediss://127.0.0.1:6379/0",
-            "REDISS://cache",
-            "http://cache",
-            "redis://127.0.0.1:port",
-        ] {
+        assert_eq!(validate_url("valkey://127.0.0.1:6379/0"), Ok(()));
+        for url in ["valkeys://cache", "http://cache", "valkey://127.0.0.1:port"] {
             let error = validate_url(url).unwrap_err();
             assert!(error.contains("`url`"), "{error}");
         }

@@ -1,48 +1,80 @@
-//! Fixtures shared by the Redis backend and stage tests.
+//! Fixtures shared by the Valkey client, backend and stage tests.
 //!
 //! Tests that need a live server are `#[ignore]`d and run only with
-//! `cargo test -- --ignored` against a Redis/Valkey server at [`TEST_REDIS_URL`].
+//! `cargo test -- --ignored` against a Valkey server at [`TEST_VALKEY_URL`].
 
 use std::hash::BuildHasher;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// The server the ignored Redis tests run against.
-pub(crate) const TEST_REDIS_URL: &str = "redis://127.0.0.1:6379/0";
+use crate::valkey::{Reply, Server, call_once};
+
+/// The server the ignored Valkey tests run against.
+pub(crate) const TEST_VALKEY_URL: &str = "valkey://127.0.0.1:6379/0";
+
+/// The answer of the script when a request has a token.
+pub(crate) const ALLOWED: &str = "*3\r\n:1\r\n:0\r\n:0\r\n";
+
+/// The name that the servers of the tests give each script.
+pub(crate) const SCRIPT_HASH: &str = "6b1bf486c81ceb7edf3c093f4c48582e38c0e791";
+
+/// The answer to a command that opens a connection.
+pub(crate) fn answer_setup(args: &[String]) -> String {
+    match args {
+        [command, ..] if command == "SCRIPT" => format!("$40\r\n{SCRIPT_HASH}\r\n"),
+        [command, ..] if command == "PING" => "+PONG\r\n".to_string(),
+        _ => "+OK\r\n".to_string(),
+    }
+}
+
+/// Runs one command on the server at [`TEST_VALKEY_URL`].
+pub(crate) async fn call(args: &[&str]) -> Reply {
+    let server = Server::from_url(TEST_VALKEY_URL).unwrap();
+    let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
+    call_once(&server, &args).await.unwrap()
+}
 
 /// A random value that keeps keys from different test runs apart.
 pub(crate) fn unique_suffix() -> u64 {
     std::hash::RandomState::new().hash_one("ferric-http-ratelimit-test")
 }
 
-/// A Redis URL for a local port that was just bound and released, so nothing listens on it.
+/// A Valkey URL for a local port that was just bound and released, so nothing listens on it.
 pub(crate) fn closed_port_url() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    format!("redis://127.0.0.1:{port}/0")
+    format!("valkey://127.0.0.1:{port}/0")
 }
 
 /// Reads one command (an array of bulk strings) and returns its arguments.
 pub(crate) async fn read_command(
     reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
 ) -> Option<Vec<String>> {
-    use tokio::io::AsyncBufReadExt;
+    use tokio::io::AsyncReadExt;
 
-    let mut lines = reader.lines();
-    let count: usize = lines
-        .next_line()
-        .await
-        .ok()??
-        .strip_prefix('*')?
-        .parse()
-        .ok()?;
+    let count = read_length(reader, '*').await?;
     let mut args = Vec::new();
     for _ in 0..count {
-        lines.next_line().await.ok()??;
-        args.push(lines.next_line().await.ok()??);
+        let length = read_length(reader, '$').await?;
+        let mut arg = vec![0; length + "\r\n".len()];
+        reader.read_exact(&mut arg).await.ok()?;
+        arg.truncate(length);
+        args.push(String::from_utf8(arg).ok()?);
     }
     Some(args)
+}
+
+/// Reads a line with a length after `kind`.
+async fn read_length(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    kind: char,
+) -> Option<usize> {
+    use tokio::io::AsyncBufReadExt;
+
+    let mut line = String::new();
+    reader.read_line(&mut line).await.ok()?;
+    line.strip_prefix(kind)?.trim_end().parse().ok()
 }
 
 /// A server for one test, which counts its connections.
@@ -60,7 +92,7 @@ pub(crate) async fn slow_server(delay: std::time::Duration, refused: u64) -> Fak
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = FakeServer {
-        url: format!("redis://{}/0", listener.local_addr().unwrap()),
+        url: format!("valkey://{}/0", listener.local_addr().unwrap()),
         connections: Arc::default(),
         is_first_dead: Arc::default(),
     };
@@ -80,12 +112,12 @@ pub(crate) async fn slow_server(delay: std::time::Duration, refused: u64) -> Fak
                     let answer = if args.first().is_some_and(|name| name == "EVALSHA") {
                         tokio::time::sleep(delay).await;
                         if args.get(4) == Some(&refused.to_string()) {
-                            "*4\r\n:0\r\n:1000\r\n:1\r\n:0\r\n"
+                            "*3\r\n:0\r\n:1000\r\n:1\r\n".to_string()
                         } else {
-                            "*4\r\n:1\r\n:0\r\n:0\r\n:0\r\n"
+                            ALLOWED.to_string()
                         }
                     } else {
-                        "+OK\r\n"
+                        answer_setup(&args)
                     };
                     if writer.write_all(answer.as_bytes()).await.is_err() {
                         return;

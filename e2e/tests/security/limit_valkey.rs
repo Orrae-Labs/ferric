@@ -9,18 +9,18 @@ use testcontainers::{
 use e2e::common;
 
 #[tokio::test]
-async fn test_rate_limiting_redis_basic() {
+async fn test_rate_limiting_valkey_basic() {
     common::ensure_crypto_provider();
 
-    let network = format!("e2e-ratelimit-redis-{}", std::process::id());
-    let _redis = GenericImage::new("redis", "8-alpine")
+    let network = format!("e2e-ratelimit-valkey-{}", std::process::id());
+    let _valkey = GenericImage::new("valkey/valkey", "9-alpine")
         .with_exposed_port(ContainerPort::Tcp(6379))
         .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
         .with_network(&network)
-        .with_hostname("redis")
+        .with_hostname("valkey")
         .start()
         .await
-        .expect("Failed to start redis");
+        .expect("Failed to start valkey");
 
     let webroot_dir = common::create_temp_dir();
     let mut config_file = common::create_temp_file();
@@ -32,8 +32,8 @@ async fn test_rate_limiting_redis_basic() {
             r#"
 *:80 {
     rate_limit_backend {
-        type redis
-        url "redis://redis:6379/0"
+        type valkey
+        url "valkey://valkey:6379/0"
         key_prefix "e2e:rl:basic:"
         timeout "2s"
     }
@@ -92,14 +92,14 @@ async fn test_rate_limiting_redis_basic() {
         }
     }
 
-    assert_eq!(allowed, 2, "expected burst of 2 through Redis");
-    assert_eq!(rejected, 2, "expected 2 rejections through Redis");
+    assert_eq!(allowed, 2, "expected burst of 2 through Valkey");
+    assert_eq!(rejected, 2, "expected 2 rejections through Valkey");
 
     container.stop().await.unwrap();
 }
 
 #[tokio::test]
-async fn test_rate_limiting_redis_fail_open() {
+async fn test_rate_limiting_valkey_fail_open() {
     common::ensure_crypto_provider();
 
     let webroot_dir = common::create_temp_dir();
@@ -112,8 +112,8 @@ async fn test_rate_limiting_redis_fail_open() {
             r#"
 *:80 {
     rate_limit_backend {
-        type redis
-        url "redis://127.0.0.1:6399/0"
+        type valkey
+        url "valkey://127.0.0.1:6399/0"
         timeout "1s"
     }
     rate_limit {
@@ -146,7 +146,7 @@ async fn test_rate_limiting_redis_fail_open() {
             .expect("request failed");
         assert!(
             response.status().is_success(),
-            "fail-open should allow on Redis error, got {}",
+            "fail-open should allow on Valkey error, got {}",
             response.status()
         );
     }
