@@ -24,11 +24,13 @@ exclude = [
     "doctest",
     "e2e",
     "fuzz",
+    "vendor/instant-acme",
     "vendor/rustls",
 ]
 
 # For the crates from crates.io that use zincio, quinn or rustls
 [patch.crates-io]
+instant-acme = { path = "vendor/instant-acme" }
 quinn = { path = "vendor/quinn" }
 rustls = { path = "vendor/rustls" }
 zincio = { path = "vendor/zincio" }
