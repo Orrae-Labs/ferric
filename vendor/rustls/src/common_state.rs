@@ -4,6 +4,7 @@ use pki_types::CertificateDer;
 use crate::crypto::SupportedKxGroup;
 use crate::enums::{AlertDescription, ContentType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage, PeerMisbehaved};
+use crate::handover::{EncryptionKeys, Outbox};
 use crate::hash_hs::HandshakeHash;
 use crate::msgs::alert::AlertMessagePayload;
 use crate::msgs::base::Payload;
@@ -51,6 +52,8 @@ pub struct CommonState {
     pub(crate) received_plaintext: ChunkVecBuffer,
     pub(crate) sendable_tls: ChunkVecBuffer,
     queued_key_update_message: Option<Vec<u8>>,
+    /// Set once someone else encrypts what is sent.
+    pub(crate) outbox: Option<Outbox>,
 
     /// Protocol whose key schedule should be used.
     pub(crate) protocol: Protocol,
@@ -85,6 +88,7 @@ impl CommonState {
             received_plaintext: ChunkVecBuffer::new(Some(DEFAULT_RECEIVED_PLAINTEXT_LIMIT)),
             sendable_tls: ChunkVecBuffer::new(Some(DEFAULT_BUFFER_LIMIT)),
             queued_key_update_message: None,
+            outbox: None,
             protocol: Protocol::Tcp,
             quic: quic::Quic::default(),
             temper_counters: TemperCounters::default(),
@@ -339,6 +343,11 @@ impl CommonState {
     }
 
     fn send_single_fragment(&mut self, m: OutboundPlainMessage<'_>) {
+        if let Some(outbox) = &mut self.outbox {
+            outbox.push_record(&m);
+            return;
+        }
+
         if m.typ == ContentType::Alert {
             // Alerts are always sendable -- never quashed by a PreEncryptAction.
             let em = self.record_layer.encrypt_outgoing(m);
@@ -632,7 +641,10 @@ impl CommonState {
 
         match key_update_request {
             KeyUpdateRequest::UpdateNotRequested => Ok(false),
-            KeyUpdateRequest::UpdateRequested => Ok(self.queued_key_update_message.is_none()),
+            KeyUpdateRequest::UpdateRequested => Ok(match &self.outbox {
+                Some(outbox) => !outbox.has_key_update(),
+                None => self.queued_key_update_message.is_none(),
+            }),
             KeyUpdateRequest::Unknown(_) => Err(self.send_fatal_alert(
                 AlertDescription::IllegalParameter,
                 InvalidMessage::InvalidKeyUpdate,
@@ -642,11 +654,20 @@ impl CommonState {
 
     pub(crate) fn enqueue_key_update_notification(&mut self) {
         let message = PlainMessage::from(Message::build_key_update_notify());
+        if let Some(outbox) = &mut self.outbox {
+            outbox.push_key_update(&message.borrow_outbound());
+            return;
+        }
         self.queued_key_update_message = Some(
             self.record_layer
                 .encrypt_outgoing(message.borrow_outbound())
                 .encode(),
         );
+    }
+
+    /// Whether something that is already encrypted has not been given to the caller yet.
+    pub(crate) fn has_encrypted_output(&self) -> bool {
+        self.queued_key_update_message.is_some() || !self.sendable_tls.is_empty()
     }
 
     pub(crate) fn received_tls13_change_cipher_spec(&mut self) -> Result<(), Error> {
@@ -791,6 +812,11 @@ pub(crate) trait State<Data>: Send + Sync {
     }
 
     fn send_key_update_request(&mut self, _common: &mut CommonState) -> Result<(), Error> {
+        Err(Error::HandshakeNotComplete)
+    }
+
+    /// The keys that encrypt what is sent now.
+    fn encryption_keys(&self, _common: &CommonState) -> Result<EncryptionKeys, Error> {
         Err(Error::HandshakeNotComplete)
     }
 

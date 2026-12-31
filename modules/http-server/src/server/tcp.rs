@@ -23,6 +23,7 @@ use super::common::{
     NoCertResolver, emit_error, normalize_host_for_lookup, resolve_http_connection_options,
     resolve_observability_sink, resolve_root_observability_sink, spawn_connection,
 };
+use super::kernel_tls;
 use super::native_sockets::{
     ConnectionAddr, DEFAULT_SOCKET_BACKLOG, HandshakeFailure, HttpConnection, NegotiatedTls,
     Transport, emit_connection_error_metric, handle_http1_connection,
@@ -40,6 +41,8 @@ pub(super) struct TcpListenerOptions {
     pub recv_buffer_size: Option<usize>,
     pub backlog: Option<i32>,
     pub multipath: bool,
+    /// Whether the kernel encrypts what HTTP/1 connections send, if it can.
+    pub kernel_tls: bool,
 }
 
 /// A listener socket that does not serve connections yet.
@@ -75,13 +78,6 @@ pub(super) struct TcpListenerHandle {
 /// Then the listener gets them once, which saves several system calls for each connection.
 const ACCEPTED_SOCKETS_INHERIT_OPTIONS: bool = cfg!(target_os = "linux");
 
-/// Socket buffer sizes applied to every accepted socket.
-#[derive(Clone, Copy)]
-struct SocketBufferSizes {
-    send: Option<usize>,
-    recv: Option<usize>,
-}
-
 impl TcpListenerHandle {
     /// Starts an accept loop for `bound` on every primary runtime thread.
     /// Responses advertise `http3` while it serves.
@@ -101,9 +97,10 @@ impl TcpListenerHandle {
         log_info!("{protocol} server listening on {}", options.address);
 
         let cancel_token = CancellationToken::new();
-        let buffer_sizes = SocketBufferSizes {
-            send: options.send_buffer_size,
-            recv: options.recv_buffer_size,
+        let connection_options = TcpListenerOptions {
+            kernel_tls: options.kernel_tls
+                && kernel_tls::is_usable(options.address, options.multipath),
+            ..options
         };
         let task_cancel_token = cancel_token.clone();
         let held_port = Arc::clone(held_port);
@@ -115,7 +112,7 @@ impl TcpListenerHandle {
                 listener.try_clone(),
                 task_cancel_token.clone(),
                 Arc::clone(&config),
-                buffer_sizes,
+                connection_options,
                 Arc::clone(&http3),
             ))
         });
@@ -175,7 +172,7 @@ async fn accept_loop(
     listener: io::Result<std::net::TcpListener>,
     cancel_token: CancellationToken,
     config: ConfigArcSwap,
-    buffer_sizes: SocketBufferSizes,
+    options: TcpListenerOptions,
     http3: Arc<Http3Port>,
 ) {
     // The end of the server waits for the connections only after the last accept.
@@ -246,7 +243,7 @@ async fn accept_loop(
         if !ACCEPTED_SOCKETS_INHERIT_OPTIONS {
             let socket = SockRef::from(&socket);
             set_connection_options(&socket);
-            set_buffer_sizes(&socket, buffer_sizes);
+            set_buffer_sizes(&socket, &options);
         }
 
         let Ok(socket) = socket.into_poll() else {
@@ -264,7 +261,7 @@ async fn accept_loop(
         let http3 = Arc::clone(&http3);
         spawn_connection(async move {
             let setup = ConnectionSetup::start(server_config.connection_setup_timeout);
-            serve_tcp_connection(socket, server_config, setup, http3).await;
+            serve_tcp_connection(socket, server_config, setup, http3, options.kernel_tls).await;
         });
     }
 }
@@ -389,6 +386,7 @@ pub(super) async fn serve_tcp_connection(
     server_config: Arc<HttpServerConfig>,
     setup: ConnectionSetup,
     http3: Arc<Http3Port>,
+    kernel_tls: bool,
 ) {
     let Some((socket, remote_addr, local_addr)) =
         connection_addresses(socket, &server_config, &setup).await
@@ -411,6 +409,7 @@ pub(super) async fn serve_tcp_connection(
         ip_observability,
         setup,
         http3,
+        kernel_tls,
     };
     if accepted.server_config.tls_resolver.is_some() {
         serve_tls(socket, accepted).await;
@@ -428,6 +427,11 @@ struct AcceptedTcp {
     ip_observability: CompositeEventSink,
     setup: ConnectionSetup,
     http3: Arc<Http3Port>,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "`is_usable` is false on other systems")
+    )]
+    kernel_tls: bool,
 }
 
 impl AcceptedTcp {
@@ -665,6 +669,37 @@ async fn serve_tls_stream(
         }
         Box::pin(handle_http2_connection(tls_stream, connection)).await;
     } else if connection_options.protocols.http1() {
+        #[cfg(target_os = "linux")]
+        let tls_stream = if accepted.kernel_tls {
+            match kernel_tls::KernelTlsStream::new(tls_stream).await {
+                Ok(tls_stream) => {
+                    let connection = accepted.into_connection(
+                        hinted_hostname,
+                        connection_options,
+                        tls_observability.clone(),
+                        negotiated.into(),
+                    );
+                    Box::pin(handle_http1_connection_zerocopy(tls_stream, connection)).await;
+                    return;
+                }
+                Err((tls_stream, error)) => {
+                    report_connection_error(
+                        tls_observability,
+                        format!(
+                            "The kernel does not encrypt for a connection, so Ferric does ({}): \
+                             {error}",
+                            accepted.client_label()
+                        ),
+                        "tcp_kernel_tls_error",
+                        Some(error.to_string()),
+                        accepted.addrs(),
+                    );
+                    tls_stream
+                }
+            }
+        } else {
+            tls_stream
+        };
         let connection = accepted.into_connection(
             hinted_hostname,
             connection_options,
@@ -743,11 +778,11 @@ fn set_connection_options(socket: &SockRef<'_>) {
 }
 
 /// Sets the buffer sizes of an accepted socket. Like those of the listener, they are best effort.
-fn set_buffer_sizes(socket: &SockRef<'_>, buffer_sizes: SocketBufferSizes) {
-    if let Some(size) = buffer_sizes.send {
+fn set_buffer_sizes(socket: &SockRef<'_>, options: &TcpListenerOptions) {
+    if let Some(size) = options.send_buffer_size {
         let _best_effort = socket.set_send_buffer_size(size);
     }
-    if let Some(size) = buffer_sizes.recv {
+    if let Some(size) = options.recv_buffer_size {
         let _best_effort = socket.set_recv_buffer_size(size);
     }
 }
@@ -759,6 +794,7 @@ fn build_tcp_listener(options: TcpListenerOptions) -> io::Result<std::net::TcpLi
         recv_buffer_size,
         backlog,
         multipath,
+        kernel_tls: _,
     } = options;
     let domain = if address.is_ipv6() {
         socket2::Domain::IPV6
@@ -841,6 +877,7 @@ mod tests {
                 recv_buffer_size: Some(BUFFER_SIZE),
                 backlog: None,
                 multipath,
+                kernel_tls: false,
             })
             .unwrap();
             let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();

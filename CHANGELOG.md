@@ -34,6 +34,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Less HTTP/2 data in the kernel**: on Linux, Ferric keeps at most about 128 KiB of unsent data of an HTTP/2 connection in the kernel (`TCP_NOTSENT_LOWAT`), so that a more urgent response doesn't wait behind it.
 - **More room for urgent HTTP/3 responses**: Ferric queues at most 256 KiB of each HTTP/3 response, and a connection holds up to 24 MiB of unconfirmed data instead of 10 MB. Many large downloads can then no longer hold up a more urgent response.
 - **Stream priorities for modules**: for authors of Rust modules: `SendStream::set_priority()` of `quinn` and `quinn-proto` now also applies to data that is buffered already, and one in eight frames goes to the stream that has waited the longest, so that no stream stands still. The new `TransportConfig::stream_unsent_window()` limits how much unsent data a stream holds.
+- **Encryption by the Linux kernel**: with the new directive `kernel_tls` in the `tcp` block, the kernel encrypts what HTTP/1.1 connections over TLS send, so static files go to clients without a copy into Ferric. It needs Linux 6.14 or later with the `tls` module loaded. Without that, Ferric logs a warning and encrypts itself. It is off by default, and HTTP/2 and HTTP/3 do not use it.
 
 #### Reverse proxy
 

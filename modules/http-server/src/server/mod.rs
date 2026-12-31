@@ -63,6 +63,7 @@ mod common;
 mod default_address;
 mod fair_io;
 mod ignored_client_auth;
+mod kernel_tls;
 mod native_sockets;
 mod quic;
 mod quic_tls;
@@ -3025,6 +3026,7 @@ no-tls-block.wild.example:443 {
                     config,
                     common::ConnectionSetup::start(std::time::Duration::from_millis(50)),
                     Arc::default(),
+                    false,
                 )
                 .await;
             });

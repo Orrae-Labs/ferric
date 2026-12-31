@@ -21,6 +21,8 @@ mod http3_reload;
 mod http3_tunnel;
 mod http3_upstream;
 mod intercept;
+#[cfg(target_os = "linux")]
+mod kernel_tls;
 mod late_uploads;
 mod log_files;
 mod multiplex;

@@ -215,6 +215,11 @@ mod error;
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
 )]
+mod handover;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 mod hash_hs;
 #[expect(
     clippy::redundant_pub_crate,
@@ -331,6 +336,7 @@ pub use crate::error::{
     ExtendedKeyPurpose, InconsistentKeys, InvalidMessage, OtherError, PeerIncompatible,
     PeerMisbehaved,
 };
+pub use crate::handover::{EncryptionKeys, Outgoing};
 pub use crate::key_log::{KeyLog, NoKeyLog};
 pub use crate::key_log_file::KeyLogFile;
 pub use crate::msgs::enums::NamedGroup;

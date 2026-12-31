@@ -11,6 +11,7 @@ use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{CommonState, HandshakeFlight, Protocol, State};
 use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage, PeerMisbehaved};
+use crate::handover::EncryptionKeys;
 use crate::hash_hs::HandshakeHash;
 use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::enums::KeyUpdateRequest;
@@ -1623,6 +1624,10 @@ impl State<ServerConnectionData> for ExpectTraffic {
     fn send_key_update_request(&mut self, common: &mut CommonState) -> Result<(), Error> {
         self.key_schedule
             .request_key_update_and_update_encrypter(common)
+    }
+
+    fn encryption_keys(&self, common: &CommonState) -> Result<EncryptionKeys, Error> {
+        Ok(self.key_schedule.encryption_keys(common))
     }
 
     fn into_owned(self: Box<Self>) -> hs::NextState<'static> {

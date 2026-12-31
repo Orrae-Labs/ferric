@@ -7,6 +7,7 @@ use crate::crypto::cipher::{AeadKey, Iv, MessageDecrypter, Tls13AeadAlgorithm};
 use crate::crypto::tls13::{Hkdf, HkdfExpander, OkmBlock, OutputLengthError, expand};
 use crate::crypto::{SharedSecret, hash, hmac};
 use crate::error::Error;
+use crate::handover::EncryptionKeys;
 use crate::msgs::message::Message;
 use crate::{KeyLog, Tls13CipherSuite, quic};
 
@@ -504,6 +505,16 @@ impl KeyScheduleTraffic {
         Ok(())
     }
 
+    /// The keys that encrypt what is sent now.
+    pub(crate) fn encryption_keys(&self, common: &CommonState) -> EncryptionKeys {
+        let secret = match common.side {
+            Side::Client => &self.current_client_traffic_secret,
+            Side::Server => &self.current_server_traffic_secret,
+        };
+        self.ks
+            .encryption_keys(secret, common.record_layer.write_seq())
+    }
+
     pub(crate) fn update_decrypter(&mut self, common: &mut CommonState) {
         let secret = self.next_application_traffic_secret(common.side.peer());
         self.ks.set_decrypter(&secret, common);
@@ -660,14 +671,26 @@ struct KeyScheduleSuite {
 
 impl KeyScheduleSuite {
     fn set_encrypter(self, secret: &OkmBlock, common: &mut CommonState) {
-        let expander = self.suite.hkdf_provider.expander_for_okm(secret);
-        let key = derive_traffic_key(expander.as_ref(), self.suite.aead_alg);
-        let iv = derive_traffic_iv(expander.as_ref());
-
+        let keys = self.encryption_keys(secret, 0);
+        if let Some(outbox) = &mut common.outbox {
+            outbox.push_keys(keys);
+            return;
+        }
         common.record_layer.set_message_encrypter(
-            self.suite.aead_alg.encrypter(key, iv),
-            self.suite.common.confidentiality_limit,
+            self.suite.aead_alg.encrypter(keys.key, keys.iv),
+            keys.max_records,
         );
+    }
+
+    fn encryption_keys(self, secret: &OkmBlock, sequence: u64) -> EncryptionKeys {
+        let expander = self.suite.hkdf_provider.expander_for_okm(secret);
+        EncryptionKeys {
+            cipher_suite: self.suite.common.suite,
+            key: derive_traffic_key(expander.as_ref(), self.suite.aead_alg),
+            iv: derive_traffic_iv(expander.as_ref()),
+            sequence,
+            max_records: self.suite.common.confidentiality_limit,
+        }
     }
 
     fn set_decrypter(self, secret: &OkmBlock, common: &mut CommonState) {

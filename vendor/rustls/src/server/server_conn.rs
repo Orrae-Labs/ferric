@@ -581,6 +581,7 @@ mod connection {
     use crate::common_state::{CommonState, Context, Side};
     use crate::conn::{ConnectionCommon, ConnectionCore};
     use crate::error::Error;
+    use crate::handover::{EncryptionKeys, Outbox, Outgoing};
     use crate::server::ech::{EchKeys, EchState};
     use crate::server::hs;
     use crate::vecbuf::ChunkVecBuffer;
@@ -732,6 +733,47 @@ mod connection {
         #[must_use]
         pub const fn fips(&self) -> bool {
             self.inner.core.common_state.fips
+        }
+    }
+
+    impl ServerConnection {
+        /// Lets `install` take the encryption of everything that is sent from now on.
+        ///
+        /// If `install` succeeds, this connection only decrypts. Send data with what now
+        /// encrypts, not with [`writer`](ConnectionCommon::writer), and before that, whenever this
+        /// connection was used, everything of [`next_outgoing`](Self::next_outgoing).
+        ///
+        /// If `install` fails, nothing changes.
+        ///
+        /// # Errors
+        ///
+        /// Returns the error of `install`, or an error if the handshake is not complete,
+        /// [`write_tls`](ConnectionCommon::write_tls) has not written everything yet, or the
+        /// encryption was handed over before.
+        pub fn hand_over_encryption<E: From<Error>>(
+            &mut self,
+            install: impl FnOnce(&EncryptionKeys) -> Result<(), E>,
+        ) -> Result<(), E> {
+            let core = &mut self.inner.core;
+            let common = &mut core.common_state;
+            if common.has_encrypted_output() || common.outbox.is_some() {
+                return Err(
+                    Error::General("the encryption cannot be handed over now".into()).into(),
+                );
+            }
+            let keys = match &core.state {
+                Ok(state) => state.encryption_keys(common),
+                Err(error) => Err(error.clone()),
+            }?;
+            install(&keys)?;
+            common.outbox = Some(Outbox::default());
+            Ok(())
+        }
+
+        /// The next thing that this connection has to send, once it has
+        /// [handed the encryption over](Self::hand_over_encryption).
+        pub fn next_outgoing(&mut self) -> Option<Outgoing> {
+            self.inner.core.common_state.outbox.as_mut()?.pop()
         }
     }
 

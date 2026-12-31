@@ -44,6 +44,8 @@
 //! let stream = UnixStream::connect("/tmp/mysocket").await?;
 //! ```
 
+#[cfg(target_os = "linux")]
+pub mod kernel_tls;
 #[macro_use]
 mod macros;
 mod tcp;
