@@ -34,7 +34,10 @@ mod tests {
     use crate::sign::CertifiedKey;
     use crate::tls13::key_schedule::{derive_traffic_iv, derive_traffic_key};
     use crate::verify::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-    use crate::{DigitallySignedStruct, DistinguishedName, KeyLog, version};
+    use crate::{
+        ConnectionCommon, DigitallySignedStruct, DistinguishedName, HandshakeKind, KeyLog,
+        ServerConfig, ServerConnection, SideData, version,
+    };
 
     /// The answer of a TLS 1.3 server to the record `client_hello`.
     fn server_hello(client_hello: &[u8]) -> ServerHelloPayload {
@@ -226,15 +229,101 @@ mod tests {
         .into_wire_bytes()
     }
 
-    fn receive(conn: &mut ClientConnection, record: &[u8]) -> (Result<(), Error>, Vec<u8>) {
-        conn.read_tls(&mut &record[..]).unwrap();
+    fn receive<D: SideData>(
+        conn: &mut ConnectionCommon<D>,
+        mut records: &[u8],
+    ) -> (Result<(), Error>, Vec<u8>) {
+        while !records.is_empty() {
+            conn.read_tls(&mut records).unwrap();
+        }
         let result = conn.process_new_packets().map(|_| ());
+        (result, sent_by(conn))
+    }
 
+    /// Two records under the same key never have the same nonce, also when the server asks
+    /// for a retry, resumes the session, and the client closes before the next message.
+    #[test]
+    fn client_does_not_use_a_nonce_again_after_a_retry() {
+        let key =
+            PrivateKeyDer::from_pem_slice(include_bytes!("../testdata/test-ca/rsa-2048/end.key"))
+                .unwrap();
+        let cert = vec![
+            CertificateDer::from(&include_bytes!("../testdata/test-ca/rsa-2048/end.der")[..]),
+            CertificateDer::from(&include_bytes!("../testdata/test-ca/rsa-2048/inter.der")[..]),
+        ];
+        let mut server_config = ServerConfig::builder_with_provider(x25519_provider().into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(cert, key)
+            .unwrap();
+        server_config.max_early_data_size = 1024;
+        let server_config = Arc::new(server_config);
+
+        let provider = CryptoProvider {
+            cipher_suites: vec![provider::cipher_suite::TLS13_AES_128_GCM_SHA256],
+            kx_groups: vec![provider::kx_group::SECP256R1, provider::kx_group::X25519],
+            ..provider::default_provider()
+        };
+        let mut client_config = ClientConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots())
+            .with_no_client_auth();
+        client_config.enable_early_data = true;
+        client_config.kx_selector = &const { super::key_shares::fixed(&[0]) };
+        let client_config = Arc::new(client_config);
+        let name = ServerName::try_from("localhost").unwrap();
+
+        // the first connection gets a ticket
+        let mut client = ClientConnection::new(client_config.clone(), name.clone()).unwrap();
+        let mut server = ServerConnection::new(server_config.clone()).unwrap();
+        let mut to_server = sent_by(&mut client);
+        while !to_server.is_empty() {
+            let (result, to_client) = receive(&mut server, &to_server);
+            result.unwrap();
+            let (result, answer) = receive(&mut client, &to_client);
+            result.unwrap();
+            to_server = answer;
+        }
+        assert!(!client.is_handshaking());
+
+        let mut client = ClientConnection::new(client_config, name).unwrap();
+        assert!(client.early_data().is_some());
+        let mut server = ServerConnection::new(server_config).unwrap();
+        let (result, retry) = receive(&mut server, &sent_by(&mut client));
+        result.unwrap();
+        let (result, second_hello) = receive(&mut client, &retry);
+        result.unwrap();
+
+        // the ServerHello alone, then the other messages
+        let (result, flight) = receive(&mut server, &second_hello);
+        result.unwrap();
+        let server_hello_len = 5 + usize::from(u16::from_be_bytes([flight[3], flight[4]]));
+        let (server_hello, rest) = flight.split_at(server_hello_len);
+        receive(&mut client, server_hello).0.unwrap();
+        client.send_close_notify();
+        let close_notify = sent_by(&mut client);
+        let (result, finished) = receive(&mut client, rest);
+        result.unwrap();
+        assert_eq!(client.handshake_kind(), Some(HandshakeKind::Resumed));
+
+        // With the same key and nonce, the ciphertexts differ by just what the plaintexts do:
+        // 01 00 15 for the alert, and 14 00 00 for the Finished message.
+        let difference: Vec<u8> = close_notify[5..8]
+            .iter()
+            .zip(&finished[5..8])
+            .map(|(a, b)| a ^ b)
+            .collect();
+        assert_ne!(difference, [0x15, 0x00, 0x15]);
+    }
+
+    fn sent_by<D: SideData>(conn: &mut ConnectionCommon<D>) -> Vec<u8> {
         let mut sent = Vec::new();
         while conn.wants_write() {
             conn.write_tls(&mut sent).unwrap();
         }
-        (result, sent)
+        sent
     }
 
     #[test]
@@ -680,15 +769,24 @@ mod key_shares {
         const OTHER: NamedGroup = NamedGroup::secp256r1;
 
         for (selector, expected) in [
-            (&const { fixed(&[]) }, &[][..]),
-            (&const { fixed(&[2]) }, &[OTHER]),
-            (&const { fixed(&[0]) }, &[HYBRID]),
-            (&const { fixed(&[2, 0]) }, &[HYBRID, OTHER]),
-            (&const { fixed(&[1, 2]) }, &[COMPONENT, OTHER]),
-            (&const { fixed(&[0, 1]) }, &[HYBRID, COMPONENT]),
-            (&const { fixed(&[3, 2]) }, &[OTHER]),
+            (&const { super::key_shares::fixed(&[]) }, &[][..]),
+            (&const { super::key_shares::fixed(&[2]) }, &[OTHER]),
+            (&const { super::key_shares::fixed(&[0]) }, &[HYBRID]),
             (
-                &const { fixed(&[KeyShareSelection::CAPACITY, 2]) },
+                &const { super::key_shares::fixed(&[2, 0]) },
+                &[HYBRID, OTHER],
+            ),
+            (
+                &const { super::key_shares::fixed(&[1, 2]) },
+                &[COMPONENT, OTHER],
+            ),
+            (
+                &const { super::key_shares::fixed(&[0, 1]) },
+                &[HYBRID, COMPONENT],
+            ),
+            (&const { super::key_shares::fixed(&[3, 2]) }, &[OTHER]),
+            (
+                &const { super::key_shares::fixed(&[KeyShareSelection::CAPACITY, 2]) },
                 &[OTHER],
             ),
         ] {
@@ -711,7 +809,7 @@ mod key_shares {
         assert_eq!(
             key_shares_sent(
                 &[kx_group::X25519, kx_group::X25519MLKEM768],
-                &const { fixed(&[0, 1]) }
+                &const { super::key_shares::fixed(&[0, 1]) }
             ),
             &[NamedGroup::X25519, NamedGroup::X25519MLKEM768]
         );
@@ -745,7 +843,7 @@ mod key_shares {
             .collect()
     }
 
-    const fn fixed(selected: &[usize]) -> FixedKeyShares {
+    pub(super) const fn fixed(selected: &[usize]) -> FixedKeyShares {
         let mut selection = KeyShareSelection::new();
         let mut i = 0;
         while i < selected.len() {
@@ -756,7 +854,7 @@ mod key_shares {
     }
 
     #[derive(Debug)]
-    struct FixedKeyShares(KeyShareSelection);
+    pub(super) struct FixedKeyShares(KeyShareSelection);
 
     impl KeyShareSelector for FixedKeyShares {
         fn select_key_shares(

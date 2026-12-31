@@ -882,6 +882,9 @@ impl ExpectServerHelloOrHelloRetryRequest {
         // Early data is not allowed after HelloRetryrequest
         if cx.data.early_data.is_enabled() {
             cx.data.early_data.rejected();
+            // The handshake keys come next. Otherwise, the end of early traffic would install
+            // them a second time, with the sequence number 0.
+            cx.common.early_traffic = false;
         }
 
         let key_shares = match hrr.key_share {
