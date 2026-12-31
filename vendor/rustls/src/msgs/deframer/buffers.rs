@@ -50,9 +50,11 @@ impl<'b> Delocator<'b> {
     }
 
     #[inline]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "`range` came from `locate()` for the same buffer"
+    )]
     pub(crate) fn slice_from_range(&'_ self, range: &Range<usize>) -> &'b [u8] {
-        // safety: this unwrap is safe so long as `range` came from `locate()`
-        // for the same buffer
         self.slice.get(range.clone()).unwrap()
     }
 
@@ -178,10 +180,18 @@ impl DeframerVecBuffer {
         }
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`used` is never more than `buf.len()`"
+    )]
     pub(crate) fn filled_mut(&mut self) -> &mut [u8] {
         &mut self.buf[..self.used]
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`used` is never more than `buf.len()`"
+    )]
     pub(crate) fn filled(&self) -> &[u8] {
         &self.buf[..self.used]
     }
@@ -198,7 +208,12 @@ impl DeframerVecBuffer {
         // we get a message with a length field out of range here,
         // we do a zero length read.  That looks like an EOF to
         // the next layer up, which is fine.
-        let new_bytes = rd.read(&mut self.buf[self.used..])?;
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`prepare_read` leaves `buf` at least `used` long"
+        )]
+        let spare = &mut self.buf[self.used..];
+        let new_bytes = rd.read(spare)?;
         self.used += new_bytes;
         Ok(new_bytes)
     }
@@ -255,7 +270,12 @@ impl DeframerVecBuffer {
         if self.buf.len() < end {
             self.buf.resize(end, 0);
         }
-        self.buf[start..end].copy_from_slice(bytes);
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`buf` was just grown to at least `end`, and `start <= end`"
+        )]
+        let target = &mut self.buf[start..end];
+        target.copy_from_slice(bytes);
         self.used += len;
         Range { start, end }
     }

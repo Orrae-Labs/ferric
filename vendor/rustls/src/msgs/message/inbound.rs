@@ -41,12 +41,16 @@ impl<'a> InboundOpaqueMessage<'a> {
 
     /// Force conversion into a plaintext message.
     ///
-    /// `range` restricts the resulting message: this function panics if it is out of range for
-    /// the underlying message payload.
+    /// `range` restricts the resulting message.
     ///
     /// This should only be used for messages that are known to be in plaintext. Otherwise, the
     /// `InboundOpaqueMessage` should be decrypted into a `PlainMessage` using a `MessageDecrypter`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `range` is out of range for the message payload.
     #[must_use]
+    #[expect(clippy::indexing_slicing, reason = "documented panic on a bad `range`")]
     pub fn into_plain_message_range(self, range: Range<usize>) -> InboundPlainMessage<'a> {
         InboundPlainMessage {
             typ: self.typ,
@@ -119,13 +123,9 @@ impl<'a> BorrowedPayload<'a> {
     }
 
     pub(crate) fn pop(&mut self) -> Option<u8> {
-        if self.is_empty() {
-            return None;
-        }
-
-        let len = self.len();
-        let last = self[len - 1];
-        self.truncate(len - 1);
+        let (&last, rest) = self.split_last()?;
+        let len = rest.len();
+        self.truncate(len);
         Some(last)
     }
 }

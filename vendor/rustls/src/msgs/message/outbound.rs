@@ -49,8 +49,8 @@ impl<'a> OutboundChunks<'a> {
     /// If fragmented the cursors are added by default: start = 0, end = length
     #[must_use]
     pub fn new(chunks: &'a [&'a [u8]]) -> Self {
-        if chunks.len() == 1 {
-            Self::Single(chunks[0])
+        if let &[chunk] = chunks {
+            Self::Single(chunk)
         } else {
             Self::Multiple {
                 chunks,
@@ -89,7 +89,12 @@ impl<'a> OutboundChunks<'a> {
                     }
                     let start = start.saturating_sub(psize);
                     let end = if end - psize < len { end - psize } else { len };
-                    vec.extend_from_slice(&chunk[start..end]);
+                    #[expect(
+                        clippy::indexing_slicing,
+                        reason = "the chunk overlaps `start..end`, and `Multiple` has start <= end"
+                    )]
+                    let part = &chunk[start..end];
+                    vec.extend_from_slice(part);
                 }
             }
         }
@@ -101,8 +106,8 @@ impl<'a> OutboundChunks<'a> {
     pub fn split_at(&self, mid: usize) -> (Self, Self) {
         match *self {
             Self::Single(chunk) => {
-                let mid = Ord::min(mid, chunk.len());
-                (Self::Single(&chunk[..mid]), Self::Single(&chunk[mid..]))
+                let (before, after) = chunk.split_at(Ord::min(mid, chunk.len()));
+                (Self::Single(before), Self::Single(after))
             }
             Self::Multiple { chunks, start, end } => {
                 let mid = Ord::min(start + mid, end);
@@ -187,6 +192,10 @@ impl OutboundOpaqueMessage {
     }
 
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a `PrefixedPayload` always starts with `HEADER_SIZE` bytes"
+    )]
     pub fn encode(self) -> Vec<u8> {
         let length = self.payload.len() as u16;
         let mut encoded_payload = self.payload.0;
@@ -239,12 +248,20 @@ impl PrefixedPayload {
 }
 
 impl AsRef<[u8]> for PrefixedPayload {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "every constructor writes `HEADER_SIZE` bytes, and `truncate` keeps them"
+    )]
     fn as_ref(&self) -> &[u8] {
         &self.0[HEADER_SIZE..]
     }
 }
 
 impl AsMut<[u8]> for PrefixedPayload {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "every constructor writes `HEADER_SIZE` bytes, and `truncate` keeps them"
+    )]
     fn as_mut(&mut self) -> &mut [u8] {
         &mut self.0[HEADER_SIZE..]
     }

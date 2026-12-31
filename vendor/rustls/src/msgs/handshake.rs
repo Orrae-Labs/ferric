@@ -114,7 +114,7 @@ pub(crate) struct SessionId {
 
 impl fmt::Debug for SessionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        super::base::hex(f, &self.data[..self.len])
+        super::base::hex(f, self.as_ref())
     }
 }
 
@@ -124,10 +124,11 @@ impl PartialEq for SessionId {
             return false;
         }
 
-        let mut diff = 0u8;
-        for i in 0..self.len {
-            diff |= self.data[i] ^ other.data[i];
-        }
+        let diff = self
+            .as_ref()
+            .iter()
+            .zip(other.as_ref())
+            .fold(0u8, |diff, (a, b)| diff | (a ^ b));
 
         diff == 0u8
     }
@@ -142,16 +143,17 @@ impl Codec<'_> for SessionId {
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
         let len = u8::read(r)? as usize;
-        if len > 32 {
+        let mut out = [0u8; 32];
+        // A session ID is at most 32 bytes.
+        let Some(prefix) = out.get_mut(..len) else {
             return Err(InvalidMessage::TrailingData("SessionID"));
-        }
+        };
 
         let Some(bytes) = r.take(len) else {
             return Err(InvalidMessage::MissingData("SessionID"));
         };
 
-        let mut out = [0u8; 32];
-        out[..len].clone_from_slice(&bytes[..len]);
+        prefix.copy_from_slice(bytes);
         Ok(Self { data: out, len })
     }
 }
@@ -172,6 +174,10 @@ impl SessionId {
 }
 
 impl AsRef<[u8]> for SessionId {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`len` is at most 32: `read` checks it, the constructors set 0 or 32"
+    )]
     fn as_ref(&self) -> &[u8] {
         &self.data[..self.len]
     }
@@ -1093,16 +1099,18 @@ impl<'a> Codec<'a> for ClientExtensions<'a> {
 }
 
 fn trim_hostname_trailing_dot_for_sni(dns_name: &DnsName<'_>) -> DnsName<'static> {
-    let dns_name_str = dns_name.as_ref();
-
     // RFC6066: "The hostname is represented as a byte string using
     // ASCII encoding without a trailing dot"
-    if dns_name_str.ends_with('.') {
-        let trimmed = &dns_name_str[0..dns_name_str.len() - 1];
-        DnsName::try_from(trimmed).unwrap().to_owned()
-    } else {
-        dns_name.to_owned()
-    }
+    let Some(trimmed) = dns_name.as_ref().strip_suffix('.') else {
+        return dns_name.to_owned();
+    };
+
+    #[expect(
+        clippy::expect_used,
+        reason = "validation skips one trailing dot, so the name is as valid without it"
+    )]
+    let trimmed = DnsName::try_from(trimmed).expect("valid without the trailing dot");
+    trimmed.to_owned()
 }
 
 #[derive(Default)]

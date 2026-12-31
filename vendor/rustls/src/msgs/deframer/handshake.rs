@@ -3,7 +3,7 @@ use core::ops::Range;
 
 use super::buffers::{BufferProgress, Coalescer, Delocator, Locator};
 use crate::error::InvalidMessage;
-use crate::msgs::codec::{Codec, u24};
+use crate::msgs::codec::u24;
 use crate::msgs::message::InboundPlainMessage;
 use crate::{ContentType, ProtocolVersion};
 
@@ -252,31 +252,29 @@ impl Iterator for DissectHandshakeIter<'_, '_> {
     type Item = FragmentSpan;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.payload.is_empty() {
+        let payload = mem::take(&mut self.payload);
+        if payload.is_empty() {
             return None;
         }
 
         // If there is not enough data to have a header the length is unknown
-        if self.payload.len() < HANDSHAKE_HEADER_LEN {
-            let buf = mem::take(&mut self.payload);
-            let bounds = self.containing_buffer.locate(buf);
+        let Some((header, rest)) = payload.split_first_chunk::<HANDSHAKE_HEADER_LEN>() else {
             return Some(FragmentSpan {
                 version: self.version,
                 size: None,
-                bounds: bounds.clone(),
+                bounds: self.containing_buffer.locate(payload),
             });
-        }
+        };
 
-        let (header, rest) = mem::take(&mut self.payload).split_at(HANDSHAKE_HEADER_LEN);
+        let [_typ, a, b, c] = *header;
+        let size = usize::from(u24(u32::from_be_bytes([0, a, b, c])));
 
-        // safety: header[1..] is exactly 3 bytes, so `u24::read_bytes` cannot fail
-        let size = u24::read_bytes(&header[1..]).unwrap().into();
-
-        let available = if size < rest.len() {
-            self.payload = &rest[size..];
-            size
-        } else {
-            rest.len()
+        let available = match rest.split_at_checked(size) {
+            Some((_message, after)) => {
+                self.payload = after;
+                size
+            }
+            None => rest.len(),
         };
 
         let mut bounds = self.containing_buffer.locate(header);
@@ -284,7 +282,7 @@ impl Iterator for DissectHandshakeIter<'_, '_> {
         Some(FragmentSpan {
             version: self.version,
             size: Some(size),
-            bounds: bounds.clone(),
+            bounds,
         })
     }
 }

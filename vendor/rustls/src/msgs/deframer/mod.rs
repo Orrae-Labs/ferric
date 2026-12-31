@@ -66,22 +66,26 @@ impl<'a> Iterator for DeframerIter<'a> {
 
         let end = HEADER_SIZE + len as usize;
 
-        self.buf.get(HEADER_SIZE..end)?;
+        if self.buf.len() < end {
+            return None;
+        }
 
         // we now have a TLS header and body on the front of `self.buf`.  remove
         // it from the front.
         let (consumed, remainder) = mem::take(&mut self.buf).split_at_mut(end);
         self.buf = remainder;
         self.consumed += end;
+        let (_header, payload) = consumed.split_at_mut(HEADER_SIZE);
 
-        Some(Ok(InboundOpaqueMessage::new(
-            typ,
-            version,
-            &mut consumed[HEADER_SIZE..],
-        )))
+        Some(Ok(InboundOpaqueMessage::new(typ, version, payload)))
     }
 }
 
+/// Deframes all the messages in `data`, for fuzzing.
+///
+/// # Panics
+///
+/// Panics if the deframer reports more bytes consumed than it was given, which is a bug.
 pub fn fuzz_deframer(data: &[u8]) {
     let mut buf = data.to_vec();
     let mut iter = DeframerIter::new(&mut buf);
