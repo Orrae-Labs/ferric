@@ -88,8 +88,8 @@ After creating the record, Ferric queries every address of the zone's authoritat
 | `on_demand_ask_auth`            | `<string>`                         | none                                                                          | Authorization header for the approval endpoint (optional). |
 | `on_demand_ask_no_verification` | `<bool>`                           | `false`                                                                       | Skip TLS verification for the approval endpoint.      |
 | `fallback`                      | `{ ... }`                          | none                                                                          | Fallback provider block (repeatable).                 |
-| `key_algo`                      | `<string>`                         | `PKCS_ECDSA_P256_SHA256`, or `PKCS_RSA_SHA256` when `key_size` is set          | Key algorithm for certificate signing.                |
-| `key_size`                      | `<int>`                            | none                                                                          | RSA key size in bits: `2048`, `3072`, `4096`. RSA algorithms only. |
+| `key_algo`                      | `<string>`                         | `PKCS_ECDSA_P384_SHA384`, or `PKCS_RSA_SHA256` when `key_size` is set          | Key algorithm for certificate signing.                |
+| `key_size`                      | `<int>`                            | `3072` for RSA algorithms                                                     | RSA key size in bits: `2048`, `3072`, `4096`. RSA algorithms only. |
 
 ```ferric
 example.com {
@@ -105,7 +105,7 @@ example.com {
         # `post_obtain_command` arg is a script/binary name + args, separated by spaces.
         post_obtain_command /var/lib/post_obtain_command.sh
 
-        key_algo PKCS_ECDSA_P384_SHA384
+        key_algo PKCS_ECDSA_P521_SHA512
 
         ocsp
     }
@@ -116,20 +116,22 @@ example.com {
 
 | Identifier               | Description                                  |
 | ------------------------ | -------------------------------------------- |
-| `PKCS_ECDSA_P256_SHA256` | ECDSA P-256 with SHA-256                     |
+| `PKCS_ECDSA_P256_SHA256` | ECDSA P-256 with SHA-256 (deprecated)        |
 | `PKCS_ECDSA_P384_SHA384` | ECDSA P-384 with SHA-384                     |
 | `PKCS_ECDSA_P521_SHA256` | ECDSA P-521 with SHA-256                     |
 | `PKCS_ECDSA_P521_SHA384` | ECDSA P-521 with SHA-384                     |
 | `PKCS_ECDSA_P521_SHA512` | ECDSA P-521 with SHA-512                     |
-| `PKCS_ED25519`           | Ed25519                                      |
+| `PKCS_ED25519`           | Ed25519 (deprecated)                         |
 | `PKCS_ML_DSA_44`         | Post-quantum ML-DSA-44                       |
 | `PKCS_ML_DSA_65`         | Post-quantum ML-DSA-65                       |
 | `PKCS_ML_DSA_87`         | Post-quantum ML-DSA-87                       |
 | `PKCS_RSA_SHA256`        | RSA with SHA-256                             |
 | `PKCS_RSA_SHA384`        | RSA with SHA-384                             |
 | `PKCS_RSA_SHA512`        | RSA with SHA-512                             |
-| `ECDSA`                  | Alias for `PKCS_ECDSA_P256_SHA256`           |
+| `ECDSA`                  | Alias for `PKCS_ECDSA_P384_SHA384`           |
 | `RSA`                    | Alias for `PKCS_RSA_SHA256`                  |
+
+NIST has [deprecated](https://csrc.nist.gov/projects/crypto-transitions/timelines) P-256 and Ed25519 and disallows them for new signatures after 2027. RSA and the larger curves are deprecated after 2028. The ACME server decides which algorithms it accepts.
 
 ## Modes
 

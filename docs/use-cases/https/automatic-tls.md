@@ -146,7 +146,7 @@ Ferric caches certificates in memory and on disk. A disk cache also lets several
 
 ## RSA certificates
 
-Ferric uses ECDSA with P-256 and SHA-256 by default. To use RSA, set `key_algo` and `key_size`:
+Ferric uses ECDSA with P-384 and SHA-384 by default. To use RSA, set `key_algo` and `key_size`:
 
 ```ferric
 example.com {

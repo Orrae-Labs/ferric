@@ -24,19 +24,8 @@ pub(super) async fn generate_csr(
     let mut params = CertificateParams::new(names)?;
     params.distinguished_name = DistinguishedName::new();
     let key = match cert_key {
-        CertKeySpec::Default => KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?,
-        CertKeySpec::DefaultRsa(key_size) => {
-            KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, key_size)?
-        }
         CertKeySpec::NonRsa(algo) => KeyPair::generate_for(algo.rcgen())?,
-        CertKeySpec::Rsa {
-            algo,
-            key_size: None,
-        } => KeyPair::generate_for(algo.rcgen())?,
-        CertKeySpec::Rsa {
-            algo,
-            key_size: Some(key_size),
-        } => KeyPair::generate_rsa_for(algo.rcgen(), key_size)?,
+        CertKeySpec::Rsa { algo, key_size } => KeyPair::generate_rsa_for(algo.rcgen(), key_size)?,
     };
     let csr = params.serialize_request(&key)?;
 

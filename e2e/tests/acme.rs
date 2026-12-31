@@ -510,54 +510,49 @@ fn ferric_acme_config(
 
 async fn assert_requested_key(csr_config: CsrConfig, hostname: &str, port: u16) {
     let requested_key = match csr_config {
-        CsrConfig::Unspecified => None,
-        CsrConfig::Rsa => Some(KeyOids {
+        CsrConfig::Rsa => KeyOids {
             algorithm: &[1, 2, 840, 113_549, 1, 1, 1],
             named_curve: None,
-        }),
-        CsrConfig::EcdsaP384 => Some(KeyOids {
+        },
+        CsrConfig::Unspecified | CsrConfig::EcdsaP384 => KeyOids {
             algorithm: &[1, 2, 840, 10045, 2, 1],
             named_curve: Some(&[1, 3, 132, 0, 34]),
-        }),
+        },
     };
-    if let Some(requested_key) = requested_key {
-        let tcp_socket = tokio::net::TcpStream::connect((
-            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-            port,
-        ))
-        .await
-        .unwrap();
-        let client = tokio_rustls::client::TlsConnector::from(std::sync::Arc::new(
-            rustls::ClientConfig::builder()
-                .dangerous()
-                .with_custom_certificate_verifier(std::sync::Arc::new(NoServerVerifier))
-                .with_no_client_auth(),
-        ))
-        .connect(
-            rustls_pki_types::ServerName::try_from(hostname.to_owned()).unwrap(),
-            tcp_socket,
-        )
-        .await
-        .unwrap();
+    let tcp_socket =
+        tokio::net::TcpStream::connect((std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port))
+            .await
+            .unwrap();
+    let client = tokio_rustls::client::TlsConnector::from(std::sync::Arc::new(
+        rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(NoServerVerifier))
+            .with_no_client_auth(),
+    ))
+    .connect(
+        rustls_pki_types::ServerName::try_from(hostname.to_owned()).unwrap(),
+        tcp_socket,
+    )
+    .await
+    .unwrap();
 
-        let peer_certificates = client.get_ref().1.peer_certificates().unwrap();
-        let leaf = peer_certificates.first().cloned().unwrap();
-        let leaf_asn = rasn::der::decode::<rasn_pkix::Certificate>(&leaf).unwrap();
+    let peer_certificates = client.get_ref().1.peer_certificates().unwrap();
+    let leaf = peer_certificates.first().cloned().unwrap();
+    let leaf_asn = rasn::der::decode::<rasn_pkix::Certificate>(&leaf).unwrap();
 
-        let leaf_key_algorithm = &leaf_asn.tbs_certificate.subject_public_key_info.algorithm;
+    let leaf_key_algorithm = &leaf_asn.tbs_certificate.subject_public_key_info.algorithm;
+    assert_eq!(
+        &*leaf_key_algorithm.algorithm, requested_key.algorithm,
+        "Obtained TLS certificate doesn't use the public key algorithm of {csr_config:?}"
+    );
+    if let Some(named_curve) = requested_key.named_curve {
+        let parameters = leaf_key_algorithm.parameters.as_ref().unwrap();
+        let leaf_curve =
+            rasn::der::decode::<rasn::types::ObjectIdentifier>(parameters.as_bytes()).unwrap();
         assert_eq!(
-            &*leaf_key_algorithm.algorithm, requested_key.algorithm,
-            "Obtained TLS certificate doesn't use the public key algorithm of {csr_config:?}"
+            &*leaf_curve, named_curve,
+            "Obtained TLS certificate doesn't use the curve of {csr_config:?}"
         );
-        if let Some(named_curve) = requested_key.named_curve {
-            let parameters = leaf_key_algorithm.parameters.as_ref().unwrap();
-            let leaf_curve =
-                rasn::der::decode::<rasn::types::ObjectIdentifier>(parameters.as_bytes()).unwrap();
-            assert_eq!(
-                &*leaf_curve, named_curve,
-                "Obtained TLS certificate doesn't use the curve of {csr_config:?}"
-            );
-        }
     }
 }
 

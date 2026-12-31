@@ -46,7 +46,7 @@ pub fn generate_challenge_cert(
         .push(CustomExtension::new_acme_identifier(
             key_authorization.digest().as_ref(),
         ));
-    let key_pair = KeyPair::generate()?;
+    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
     let certificate = params.self_signed(&key_pair)?;
     let certificate_chain_pem = certificate.pem();
     let private_key_pem = key_pair.serialize_pem();

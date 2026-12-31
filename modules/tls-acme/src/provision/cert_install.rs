@@ -265,7 +265,7 @@ mod tests {
             .unwrap();
         let mut config = crate::cache::tests::test_config(
             &["ocsp.example.com"],
-            crate::config::CertKeySpec::Default,
+            crate::config::CertKeySpec::default(),
         );
         config.ocsp_handle = Some(ferric_ocsp::get_service_handle());
         *config.error_message.write() = Some("order failed".to_string());
@@ -322,7 +322,7 @@ mod tests {
             std::fs::write(&cert_path, "old").unwrap();
             let mut config = crate::cache::tests::test_config(
                 &["example.com"],
-                crate::config::CertKeySpec::Default,
+                crate::config::CertKeySpec::default(),
             );
             config.save_paths = Some((cert_path.clone(), key_path));
             config.post_obtain_command = Some(format!("touch '{}'", marker.display()));
@@ -350,8 +350,10 @@ mod tests {
 
     /// Runs `command` as the post-obtain command, and returns the logged failures.
     async fn failures_of(command: &str) -> Vec<String> {
-        let config =
-            crate::cache::tests::test_config(&["example.com"], crate::config::CertKeySpec::Default);
+        let config = crate::cache::tests::test_config(
+            &["example.com"],
+            crate::config::CertKeySpec::default(),
+        );
         let log = Arc::new(LogRecorder::default());
         let path = Path::new("/unused");
         run_post_obtain_command(

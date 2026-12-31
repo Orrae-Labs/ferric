@@ -120,7 +120,7 @@ impl AcmeServer {
 
     /// A configuration with an account on this server.
     async fn config(&self) -> AcmeConfig {
-        let mut config = test_config(&["example.com"], CertKeySpec::Default);
+        let mut config = test_config(&["example.com"], CertKeySpec::default());
         let directory = format!("{}/directory", self.url);
         config.provider_list.write().await.primary.directory = directory.clone();
         let key = rcgen::KeyPair::generate().unwrap();

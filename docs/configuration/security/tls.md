@@ -33,7 +33,7 @@ The ML-KEM groups exist only in TLS 1.3, so Ferric negotiates TLS 1.3 only.
 > [!warning]
 > A client or server without ML-KEM support cannot connect to Ferric, and Ferric cannot connect to it. Current Chrome, Edge, Firefox and Safari releases support `x25519mlkem768`. So do OpenSSL 3.5 and later, Go 1.24 and later, and rustls with the aws-lc-rs provider. Older clients, monitoring probes and backends fail the handshake. Check each backend, ACME server and collector that Ferric connects to before you upgrade.
 
-Post-quantum key exchange protects recorded traffic from later decryption by a quantum computer ("harvest now, decrypt later"). NIST IR 8547 names key establishment as the first part of TLS to migrate. Certificates and handshake signatures still use RSA, ECDSA or Ed25519 unless you issue post-quantum certificates; see `cert_algo` in [ACME](/docs/configuration/security/acme).
+Post-quantum key exchange protects recorded traffic from later decryption by a quantum computer ("harvest now, decrypt later"). Certificates and handshake signatures still use RSA, ECDSA or Ed25519 unless you issue post-quantum certificates; see `key_algo` in [ACME](/docs/configuration/security/acme).
 
 ### Key exchange groups
 

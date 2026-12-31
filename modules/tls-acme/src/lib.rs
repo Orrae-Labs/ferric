@@ -1458,7 +1458,7 @@ mod tests {
         block: OnDemandBlock,
         ask_url: &str,
     ) -> crate::config::AcmeOnDemandConfigData {
-        let template = crate::cache::tests::test_config(&[], crate::config::CertKeySpec::Default);
+        let template = crate::cache::tests::test_config(&[], crate::config::CertKeySpec::default());
         crate::config::AcmeOnDemandConfigData {
             rustls_client_config: template.rustls_client_config,
             challenge_type: template.challenge_type,

@@ -258,30 +258,31 @@ pub fn get_certificate_cache_key(config: &crate::config::AcmeConfig) -> String {
     let mut sorted_domains = config.domains.clone();
     sorted_domains.sort_unstable();
     let domains_joined = sorted_domains.join(",");
-    let (algo_part, rsa_key_size) = match config.cert_key {
-        CertKeySpec::Default => (String::new(), None),
-        CertKeySpec::DefaultRsa(key_size) => (String::new(), Some(key_size)),
-        CertKeySpec::NonRsa(algo) => (format!(";{}", algo.name()), None),
-        CertKeySpec::Rsa { algo, key_size } => (format!(";{}", algo.name()), key_size),
+    let (algo, rsa_key_size) = match config.cert_key {
+        CertKeySpec::NonRsa(algo) => (algo.name(), ""),
+        CertKeySpec::Rsa { algo, key_size } => (
+            algo.name(),
+            match key_size {
+                rcgen::RsaKeySize::_2048 => ";2048",
+                rcgen::RsaKeySize::_3072 => ";3072",
+                rcgen::RsaKeySize::_4096 => ";4096",
+                _ => "",
+            },
+        ),
     };
     format!(
         "certificate_{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
             xxh3_128(
                 format!(
-                    "{}{}{}{}",
+                    "{}{};{}{}",
                     domains_joined,
                     config
                         .profile
                         .as_deref()
                         .map_or_else(String::new, |p| format!(";{p}")),
-                    algo_part,
-                    match rsa_key_size {
-                        Some(rcgen::RsaKeySize::_2048) => ";2048",
-                        Some(rcgen::RsaKeySize::_3072) => ";3072",
-                        Some(rcgen::RsaKeySize::_4096) => ";4096",
-                        _ => "",
-                    }
+                    algo,
+                    rsa_key_size,
                 )
                 .as_bytes()
             )
@@ -416,15 +417,10 @@ pub(crate) mod tests {
     }
 
     // Requirement: certificates with different keys have different cache entries.
-    // The hashed input is `<domains>[;<algorithm>][;<RSA bits>]`.
+    // The hashed input is `<domains>;<algorithm>[;<RSA bits>]`.
     #[test]
     fn certificate_cache_key_input_per_key_spec() {
         let cases = [
-            (CertKeySpec::Default, "example.com"),
-            (
-                CertKeySpec::DefaultRsa(rcgen::RsaKeySize::_2048),
-                "example.com;2048",
-            ),
             (
                 CertKeySpec::NonRsa(NonRsaAlgorithm::EcdsaP384Sha384),
                 "example.com;PKCS_ECDSA_P384_SHA384",
@@ -440,14 +436,14 @@ pub(crate) mod tests {
             (
                 CertKeySpec::Rsa {
                     algo: RsaAlgorithm::Sha256,
-                    key_size: None,
+                    key_size: rcgen::RsaKeySize::_3072,
                 },
-                "example.com;PKCS_RSA_SHA256",
+                "example.com;PKCS_RSA_SHA256;3072",
             ),
             (
                 CertKeySpec::Rsa {
                     algo: RsaAlgorithm::Sha512,
-                    key_size: Some(rcgen::RsaKeySize::_4096),
+                    key_size: rcgen::RsaKeySize::_4096,
                 },
                 "example.com;PKCS_RSA_SHA512;4096",
             ),
@@ -463,7 +459,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_key_conventions_have_no_extension_and_grouped_prefixes() {
-        let cert_key_config = test_config(&["example.com"], CertKeySpec::Default);
+        let cert_key_config = test_config(&["example.com"], CertKeySpec::default());
         let cert_key = get_certificate_cache_key(&cert_key_config);
         let lock_key = get_cert_lock_key(&cert_key_config);
         assert!(cert_key.starts_with("certificate_"));
@@ -493,7 +489,7 @@ pub(crate) mod tests {
     #[test]
     fn certificate_cache_key_ignores_domain_order() {
         let key = |domains: &[&str]| {
-            get_certificate_cache_key(&test_config(domains, CertKeySpec::Default))
+            get_certificate_cache_key(&test_config(domains, CertKeySpec::default()))
         };
         assert_eq!(
             key(&["a.example", "b.example"]),

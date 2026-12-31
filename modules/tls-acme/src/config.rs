@@ -395,22 +395,20 @@ impl NonRsaAlgorithm {
 
 /// Key type and signature algorithm of issued certificates, from the
 /// `key_algo` and `key_size` directives.
-///
-/// The variants without an explicit algorithm leave the algorithm out of the
-/// certificate cache key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CertKeySpec {
-    /// Neither directive: ECDSA P-256 with SHA-256, the rcgen default.
-    Default,
-    /// `key_size` without `key_algo`: RSA with SHA-256.
-    DefaultRsa(rcgen::RsaKeySize),
-    /// A non-RSA `key_algo`, which takes no `key_size`.
     NonRsa(NonRsaAlgorithm),
-    /// An RSA `key_algo`, with the `key_size` if one is set.
     Rsa {
         algo: RsaAlgorithm,
-        key_size: Option<rcgen::RsaKeySize>,
+        key_size: rcgen::RsaKeySize,
     },
+}
+
+impl Default for CertKeySpec {
+    /// P-384, because NIST has deprecated smaller curves.
+    fn default() -> Self {
+        Self::NonRsa(NonRsaAlgorithm::EcdsaP384Sha384)
+    }
 }
 
 /// Why the `key_algo` and `key_size` directives do not form a [`CertKeySpec`].
@@ -640,10 +638,10 @@ pub(crate) fn parse_cert_key_spec(
         .as_deref()
     {
         None => None,
-        Some("PKCS_ECDSA_P256_SHA256" | "ECDSA") => {
-            Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP256Sha256))
+        Some("PKCS_ECDSA_P256_SHA256") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP256Sha256)),
+        Some("PKCS_ECDSA_P384_SHA384" | "ECDSA") => {
+            Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP384Sha384))
         }
-        Some("PKCS_ECDSA_P384_SHA384") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP384Sha384)),
         Some("PKCS_ECDSA_P521_SHA256") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP521Sha256)),
         Some("PKCS_ECDSA_P521_SHA384") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP521Sha384)),
         Some("PKCS_ECDSA_P521_SHA512") => Some(KeyAlgo::NonRsa(NonRsaAlgorithm::EcdsaP521Sha512)),
@@ -673,11 +671,17 @@ pub(crate) fn parse_cert_key_spec(
         .transpose()?;
 
     match (algo, key_size) {
-        (None, None) => Ok(CertKeySpec::Default),
-        (None, Some(key_size)) => Ok(CertKeySpec::DefaultRsa(key_size)),
+        (None, None) => Ok(CertKeySpec::default()),
+        (None, Some(key_size)) => Ok(CertKeySpec::Rsa {
+            algo: RsaAlgorithm::Sha256,
+            key_size,
+        }),
         (Some(KeyAlgo::NonRsa(algo)), None) => Ok(CertKeySpec::NonRsa(algo)),
         (Some(KeyAlgo::NonRsa(_)), Some(_)) => Err(CertKeySpecError::RsaKeySizeWithNonRsaAlgorithm),
-        (Some(KeyAlgo::Rsa(algo)), key_size) => Ok(CertKeySpec::Rsa { algo, key_size }),
+        (Some(KeyAlgo::Rsa(algo)), key_size) => Ok(CertKeySpec::Rsa {
+            algo,
+            key_size: key_size.unwrap_or(rcgen::RsaKeySize::_3072),
+        }),
     }
 }
 
@@ -982,29 +986,32 @@ mod tests {
     fn cert_key_spec_from_valid_directives() {
         assert_eq!(
             parse_cert_key_spec(&block(vec![])),
-            Ok(CertKeySpec::Default)
+            Ok(CertKeySpec::NonRsa(NonRsaAlgorithm::EcdsaP384Sha384))
         );
         assert_eq!(
-            parse_cert_key_spec(&block(vec![key_size(3072)])),
-            Ok(CertKeySpec::DefaultRsa(rcgen::RsaKeySize::_3072))
+            parse_cert_key_spec(&block(vec![key_size(4096)])),
+            Ok(CertKeySpec::Rsa {
+                algo: RsaAlgorithm::Sha256,
+                key_size: rcgen::RsaKeySize::_4096,
+            })
         );
         // `key_algo` is matched case-insensitively.
         assert_eq!(
             parse_cert_key_spec(&block(vec![key_algo("ecdsa")])),
-            Ok(CertKeySpec::NonRsa(NonRsaAlgorithm::EcdsaP256Sha256))
+            Ok(CertKeySpec::NonRsa(NonRsaAlgorithm::EcdsaP384Sha384))
         );
         assert_eq!(
             parse_cert_key_spec(&block(vec![key_algo("PKCS_RSA_SHA384")])),
             Ok(CertKeySpec::Rsa {
                 algo: RsaAlgorithm::Sha384,
-                key_size: None,
+                key_size: rcgen::RsaKeySize::_3072,
             })
         );
         assert_eq!(
             parse_cert_key_spec(&block(vec![key_algo("rsa"), key_size(4096)])),
             Ok(CertKeySpec::Rsa {
                 algo: RsaAlgorithm::Sha256,
-                key_size: Some(rcgen::RsaKeySize::_4096),
+                key_size: rcgen::RsaKeySize::_4096,
             })
         );
     }
