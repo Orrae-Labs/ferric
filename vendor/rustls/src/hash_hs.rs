@@ -26,7 +26,9 @@ impl HandshakeHashBuffer {
         match &m.payload {
             MessagePayload::Handshake { encoded, .. } => self.add_raw(encoded.bytes()),
             MessagePayload::HandshakeFlight(payload) => self.add_raw(payload.bytes()),
-            _ => {}
+            MessagePayload::Alert(_)
+            | MessagePayload::ChangeCipherSpec(_)
+            | MessagePayload::ApplicationData(_) => {}
         }
     }
 
@@ -70,7 +72,9 @@ impl HandshakeHash {
         match &m.payload {
             MessagePayload::Handshake { encoded, .. } => self.add_raw(encoded.bytes()),
             MessagePayload::HandshakeFlight(payload) => self.add_raw(payload.bytes()),
-            _ => self,
+            MessagePayload::Alert(_)
+            | MessagePayload::ChangeCipherSpec(_)
+            | MessagePayload::ApplicationData(_) => self,
         }
     }
 

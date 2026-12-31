@@ -361,7 +361,7 @@ impl ExpectClientHello {
             {
                 inner
             }
-            _ => {
+            HandshakeHashOrBuffer::Hash(_) => {
                 return Err(cx.common.send_fatal_alert(
                     AlertDescription::IllegalParameter,
                     PeerMisbehaved::HandshakeHashVariedAfterRetry,

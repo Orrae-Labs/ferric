@@ -66,6 +66,9 @@ pub(crate) fn inappropriate_handshake_message(
                 got_type,
             }
         }
-        payload => inappropriate_message(payload, content_types),
+        MessagePayload::Alert(_)
+        | MessagePayload::HandshakeFlight(_)
+        | MessagePayload::ChangeCipherSpec(_)
+        | MessagePayload::ApplicationData(_) => inappropriate_message(payload, content_types),
     }
 }

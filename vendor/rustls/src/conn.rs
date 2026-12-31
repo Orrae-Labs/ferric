@@ -994,7 +994,11 @@ impl<Data> ConnectionCore<Data> {
                         true
                     }
                     // In other circumstances, we expect all messages to be encrypted.
-                    _ => false,
+                    ContentType::Alert
+                    | ContentType::Handshake
+                    | ContentType::ApplicationData
+                    | ContentType::Heartbeat
+                    | ContentType::Unknown(_) => false,
                 };
 
                 if allowed_plaintext && !self.hs_deframer.is_active() {
@@ -1086,6 +1090,10 @@ impl<Data> ConnectionCore<Data> {
     }
 
     fn handle_deframe_error(&mut self, error: Error, state: Option<&dyn State<Data>>) -> Error {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "all other errors of the many `Error` variants are returned without an alert"
+        )]
         match error {
             error @ Error::InvalidMessage(_) => {
                 if self.common_state.is_quic() {

@@ -163,7 +163,7 @@ impl CommonState {
     pub fn negotiated_key_exchange_group(&self) -> Option<&'static dyn SupportedKxGroup> {
         match self.kx_state {
             KxState::Complete(group) => Some(group),
-            _ => None,
+            KxState::None | KxState::Start(_) => None,
         }
     }
 
@@ -207,10 +207,10 @@ impl CommonState {
                 state = next.into_owned();
                 Ok(state)
             }
-            Err(e @ Error::InappropriateMessage { .. })
-            | Err(e @ Error::InappropriateHandshakeMessage { .. }) => {
-                Err(self.send_fatal_alert(AlertDescription::UnexpectedMessage, e))
-            }
+            Err(
+                e @ (Error::InappropriateMessage { .. }
+                | Error::InappropriateHandshakeMessage { .. }),
+            ) => Err(self.send_fatal_alert(AlertDescription::UnexpectedMessage, e)),
             Err(e) => Err(e),
         }
     }
@@ -493,6 +493,10 @@ impl CommonState {
     }
 
     pub(crate) fn send_cert_verify_error_alert(&mut self, err: Error) -> Error {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "only two of the many `Error` variants select their own alert"
+        )]
         self.send_fatal_alert(
             match &err {
                 Error::InvalidCertificate(e) => e.clone().into(),
@@ -588,7 +592,7 @@ impl CommonState {
         match key_update_request {
             KeyUpdateRequest::UpdateNotRequested => Ok(false),
             KeyUpdateRequest::UpdateRequested => Ok(self.queued_key_update_message.is_none()),
-            _ => Err(self.send_fatal_alert(
+            KeyUpdateRequest::Unknown(_) => Err(self.send_fatal_alert(
                 AlertDescription::IllegalParameter,
                 InvalidMessage::InvalidKeyUpdate,
             )),

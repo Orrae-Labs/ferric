@@ -876,6 +876,10 @@ impl State<ServerConnectionData> for ExpectCertificateOrCompressedCertificate {
     where
         Self: 'm,
     {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "every other message is inappropriate in this state"
+        )]
         match m.payload {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::CertificateTls13(..)),
@@ -1179,6 +1183,10 @@ impl State<ServerConnectionData> for ExpectEarlyData {
     where
         Self: 'm,
     {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "every other message is inappropriate in this state"
+        )]
         match m.payload {
             MessagePayload::ApplicationData(payload) => {
                 if cx.data.early_data.take_received_plaintext(payload) {
@@ -1407,6 +1415,10 @@ impl State<ServerConnectionData> for ExpectTraffic {
     where
         Self: 'm,
     {
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "every other message is inappropriate in this state"
+        )]
         match m.payload {
             MessagePayload::ApplicationData(payload) => cx.common.take_received_plaintext(payload),
             MessagePayload::Handshake {
