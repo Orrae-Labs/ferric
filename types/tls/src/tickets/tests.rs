@@ -4,6 +4,7 @@ use ferric_core::config::{
     ServerConfigurationValue,
 };
 use std::io::Write;
+use std::time::Instant;
 use tempfile::NamedTempFile;
 
 fn create_temp_key_file(data: &[u8]) -> NamedTempFile {

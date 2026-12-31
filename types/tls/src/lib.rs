@@ -38,6 +38,7 @@ pub mod config;
 pub mod directives;
 /// HTTP endpoints that TLS providers ask about a hostname.
 pub mod endpoint;
+mod key_file;
 /// The choice of a certificate by the trust anchors of the client.
 pub mod merkle_tree;
 pub mod negotiation;

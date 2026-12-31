@@ -17,10 +17,11 @@ use crate::config::{
 };
 
 use crate::client_crl::{ClientCrlError, RevocationVerifier};
+use crate::key_file::AbandonedLocks;
 use crate::merkle_tree::with_merkle_tree_proofs;
 use crate::tickets::{
-    AbandonedLocks, TicketKeyRotationConfig, TicketKeyRotator, create_ticket_keys,
-    load_ticket_keys, validate_ticket_keys, validate_ticket_keys_file,
+    TicketKeyRotationConfig, TicketKeyRotator, create_ticket_keys, load_ticket_keys,
+    validate_ticket_keys, validate_ticket_keys_file,
 };
 
 use rustls::crypto::CryptoProvider;
