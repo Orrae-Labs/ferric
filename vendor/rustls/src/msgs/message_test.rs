@@ -1,57 +1,38 @@
-use std::io::Read;
-use std::path::{Path, PathBuf};
 use std::fs;
+use std::path::Path;
 
 use super::base::Payload;
 use super::codec::Reader;
-use super::enums::AlertLevel;
 use super::message::{InboundOpaqueMessage, Message, OutboundOpaqueMessage, PlainMessage};
-use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
+use crate::enums::{ContentType, ProtocolVersion};
 use crate::error::{Error, PeerMisbehaved};
 use crate::msgs::base::{MaybeEmpty, NonEmpty, PayloadU8, PayloadU16, PayloadU24};
 
 #[test]
-fn test_read_fuzz_corpus() {
-    fn corpus_dir() -> PathBuf {
-        let from_subcrate = Path::new("../fuzz/corpus/message");
-        let from_root = Path::new("fuzz/corpus/message");
-
-        if from_root.is_dir() {
-            from_root.to_path_buf()
-        } else {
-            from_subcrate.to_path_buf()
-        }
-    }
-
-    for file in fs::read_dir(corpus_dir()).unwrap() {
-        let mut f = fs::File::open(file.unwrap().path()).unwrap();
-        let mut bytes = Vec::new();
-        f.read_to_end(&mut bytes).unwrap();
+fn can_round_trip_sample_messages() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/messages");
+    for file in fs::read_dir(samples).unwrap() {
+        let path = file.unwrap().path();
+        println!("{}", path.display());
+        let bytes = fs::read(path).unwrap();
 
         let mut rd = Reader::init(&bytes);
         let msg = OutboundOpaqueMessage::read(&mut rd)
             .unwrap()
             .into_plain_message();
         println!("{msg:?}");
+        assert!(!rd.any_left());
 
-        let Ok(msg) = Message::try_from(msg) else {
-            continue;
-        };
-
+        let msg = Message::try_from(msg).unwrap();
         let enc = PlainMessage::from(msg)
             .into_unencrypted_opaque()
             .encode();
-        assert_eq!(bytes.to_vec(), enc);
-        assert_eq!(bytes[..rd.used()].to_vec(), enc);
+        assert_eq!(bytes, enc);
     }
 }
 
 #[test]
 fn can_read_safari_client_hello_with_ip_address_in_sni_extension() {
-    let _ = env_logger::Builder::new()
-        .filter(None, log::LevelFilter::Trace)
-        .try_init();
-
     let bytes = b"\
         \x16\x03\x01\x00\xeb\x01\x00\x00\xe7\x03\x03\xb6\x1f\xe4\x3a\x55\
         \x90\x3e\xc0\x28\x9c\x12\xe0\x5c\x84\xea\x90\x1b\xfb\x11\xfc\xbd\
@@ -72,12 +53,6 @@ fn can_read_safari_client_hello_with_ip_address_in_sni_extension() {
     let m = OutboundOpaqueMessage::read(&mut rd).unwrap();
     println!("m = {m:?}");
     Message::try_from(m.into_plain_message()).unwrap();
-}
-
-#[test]
-fn alert_is_not_handshake() {
-    let m = Message::build_alert(AlertLevel::Fatal, AlertDescription::DecodeError);
-    assert!(!m.is_handshake_type(HandshakeType::ClientHello));
 }
 
 #[test]

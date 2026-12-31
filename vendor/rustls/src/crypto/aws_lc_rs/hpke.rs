@@ -1049,8 +1049,6 @@ mod tests {
 
 #[cfg(test)]
 mod rfc_tests {
-    use std::fs::File;
-
     use serde::Deserialize;
 
     use super::*;
@@ -1060,6 +1058,7 @@ mod rfc_tests {
     /// [RFC 9180 Appendix A]: https://www.rfc-editor.org/rfc/rfc9180#TestVectors
     #[test]
     fn check_test_vectors() {
+        let mut tested = 0;
         for (idx, vec) in test_vectors().into_iter().enumerate() {
             let Some(hpke) = vec.applicable() else {
                 println!("skipping inapplicable vector {idx}");
@@ -1082,7 +1081,16 @@ mod rfc_tests {
                 .setup_opener(&enc, &info, &sk_r)
                 .unwrap();
 
+            let mut sequence_number = 0;
             for test_encryption in vec.encryptions {
+                // The RFC does not list every message. Skip those that it leaves out.
+                while sequence_number < test_encryption.sequence_number {
+                    let ciphertext = sealer.seal(b"", b"skipped").unwrap();
+                    assert_eq!(opener.open(b"", &ciphertext).unwrap(), b"skipped");
+                    sequence_number += 1;
+                }
+                sequence_number += 1;
+
                 let aad = hex::decode(test_encryption.aad).unwrap();
                 let pt = hex::decode(test_encryption.pt).unwrap();
                 let expected_ct = hex::decode(test_encryption.ct).unwrap();
@@ -1093,7 +1101,12 @@ mod rfc_tests {
                 let plaintext = opener.open(&aad, &ciphertext).unwrap();
                 assert_eq!(plaintext, pt);
             }
+            tested += 1;
         }
+
+        // A.1, A.2, A.3, A.5 and A.6. Not A.4 and A.7: no suite pairs P-256 with SHA-512, and
+        // none is export-only. With FIPS, only A.3 and A.6 are left.
+        assert_eq!(tested, if cfg!(feature = "fips") { 2 } else { 5 });
     }
 
     trait TestHpke: Hpke {
@@ -1157,6 +1170,7 @@ mod rfc_tests {
 
     #[derive(Deserialize, Debug)]
     struct TestEncryption {
+        sequence_number: u64,
         aad: String,
         pt: String,
         ct: String,
@@ -1194,10 +1208,7 @@ mod rfc_tests {
     }
 
     fn test_vectors() -> Vec<TestVector> {
-        serde_json::from_reader(
-            &mut File::open("../rustls-provider-test/tests/rfc-9180-test-vectors.json")
-                .expect("failed to open test vectors data file"),
-        )
-        .expect("failed to deserialize test vectors")
+        serde_json::from_str(include_str!("../../testdata/rfc-9180-base-mode.json"))
+            .expect("failed to deserialize test vectors")
     }
 }

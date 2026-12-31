@@ -514,7 +514,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(discard, 4280);
+        assert_eq!(discard, input.len());
         drop(iter);
 
         input.drain(0..discard);
