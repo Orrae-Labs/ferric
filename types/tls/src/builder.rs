@@ -16,6 +16,7 @@ use crate::config::{
     build_root_cert_store,
 };
 
+use crate::client_crl::{ClientCrlError, RevocationVerifier};
 use crate::merkle_tree::with_merkle_tree_proofs;
 use crate::tickets::{
     AbandonedLocks, TicketKeyRotationConfig, TicketKeyRotator, create_ticket_keys,
@@ -89,6 +90,7 @@ pub enum TlsBuildError {
     /// rustls refused the combination of cipher suites, groups and versions.
     CryptoProvider(rustls::Error),
     ClientCa(ClientCaError),
+    ClientCrl(ClientCrlError),
     ClientVerifier(VerifierBuilderError),
 }
 
@@ -103,6 +105,7 @@ impl std::fmt::Display for TlsBuildError {
             }
             Self::CryptoProvider(error) => error.fmt(f),
             Self::ClientCa(error) => error.fmt(f),
+            Self::ClientCrl(error) => error.fmt(f),
             Self::ClientVerifier(error) => error.fmt(f),
         }
     }
@@ -114,6 +117,7 @@ impl std::error::Error for TlsBuildError {
             Self::NoUsableCipherSuites | Self::NoUsableKxGroups => None,
             Self::CryptoProvider(error) => error.source(),
             Self::ClientCa(error) => error.source(),
+            Self::ClientCrl(error) => error.source(),
             Self::ClientVerifier(error) => error.source(),
         }
     }
@@ -329,18 +333,19 @@ fn build_ticketer(
 ///
 /// # Errors
 ///
-/// Returns an error if the CA source cannot be loaded or the verifier cannot
-/// be built from it.
+/// Returns an error if the CA source or the revocation lists cannot be loaded,
+/// or the verifier cannot be built from them.
 pub fn build_client_cert_verifier(
     client_auth: &TlsClientAuthConfig,
     provider: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn ClientCertVerifier>, TlsBuildError> {
-    let (required, ca_source) = match client_auth {
+    let (required, ca_source, crl_file) = match client_auth {
         TlsClientAuthConfig::Disabled => return Ok(WebPkiClientVerifier::no_client_auth()),
         TlsClientAuthConfig::Enabled {
             required,
             ca_source,
-        } => (*required, ca_source),
+            crl_file,
+        } => (*required, ca_source, crl_file),
     };
 
     let root_store = build_root_cert_store(ca_source).map_err(TlsBuildError::ClientCa)?;
@@ -351,6 +356,11 @@ pub fn build_client_cert_verifier(
         builder = builder.allow_unauthenticated();
     }
 
+    if let Some(file) = crl_file {
+        let verifier =
+            RevocationVerifier::new(file.clone(), builder).map_err(TlsBuildError::ClientCrl)?;
+        return Ok(Arc::new(verifier));
+    }
     builder.build().map_err(TlsBuildError::ClientVerifier)
 }
 
@@ -671,6 +681,7 @@ mod tests {
             let client_auth = TlsClientAuthConfig::Enabled {
                 required: true,
                 ca_source: TlsClientAuthCaSource::SingleCaCert(path),
+                crl_file: None,
             };
             let provider = Arc::new(post_quantum_provider());
             let error = build_client_cert_verifier(&client_auth, &provider).unwrap_err();

@@ -53,6 +53,28 @@ admin.example.com:443 {
 > [!important]
 > TLS must end at Ferric, or start again: a load balancer can [connect with a certificate of its own](#behind-a-load-balancer). Behind a proxy that ends TLS and connects to Ferric over plain HTTP, a host with `client_auth` gets a redirect to HTTPS or `421 Misdirected Request`, even when a trusted proxy sends `X-Forwarded-Proto: https`.
 
+## Revoke a client certificate
+
+To lock out a client before its certificate expires, revoke the certificate at your CA and give Ferric the CA's revocation list:
+
+```ferric
+admin.example.com:443 {
+    tls {
+        provider manual
+        cert /etc/ssl/certs/admin.example.com.crt
+        key /etc/ssl/private/admin.example.com.key
+
+        client_auth
+        client_auth_ca /etc/ssl/internal-client-ca.pem
+        client_auth_crl /etc/ssl/internal-client-ca.crl
+    }
+
+    proxy http://127.0.0.1:9000
+}
+```
+
+New connections use a changed file without a reload. Renew the list before it expires, because Ferric accepts no certificate with an expired list. For the rules, see [Revoke client certificates](/docs/configuration/security/tls#revoke-client-certificates).
+
 ## Mix public and internal hosts
 
 `client_auth` belongs to the `tls` block, so it applies to one host. You can protect some hosts and leave others public:
@@ -116,9 +138,9 @@ api.example.com {
 ```
 
 - **Server name**: the load balancer can connect with an internal name, with the public name, or by IP address without a name. Ferric routes each request by its `Host` header.
-- **Pooled connections**: requests for all hosts with the same `client_auth` settings can share one connection, with HTTP/1.1, HTTP/2 and HTTP/3. Host blocks with a `tls` directive of their own can take part if they set the same `client_auth` and `client_auth_required` and trust the same CA certificates. The files can be different copies.
+- **Pooled connections**: requests for all hosts with the same `client_auth` settings can share one connection, with HTTP/1.1, HTTP/2 and HTTP/3. Host blocks with a `tls` directive of their own can take part if they set the same `client_auth` and `client_auth_required` and trust the same CA certificates. These files can be different copies. If they set `client_auth_crl`, it must be the same path.
 - **Hosts without `client_auth`**: they are served on the same connections. For them, `mtls.cn` is empty, because they didn't ask for the certificate.
-- **Hosts with other `client_auth` settings**: requests for a host that trusts another CA, or has another `client_auth_required`, get `421 Misdirected Request` on such a connection. The error log names the host, the block with the setting, and what the connection did. Use the same settings for all hosts with `client_auth` that the load balancer reaches, or have it connect to that host with the host's own name as the server name.
+- **Hosts with other `client_auth` settings**: requests for a host that trusts another CA, or has another `client_auth_required` or `client_auth_crl`, get `421 Misdirected Request` on such a connection. The error log names the host, the block with the setting, and what the connection did. Use the same settings for all hosts with `client_auth` that the load balancer reaches, or have it connect to that host with the host's own name as the server name.
 - **Client address**: `trusted_proxy` lets `X-Forwarded-For` through. Neither this header nor `X-Forwarded-Proto` replaces the certificate.
 - **Health checks**: a check by IP address, without a useful `Host` header, gets the `*:443` block. It must use HTTPS and present the certificate as well. Give the block content that answers it, for example `status 200`. For a check that has no certificate, add a host block with its own hostname, a `tls` directive without `client_auth`, and only the content for the check. That block also [inherits](/docs/configuration/fundamentals/syntax#inheritance) directives such as `status` from `*:443`, but not `proxy` or `root`, so keep responses that need the certificate out of `*:443`. Avoid a block for an IP address without `client_auth`: it answers without a certificate for every hostname without a block, with what it inherits from `*:443`. Ferric warns about this, and every named host then needs a `tls` directive of its own.
 

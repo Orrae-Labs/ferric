@@ -22,6 +22,7 @@ enum SingleSetting {
     ClientAuth,
     ClientAuthRequired,
     ClientAuthCa,
+    ClientAuthCrl,
     Ocsp,
     TicketKeys,
     NoVerification,
@@ -36,13 +37,14 @@ enum SingleSetting {
 }
 
 impl SingleSetting {
-    const IN_TLS: [Self; 13] = [
+    const IN_TLS: [Self; 14] = [
         Self::Provider,
         Self::Cert,
         Self::Key,
         Self::ClientAuth,
         Self::ClientAuthRequired,
         Self::ClientAuthCa,
+        Self::ClientAuthCrl,
         Self::Ocsp,
         Self::TicketKeys,
         Self::NoVerification,
@@ -67,6 +69,7 @@ impl SingleSetting {
             Self::ClientAuth => "client_auth",
             Self::ClientAuthRequired => "client_auth_required",
             Self::ClientAuthCa => "client_auth_ca",
+            Self::ClientAuthCrl => "client_auth_crl",
             Self::Ocsp => "ocsp",
             Self::TicketKeys => "ticket_keys",
             Self::NoVerification => "no_verification",
@@ -83,7 +86,7 @@ impl SingleSetting {
 
     const fn needs_client_auth(self) -> bool {
         match self {
-            Self::ClientAuthRequired | Self::ClientAuthCa => true,
+            Self::ClientAuthRequired | Self::ClientAuthCa | Self::ClientAuthCrl => true,
             Self::Provider
             | Self::Cert
             | Self::Key
@@ -112,6 +115,7 @@ impl SingleSetting {
             | Self::ClientAuth
             | Self::ClientAuthRequired
             | Self::ClientAuthCa
+            | Self::ClientAuthCrl
             | Self::TicketKeys
             | Self::NoVerification
             | Self::OnDemand
@@ -129,6 +133,10 @@ impl SingleSetting {
         match self {
             Self::ClientAuthCa => {
                 "Put all CA certificates that you trust in one file, and name only this file"
+            }
+            Self::ClientAuthCrl => {
+                "Put the certificate revocation lists of all your CAs in one file, and name only \
+                 this file"
             }
             Self::Provider
             | Self::Cert
@@ -244,9 +252,9 @@ fn check_client_auth_is_on(
     {
         return Ok(());
     }
-    let ignored = entries(SingleSetting::ClientAuthCa)
-        .next()
-        .map(|entry| (SingleSetting::ClientAuthCa, entry))
+    let ignored = [SingleSetting::ClientAuthCa, SingleSetting::ClientAuthCrl]
+        .into_iter()
+        .find_map(|setting| Some((setting, entries(setting).next()?)))
         .or_else(|| {
             let entry = turns_on(SingleSetting::ClientAuthRequired)?;
             Some((SingleSetting::ClientAuthRequired, entry))

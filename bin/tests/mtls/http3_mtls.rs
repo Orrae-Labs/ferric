@@ -221,6 +221,79 @@ impl Connected {
     }
 }
 
+// Requirement: a certificate on the revocation list is refused over TCP and QUIC, also when it
+// got there after the start, and a session from before does not get around that. A connection
+// whose handshake used another list does not reach the host.
+#[test]
+fn a_revoked_client_certificate_is_refused_without_a_reload() {
+    use AlertDescription::CertificateRevoked;
+
+    let lab = Lab::new();
+    let lists = [lab.path().join("crl.pem"), lab.path().join("other.pem")];
+    for list in &lists {
+        lab.ca.write_crl(list, &[]);
+    }
+    let with_list =
+        |list: &std::path::Path| format!("{}\nclient_auth_crl {list:?}", required(&lab.ca));
+    let port = free_port();
+    let config = [
+        GLOBAL.to_owned(),
+        host(&lab, port, "localhost", &with_list(&lists[0])),
+        host(&lab, port, "other.test", &with_list(&lists[1])),
+        host(&lab, port, "unchecked.test", &required(&lab.ca)),
+        // QUIC has a verifier of its own without `TLS_AES_128_GCM_SHA256`.
+        host(
+            &lab,
+            port,
+            "suite.test",
+            &format!(
+                "{}\ncipher_suite TLS_AES_256_GCM_SHA384",
+                with_list(&lists[0])
+            ),
+        ),
+    ]
+    .concat();
+    let _ferric = Ferric::start(lab.path(), "server", port, &config);
+
+    let (good, bad) = (lab.ca.client("good"), lab.ca.client("bad"));
+    let (good_quic, bad_quic) = (Client::new(Some(&good)), Client::new(Some(&bad)));
+    let roots = lab.ca.roots();
+    let tcp = |identity| get_tls(port, &roots, Some(identity), "localhost", &[]).unwrap();
+    assert_ok(&tcp(&good), "cn=<good>");
+    assert_ok(&tcp(&bad), "cn=<bad>");
+    for name in ["localhost", "suite.test"] {
+        assert_answer(block_on(bad_quic.get(port, name)), Ok("cn=<bad>"), name);
+    }
+    let answers = block_on(async {
+        let address = ([127, 0, 0, 1], port).into();
+        let mut connected = good_quic.connect(address, "localhost").await?;
+        let other = connected.get("other.test").await?;
+        let unchecked = connected.get("unchecked.test").await?;
+        Ok::<_, Refused>([other, unchecked])
+    });
+    assert_eq!(answers, Ok(["421".to_owned(), "421".to_owned()]));
+
+    lab.ca.write_crl(&lists[0], &["bad"]);
+    assert_eq!(tls_refusal(port, &roots, Some(&bad)), CertificateRevoked);
+    assert_ok(&tcp(&good), "cn=<good>");
+    for name in ["localhost", "suite.test"] {
+        assert_answer(
+            block_on(bad_quic.get(port, name)),
+            refused(CertificateRevoked),
+            name,
+        );
+        assert_answer(block_on(good_quic.get(port, name)), Ok("cn=<good>"), name);
+    }
+    for name in ["other.test", "unchecked.test"] {
+        assert_answer(block_on(bad_quic.get(port, name)), Ok("cn=<bad>"), name);
+    }
+
+    let absent = lab.path().join("absent.pem");
+    let config = config.replace(&format!("{:?}", lists[1]), &format!("{absent:?}"));
+    let log = Ferric::refused(lab.path(), "absent", &config);
+    assert!(log.contains("`client_auth_crl` file"), "{log}");
+}
+
 const fn refused(alert: AlertDescription) -> Result<&'static str, Refused> {
     Err(Refused::Alert(alert))
 }

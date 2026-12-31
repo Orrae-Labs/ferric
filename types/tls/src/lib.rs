@@ -30,6 +30,8 @@ pub mod builder;
 pub mod certification_path;
 /// TLS connections to other servers.
 pub mod client;
+/// Certificate revocation lists for client certificates.
+pub mod client_crl;
 /// Shared TLS configuration types and parsing.
 pub mod config;
 /// TLS directive registration for the configuration system.

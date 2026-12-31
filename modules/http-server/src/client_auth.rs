@@ -48,13 +48,17 @@ pub struct ClientAuthRequirement {
     required: bool,
     authorities: Authorities,
     ca_source: TlsClientAuthCaSource,
+    /// The file with the revocation lists that count.
+    crl_file: Option<String>,
     /// The host block or global block with the directive, for messages.
     origin: String,
 }
 
 impl PartialEq for ClientAuthRequirement {
     fn eq(&self, other: &Self) -> bool {
-        self.required == other.required && self.authorities == other.authorities
+        self.required == other.required
+            && self.authorities == other.authorities
+            && self.crl_file == other.crl_file
     }
 }
 
@@ -93,7 +97,9 @@ impl ClientAuthPolicy {
             (Self::Disabled | Self::Enabled(_), Self::Disabled) => false,
             (Self::Disabled, Self::Enabled(_)) => true,
             (Self::Enabled(own), Self::Enabled(other)) => {
-                own.authorities != other.authorities || (other.required && !own.required)
+                own.authorities != other.authorities
+                    || (other.required && !own.required)
+                    || (other.crl_file.is_some() && own.crl_file != other.crl_file)
             }
         }
     }
@@ -125,6 +131,9 @@ impl fmt::Display for ClientAuthPolicy {
                 write!(f, " of a CA in {path:?}")?;
             }
         }
+        if let Some(path) = &requirement.crl_file {
+            write!(f, " that no list in {path:?} revokes")?;
+        }
         Ok(())
     }
 }
@@ -146,12 +155,13 @@ impl PolicyReader {
         config: TlsClientAuthConfig,
         origin: impl FnOnce() -> String,
     ) -> Arc<ClientAuthPolicy> {
-        let (required, ca_source) = match config {
+        let (required, ca_source, crl_file) = match config {
             TlsClientAuthConfig::Disabled => return Arc::default(),
             TlsClientAuthConfig::Enabled {
                 required,
                 ca_source,
-            } => (required, ca_source),
+                crl_file,
+            } => (required, ca_source, crl_file),
         };
         let authorities = match &ca_source {
             TlsClientAuthCaSource::SystemRoots => Authorities::System,
@@ -171,6 +181,7 @@ impl PolicyReader {
             required,
             authorities,
             ca_source,
+            crl_file,
             origin: origin(),
         }))
     }
@@ -381,5 +392,33 @@ impl HostPolicies {
             };
         });
         has_block.then(|| policy.unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Requirement: a connection counts for a host only if it was checked against the same
+    // revocation lists, and an address that checks fewer of them admits more clients.
+    #[test]
+    fn revocation_lists_are_part_of_the_policy() {
+        let policy = |crl_file: Option<&str>| {
+            let config = TlsClientAuthConfig::Enabled {
+                required: true,
+                ca_source: TlsClientAuthCaSource::WebPkiRoots,
+                crl_file: crl_file.map(str::to_owned),
+            };
+            PolicyReader::default().policy(config, String::new)
+        };
+        let (none, first, second) = (policy(None), policy(Some("/a")), policy(Some("/b")));
+        assert_eq!(first, policy(Some("/a")));
+        assert_ne!(first, second);
+        assert_ne!(first, none);
+        assert!(none.admits_more_than(&first));
+        assert!(second.admits_more_than(&first));
+        assert!(!first.admits_more_than(&none));
+        assert!(!first.admits_more_than(&policy(Some("/a"))));
+        assert!(first.to_string().contains("\"/a\""), "{first}");
     }
 }

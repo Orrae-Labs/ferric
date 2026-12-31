@@ -386,6 +386,7 @@ mod tests {
             TlsClientAuthConfig::Enabled {
                 required: true,
                 ca_source: TlsClientAuthCaSource::SingleCaCert(path.to_owned()),
+                crl_file: None,
             }
         });
         let policy = PolicyReader::default().policy(client_auth, String::new);

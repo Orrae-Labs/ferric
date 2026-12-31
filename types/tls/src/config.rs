@@ -187,6 +187,8 @@ pub enum TlsClientAuthConfig {
         /// Whether a client without a certificate is refused.
         required: bool,
         ca_source: TlsClientAuthCaSource,
+        /// The file with the certificate revocation lists.
+        crl_file: Option<String>,
     },
 }
 
@@ -206,6 +208,10 @@ pub enum UnusableClientAuth {
     CaWithSeveralValues,
     /// The value of `client_auth_ca` has a variable that is not set.
     CaWithUnsetVariable(String),
+    /// `client_auth_crl` with anything but one file path.
+    NotOneCrlFile,
+    /// The value of `client_auth_crl` has a variable that is not set.
+    CrlWithUnsetVariable(String),
 }
 
 impl std::fmt::Display for UnusableClientAuth {
@@ -241,6 +247,16 @@ impl std::fmt::Display for UnusableClientAuth {
                 f,
                 "`client_auth_ca` uses the variable `{variable}`, which is not set. {CA_VALUES}"
             ),
+            Self::NotOneCrlFile => write!(
+                f,
+                "`client_auth_crl` takes the path of one PEM file. Put the certificate revocation \
+                 lists of all your CAs in it"
+            ),
+            Self::CrlWithUnsetVariable(variable) => write!(
+                f,
+                "`client_auth_crl` uses the variable `{variable}`, which is not set. It takes the \
+                 path of a PEM file with certificate revocation lists"
+            ),
         }
     }
 }
@@ -258,9 +274,10 @@ impl TlsClientAuthConfig {
     ///   - A file path: load a single CA cert
     ///   - `system`: native OS trust store
     ///   - `webpki`: Mozilla root bundle
+    /// - `client_auth_crl <path>`: certificate revocation lists (default: none).
     ///
-    /// With `client_auth`, `client_auth_ca` is required. Without it, the other
-    /// two are not looked at.
+    /// With `client_auth`, `client_auth_ca` is required. Without it, the others
+    /// are not looked at.
     ///
     /// # Errors
     ///
@@ -288,9 +305,19 @@ impl TlsClientAuthConfig {
             }
         };
 
+        let crl_file = last_entry(config, "client_auth_crl")
+            .map(|entry| {
+                client_crl_file(entry).map_err(|error| ConfigurationValidationError {
+                    inner: error.into(),
+                    span: entry_span(entry),
+                })
+            })
+            .transpose()?;
+
         Ok(Self::Enabled {
             required,
             ca_source,
+            crl_file,
         })
     }
 }
@@ -349,6 +376,22 @@ fn parse_client_ca_source(
         "webpki" => Ok(TlsClientAuthCaSource::WebPkiRoots),
         _ => Ok(TlsClientAuthCaSource::SingleCaCert(source)),
     }
+}
+
+fn client_crl_file(
+    entry: &ServerConfigurationDirectiveEntry,
+) -> Result<String, UnusableClientAuth> {
+    let [value] = entry.args.as_slice() else {
+        return Err(UnusableClientAuth::NotOneCrlFile);
+    };
+    if let Some(variable) = unset_variable(value) {
+        return Err(UnusableClientAuth::CrlWithUnsetVariable(
+            variable.to_owned(),
+        ));
+    }
+    string_value(value)
+        .filter(|path| !path.is_empty())
+        .ok_or(UnusableClientAuth::NotOneCrlFile)
 }
 
 /// The first variable of an interpolated string that [`string_value`] would
@@ -704,6 +747,7 @@ pub fn add_tls_common_best_practice_diagnostics(
     if let TlsClientAuthConfig::Enabled {
         required,
         ca_source,
+        crl_file: _,
     } = client_auth
     {
         if !required {
@@ -802,6 +846,7 @@ macro_rules! validate_tls_common {
            validate_directive!($config, used, client_auth, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
            validate_directive!($config, used, client_auth_required, optional args(1) => [ServerConfigurationValue::Boolean(_, _)], {});
            validate_directive!($config, used, client_auth_ca, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
+           validate_directive!($config, used, client_auth_crl, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
 
            // TLS crypto configuration
            validate_directive!($config, used, cipher_suite, optional args(*) => [ServerConfigurationValue::String(_, _) | ServerConfigurationValue::InterpolatedString(_, _)], {});
@@ -1192,6 +1237,7 @@ mod client_auth_config_tests {
                     } else {
                         TlsClientAuthCaSource::WebPkiRoots
                     },
+                    crl_file: None,
                 }
             );
         }
@@ -1227,6 +1273,7 @@ mod client_auth_config_tests {
             TlsClientAuthConfig::Enabled {
                 required: true,
                 ca_source: TlsClientAuthCaSource::SingleCaCert("/ca.pem".to_owned()),
+                crl_file: None,
             }
         );
         assert_eq!(
@@ -1238,8 +1285,56 @@ mod client_auth_config_tests {
             TlsClientAuthConfig::Enabled {
                 required: false,
                 ca_source: TlsClientAuthCaSource::SingleCaCert("/ca.pem".to_owned()),
+                crl_file: None,
             }
         );
+    }
+
+    #[test]
+    fn client_auth_crl_takes_one_file() {
+        let text = |text: &str| ServerConfigurationValue::String(text.to_owned(), None);
+        let parse = |crl: &[ServerConfigurationValue]| {
+            TlsClientAuthConfig::from_config(&block(&[
+                ("client_auth", &[]),
+                ("client_auth_ca", &[text("/ca.pem")]),
+                ("client_auth_crl", crl),
+            ]))
+        };
+        assert_eq!(
+            parse(&[text("/crl.pem")]).unwrap(),
+            TlsClientAuthConfig::Enabled {
+                required: true,
+                ca_source: TlsClientAuthCaSource::SingleCaCert("/ca.pem".to_owned()),
+                crl_file: Some("/crl.pem".to_owned()),
+            }
+        );
+        let unset = ServerConfigurationValue::InterpolatedString(
+            vec![ServerConfigurationInterpolatedStringPart::Variable(
+                "env.FERRIC_TEST_UNSET".to_owned(),
+            )],
+            None,
+        );
+        for (values, expected) in [
+            (vec![], UnusableClientAuth::NotOneCrlFile),
+            (vec![text("")], UnusableClientAuth::NotOneCrlFile),
+            (
+                vec![ServerConfigurationValue::Number(1, None)],
+                UnusableClientAuth::NotOneCrlFile,
+            ),
+            (
+                vec![text("/a.pem"), text("/b.pem")],
+                UnusableClientAuth::NotOneCrlFile,
+            ),
+            (
+                vec![unset],
+                UnusableClientAuth::CrlWithUnsetVariable("env.FERRIC_TEST_UNSET".to_owned()),
+            ),
+        ] {
+            let error = parse(&values).unwrap_err().inner;
+            let error = error.downcast::<UnusableClientAuth>().unwrap();
+            assert_eq!(*error, expected, "{values:?}");
+            assert!(error.to_string().contains("`client_auth_crl`"), "{error}");
+        }
     }
 }
 

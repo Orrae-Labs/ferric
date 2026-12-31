@@ -126,9 +126,10 @@ Ferric negotiates TLS 1.3 only, because the post-quantum key exchange groups exi
 
 | Directive              | Value                          | Default  | Description                                                  |
 | ---------------------- | ------------------------------ | -------- | ------------------------------------------------------------ |
-| `client_auth`          | `[bool]`                       | `false`  | Turn client certificate authentication on or off. The other two settings need it. |
+| `client_auth`          | `[bool]`                       | `false`  | Turn client certificate authentication on or off. The other settings need it. |
 | `client_auth_required` | `[bool]`                       | `true`   | Require a valid client certificate when mTLS is enabled.      |
 | `client_auth_ca`       | path, `system`, or `webpki`    | none     | Source of trusted CA certificates for client verification. Required with `client_auth`. |
+| `client_auth_crl`      | path                           | none     | PEM file with the certificate revocation lists (CRLs) of these CAs. See [Revoke client certificates](#revoke-client-certificates). |
 
 `client_auth_ca` accepts these values:
 
@@ -165,7 +166,7 @@ A `client_auth_ca` file can hold multiple CA certificates. Ferric loads all of t
 
 The file can also hold certificates of CAs that issue Merkle Tree Certificates; see [Trust a Merkle Tree CA](#trust-a-merkle-tree-ca).
 
-Ferric chooses the TLS settings during the handshake, from the server name (SNI) that the client sends. The request then names its own host, and one connection can carry requests for several hosts. A host without `client_auth` is served on any of these connections. A host with `client_auth` is served only when the handshake used the same settings: any difference in `client_auth`, `client_auth_required` or `client_auth_ca` counts, but two `client_auth_ca` files with the same CA certificates are equal. Otherwise Ferric answers `421 Misdirected Request` and does not process the request. Browsers and other clients that support this status open a new connection for the host. A request for a hostname that no host block covers also gets `421` on a connection whose handshake asked for a client certificate. The error log names the host, the client certificate that it asks for, the block that says so, and what the connection did instead (`error.type` is `client_auth_mismatch`).
+Ferric chooses the TLS settings during the handshake, from the server name (SNI) that the client sends. The request then names its own host, and one connection can carry requests for several hosts. A host without `client_auth` is served on any of these connections. A host with `client_auth` is served only when the handshake used the same settings: any difference in `client_auth`, `client_auth_required`, `client_auth_ca` or `client_auth_crl` counts, but two `client_auth_ca` files with the same CA certificates are equal. Otherwise Ferric answers `421 Misdirected Request` and does not process the request. Browsers and other clients that support this status open a new connection for the host. A request for a hostname that no host block covers also gets `421` on a connection whose handshake asked for a client certificate. The error log names the host, the client certificate that it asks for, the block that says so, and what the connection did instead (`error.type` is `client_auth_mismatch`).
 
 Every new connection to a host with `client_auth` does a full TLS handshake, so that Ferric checks the client certificate each time. [Session tickets](/docs/configuration/security/session-tickets#hosts-with-client-certificates) are not used there.
 
@@ -174,6 +175,42 @@ A host without `client_auth` never sees a client certificate. When the connectio
 `client_auth` needs TLS to end at Ferric, because Ferric checks the certificate in its own TLS handshake. A host with `client_auth` is never served over plain HTTP, on a TCP port or a Unix socket. Ferric redirects such requests to HTTPS as usual (see [HTTPS redirect](/docs/configuration/server/host#https-redirect)). When no redirect applies, for example with `https_redirect false` or when a [trusted proxy](/docs/configuration/server/host#behind-a-proxy-that-ends-tls) sends `X-Forwarded-Proto: https`, it answers `421`. Only ACME HTTP-01 challenges still work over plain HTTP. If a proxy in front of Ferric ends TLS, check client certificates in that proxy instead, or let it pass the TLS connection through.
 
 All of this applies to HTTP/3 as well as to HTTP/1.1 and HTTP/2. A browser may be unable to send client certificates over HTTP/3. With `client_auth_required true`, its handshake over HTTP/3 then fails, and it can go on over TCP. With `client_auth_required false`, it would silently become a client without a certificate. So Ferric does not advertise HTTP/3 (`Alt-Svc`) in the responses of a host with an optional client certificate. Clients that use HTTP/3 without this header still can.
+
+### Revoke client certificates
+
+Without `client_auth_crl`, Ferric accepts a client certificate until it expires, also when its CA has revoked it. With the directive, Ferric checks the lists in the file:
+
+```ferric
+api.example.com {
+    tls {
+        provider manual
+        cert /etc/ssl/api.example.com/cert.pem
+        key /etc/ssl/api.example.com/key.pem
+
+        client_auth
+        client_auth_ca /etc/ssl/internal-ca/ca-bundle.pem
+        client_auth_crl /etc/ssl/internal-ca/crl.pem
+    }
+}
+```
+
+Ferric refuses the handshake in these cases:
+
+- The certificate is on the list of the CA that issued it.
+- The file has no list from that CA.
+- The list has expired: the time in its `nextUpdate` field has passed. Publish a new list before then, or no client can connect.
+
+This also applies to every intermediate CA certificate between the client certificate and the CA in `client_auth_ca`. The file therefore needs a list from each CA that issued a certificate in the chain. Put one current list per CA in the file, one after the other. Ferric doesn't download lists. A list from a CA with a `keyUsage` extension counts only if the extension allows signing CRLs (`cRLSign`). Delta CRLs and indirect CRLs are not supported.
+
+The file must be in PEM format. To convert a list in DER format:
+
+```bash
+openssl crl -inform DER -in crl.der -out crl.pem
+```
+
+Ferric checks for a changed file at each handshake that brings a client certificate, so a new list needs no reload. Write it to a temporary file in the same directory and rename that over the old one, so that Ferric never reads half a file. If Ferric can't use the changed file, it logs an error and keeps the lists it read before, until they expire. At startup and on a reload, a file that it can't use is an error.
+
+A new list doesn't close connections that are already open. To cut off a client at once, restart Ferric after you publish the list.
 
 ### Which `client_auth` applies to a host
 

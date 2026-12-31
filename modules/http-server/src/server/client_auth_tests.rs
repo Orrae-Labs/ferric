@@ -2364,6 +2364,20 @@ fn client_auth_that_is_not_turned_on_is_refused() {
         ),
         (tls("client_auth_required"), &["without `client_auth`"]),
         (
+            tls("client_auth_crl \"/crl.pem\""),
+            &["`client_auth_crl`", "without `client_auth`"],
+        ),
+        (
+            tls(&format!(
+                "{OPTIONAL}\n client_auth_crl \"/a.pem\"\n client_auth_crl \"/b.pem\""
+            )),
+            &["`client_auth_crl`", "only one of them counts"],
+        ),
+        (
+            tls(&format!("{OPTIONAL}\n client_auth_crl")),
+            &["`client_auth_crl` takes the path"],
+        ),
+        (
             format!("tls false {{\n client_auth\n {ca}\n}}"),
             &["`client_auth`", "`tls false`"],
         ),

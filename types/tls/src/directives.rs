@@ -88,7 +88,20 @@ fn register_certificate_directives(
                 usage: "client_auth_ca <source>",
                 description: "This directive specifies the source of trusted CA certificates \
             for verifying client certificates. Supported values: a file path, `system` (OS \
-            native root store), or `webpki` (Mozilla root bundle). Default: webpki",
+            native root store), or `webpki` (Mozilla root bundle). Required with `client_auth`",
+                applicable_protocols,
+                global_only: false,
+                subblock_link: None,
+            },
+            subblock,
+        )
+        .register(
+            Directive {
+                name: "client_auth_crl",
+                usage: "client_auth_crl <path>",
+                description: "This directive specifies a PEM file with the certificate \
+            revocation lists of the CAs that issue client certificates. Default: none, so \
+            revocation is not checked",
                 applicable_protocols,
                 global_only: false,
                 subblock_link: None,
