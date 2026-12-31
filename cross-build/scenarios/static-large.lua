@@ -1,5 +1,5 @@
 request = function()
-    local paths = { "/static/1m.txt" }
+    local paths = { "/1m.txt" }
     local path = paths[math.random(#paths)]
 
     -- Add cache-busting query parameter

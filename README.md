@@ -93,7 +93,8 @@ cargo xtask installer # Linux installer
 Cross-build optimized binaries for Ferric (see [README for the build files](./cross-build/README.md); available on Linux only):
 
 ```sh
-./cross-build/build.sh <target> --pgo
+cargo xtask sysroot <target>
+cargo xtask cross-build <target> --pgo
 ```
 
 ## Configuration

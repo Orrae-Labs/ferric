@@ -1,38 +1,38 @@
-# Ferric cross-compilation build system
+# Ferric cross-compilation
 
-Cross-compilation build files for Linux targets, runnable on Linux hosts of any distro.
+Builds of Ferric for Linux targets, on Linux hosts of any distribution. Each build uses the libraries of a sysroot, not those of the host.
 
 ## Quick start
 
 ```bash
-# 1. Prepare sysroots (one-time, cacheable in CI/CD)
-./cross-build/sysroots/prepare-gnu.sh --all
-./cross-build/sysroots/prepare-musl.sh --all
+# 1. Create the sysroot, once
+cargo xtask sysroot aarch64-unknown-linux-gnu
 
-# 2. Build for a target
-./cross-build/build.sh x86_64-unknown-linux-gnu
-./cross-build/build.sh aarch64-unknown-linux-musl
+# 2. Build
+cargo xtask cross-build aarch64-unknown-linux-gnu
 
-# 3. Build with PGO (optional)
-./cross-build/build.sh aarch64-unknown-linux-gnu --pgo
+# 3. Or build with a profile (PGO)
+cargo xtask cross-build aarch64-unknown-linux-gnu --pgo
 ```
+
+The programs, such as `ferric` or `ferric-passwd`, are then in `target/<target>/release`. `cargo xtask cross-build --help` shows all options.
 
 ## Prerequisites
 
 ### Required
 
 - **Rust toolchain** with `rustup`
-- **curl** (for Alpine package downloads, cross-compiled PGO, and HTTP/3)
-- **clang**
-- **lld**
+- **curl**, **ar** and **xz**: for downloading and unpacking the packages of the sysroot
+- **clang** and **lld**
+- **bindgen-cli**
 
 ### Optional (for PGO)
 
 - **wrk**: HTTP benchmarking tool
-- **h2load**: HTTP/2 benchmarking tool
+- **h2load**: HTTP/2 benchmarking tool. Ferric accepts only post-quantum TLS, so `h2load` and `curl` need OpenSSL 3.5 or newer
 - **openssl**: for self-signed TLS certificates
-- **Python 3**: for the reverse proxy backend server
 - **llvm-profdata**: for merging PGO profiles
+- **curl**: for HTTP/3 (if it supports it), and for all requests to cross-compiled binaries
 - **qemu-user**: for running cross-compiled binaries
 
 ### Install by distro
@@ -40,7 +40,7 @@ Cross-compilation build files for Linux targets, runnable on Linux hosts of any 
 **Arch Linux:**
 
 ```bash
-sudo pacman -S lld clang openssl python llvm qemu-user qemu-user-binfmt curl
+sudo pacman -S lld clang openssl llvm qemu-user qemu-user-binfmt curl
 # h2load and wrk are in AUR if not found:
 yay -S nghttp2 wrk
 ```
@@ -48,13 +48,13 @@ yay -S nghttp2 wrk
 **Debian/Ubuntu:**
 
 ```bash
-sudo apt install lld clang libclang-dev wrk nghttp2-client openssl python3 llvm curl qemu-user
+sudo apt install lld clang libclang-dev wrk nghttp2-client openssl llvm curl qemu-user
 ```
 
 **Fedora:**
 
 ```bash
-sudo dnf install lld clang clang-devel wrk nghttp2-client openssl python3 llvm curl qemu-user
+sudo dnf install lld clang clang-devel wrk nghttp2-client openssl llvm curl qemu-user
 ```
 
 ## Target Matrix
@@ -76,190 +76,40 @@ sudo dnf install lld clang clang-devel wrk nghttp2-client openssl python3 llvm c
 | `riscv64gc-unknown-linux-musl`   | musl  | Supported |
 | `loongarch64-unknown-linux-musl` | musl  | Supported |
 
-## Directory Structure
+## Sysroots
 
-```
-cross-build/
-├── README.md                     # This file
-├── build.sh                      # Main build orchestration
-├── sysroots/
-│   ├── prepare-gnu.sh            # Debian oldoldstable sysroot (glibc + libstdc++)
-│   └── prepare-musl.sh           # Alpine latest sysroot (musl + libc++)
-└── benchmarks/
-    ├── run.sh                    # PGO training benchmarks (wrk + h2load)
-    └── scenarios/
-        ├── static-small.lua      # wrk Lua: small static file requests
-        ├── static-large.lua      # wrk Lua: large static file requests
-        └── proxy-http1.lua       # wrk Lua: reverse proxy HTTP/1.1
-```
+`cargo xtask sysroot` creates `cross-build/sysroots/<target>` from packages that it downloads. `--all` creates the sysroots of all targets, and `--keep` skips those that exist.
 
-## Sysroot Preparation
+- **GNU targets** use the libraries of a Debian release: glibc, libstdc++ and the startup objects of GCC. It is an old release if that has the architecture, so that the programs run on older systems too.
+- **musl targets** use the static libraries of Alpine Linux: musl, libc++ and the startup objects of GCC. The programs are static.
 
-### GNU targets (glibc)
+## Environment variables
 
-Uses `debootstrap` to create a Debian bullseye (or newer, depending on target platform) sysroot with glibc and libstdc++:
+| Variable                 | Meaning                                                                      |
+| ------------------------ | ---------------------------------------------------------------------------- |
+| `CLANG`, `CLANGXX`       | The compilers, such as `clang-23`                                            |
+| `LLVM_AR`, `LLVM_RANLIB` | The tools for static libraries                                               |
+| `LLVM_PROFDATA`          | The tool that merges profiles. It must be as new as the LLVM version of Rust. |
+| `RUSTFLAGS`              | More flags for the Rust compiler                                             |
 
-```bash
-# Single target
-./cross-build/sysroots/prepare-gnu.sh x86_64-unknown-linux-gnu
+## Profile-guided optimization (PGO)
 
-# All GNU targets
-./cross-build/sysroots/prepare-gnu.sh --all
+With `--pgo`, the build has 4 steps:
 
-# Custom output directory
-./cross-build/sysroots/prepare-gnu.sh -o /opt/sysroots aarch64-unknown-linux-gnu
-```
+1. Build Ferric with instrumentation.
+2. Run it, and send requests to it for a profile.
+3. Merge the files of the profile with `llvm-profdata`.
+4. Build Ferric again with the profile.
 
-The sysroot is created at `cross-build/sysroots/gnu-<arch>/` and contains:
+The training sends these requests. `--training-time` sets how long each part with `wrk` and `h2load` takes.
 
-- GNU libc headers and libraries
-- libstdc++ headers and libraries
+| Requests             | Tool     | Protocol     |
+| -------------------- | -------- | ------------ |
+| Small static files   | `wrk`    | HTTP/1.1     |
+| Large static files   | `wrk`    | HTTP/1.1     |
+| Files from the cache | `wrk`    | HTTP/1.1     |
+| Reverse proxy        | `wrk`    | HTTP/1.1     |
+| Reverse proxy        | `h2load` | HTTP/2 + TLS |
+| Reverse proxy        | `curl`   | HTTP/3       |
 
-### musl targets
-
-Downloads Alpine packages directly (no Docker required). The musl toolchain is
-fully clang/lld-based: GCC CRT startup objects (`crtbeginS.o`, `crtendS.o`) and
-`libgcc.a` are taken from Alpine's `libgcc-static` package (built for the target
-architecture), so no host GCC is required.
-
-```bash
-# Single target
-./cross-build/sysroots/prepare-musl.sh x86_64-unknown-linux-musl
-
-# All musl targets
-./cross-build/sysroots/prepare-musl.sh --all
-
-# Custom Alpine version
-./cross-build/sysroots/prepare-musl.sh -v 3.24 aarch64-unknown-linux-musl
-```
-
-The sysroot is created at `cross-build/sysroots/musl-<arch>/` and contains:
-
-- musl headers
-- libc++ static libraries
-- libc++ headers
-- target-architecture GCC runtime objects (`crtbeginS.o`, `crtendS.o`) and `libgcc.a`
-
-## Building
-
-### Basic build
-
-```bash
-./cross-build/build.sh <target>
-
-# Examples:
-./cross-build/build.sh x86_64-unknown-linux-gnu
-./cross-build/build.sh aarch64-unknown-linux-musl
-```
-
-### With custom sysroot
-
-```bash
-./cross-build/build.sh --sysroot-dir /path/to/sysroot <target>
-```
-
-### Output
-
-Binaries (such as `ferric` or `ferric-passwd`) are placed in `target/<target>/release`.
-
-## Profile-Guided Optimization (PGO)
-
-PGO can improve performance by 10-20% by optimizing based on actual runtime behavior.
-
-### Build with PGO
-
-```bash
-./cross-build/build.sh <target> --pgo
-```
-
-This runs a 4-phase process:
-
-1. **Instrumented build**: compiles with `-Cprofile-generate`
-2. **Training benchmarks**: runs wrk/h2load scenarios to generate profile data
-3. **Profile merge**: merges `.profraw` files with `llvm-profdata`
-4. **Optimized build**: compiles with `-Cprofile-use`
-
-### PGO workflow details
-
-#### Phase 1: Instrumented build
-
-```bash
-RUSTFLAGS="-Cprofile-generate=/tmp/pgo-data" cargo build -r --target <target>
-```
-
-#### Phase 2: Training benchmarks
-
-The benchmark script (`benchmarks/run.sh`) runs 5 scenarios:
-
-| Scenario           | Tool   | Protocol      | Purpose                        |
-| ------------------ | ------ | ------------- | ------------------------------ |
-| Small static files | wrk    | HTTP/1.1      | Tests small response handling  |
-| Large static files | wrk    | HTTP/1.1      | Tests large response streaming |
-| Reverse proxy      | wrk    | HTTP/1.1      | Tests proxy request forwarding |
-| Reverse proxy      | h2load | HTTP/2 + TLS  | Tests multiplexed connections  |
-| Reverse proxy      | curl   | HTTP/3 + QUIC | Tests QUIC connections         |
-
-For cross-compiled targets, the benchmark script uses `curl` instead of `wrk` and `h2load`.
-
-#### Phase 3: Profile merge
-
-```bash
-llvm-profdata merge -output=merged.profdata /tmp/pgo-data/*.profraw
-```
-
-#### Phase 4: Optimized build
-
-```bash
-RUSTFLAGS="-Cprofile-use=merged.profdata" cargo build -r --target <target>
-```
-
-### Cross-compiled PGO
-
-For cross-compiled targets, the benchmark script uses `qemu-user` to run the binary on the host. It will be installed automatically if missing.
-
-### Custom benchmark duration
-
-```bash
-./cross-build/build.sh <target> --pgo --bench-duration 60
-```
-
-## Troubleshooting
-
-### "Sysroot not found"
-
-Prepare the sysroot first:
-
-```bash
-./cross-build/sysroots/prepare-gnu.sh <target>
-# or
-./cross-build/sysroots/prepare-musl.sh <target>
-```
-
-### "qemu-user not found"
-
-Install it:
-
-```bash
-# Arch
-sudo pacman -S qemu-user qemu-user-binfmt
-# Debian/Ubuntu
-sudo apt install qemu-user
-```
-
-### "clang not found"
-
-```bash
-# Arch
-sudo pacman -S clang
-# Debian/Ubuntu
-sudo apt install clang
-```
-
-### Build fails with linker errors
-
-Make sure the sysroot contains the required libraries:
-
-```bash
-ls -la cross-build/sysroots/gnu-<arch>/lib/
-ls -la cross-build/sysroots/musl-<arch>/lib/
-```
+If the host cannot run the programs of the target, the training runs them with `qemu-user` and sends all requests with `curl`.

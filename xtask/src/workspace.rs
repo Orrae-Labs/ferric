@@ -9,7 +9,9 @@ use crate::process::{command, output};
 #[derive(Deserialize)]
 pub(crate) struct Workspace {
     packages: Vec<Package>,
-    workspace_default_members: Vec<String>,
+    #[serde(rename = "workspace_default_members")]
+    default_members: Vec<String>,
+    pub(crate) target_directory: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -50,7 +52,7 @@ impl Workspace {
     pub(crate) fn shipped_packages(&self) -> impl Iterator<Item = &Package> {
         self.packages
             .iter()
-            .filter(|package| self.workspace_default_members.contains(&package.id))
+            .filter(|package| self.default_members.contains(&package.id))
     }
 }
 

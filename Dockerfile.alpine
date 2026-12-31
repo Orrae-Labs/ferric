@@ -22,8 +22,8 @@ RUN --mount=type=cache,sharing=locked,target=/var/cache/apt \
     echo "deb-src http://apt.llvm.org/trixie/ llvm-toolchain-trixie-23 main" \
     >> /etc/apt/sources.list.d/llvm.list && \
     apt update && DEBIAN_FRONTEND=noninteractive \
-    apt install -y debootstrap clang-23 lld-23 libclang-23-dev wrk \
-    nghttp2-client openssl python3 llvm-23 qemu-user cmake curl \
+    apt install -y clang-23 lld-23 libclang-23-dev wrk \
+    nghttp2-client openssl llvm-23 qemu-user cmake curl \
     clang lld libclang-dev llvm && \
     cargo install bindgen-cli
 
@@ -68,33 +68,24 @@ COPY . .
 RUN --mount=type=cache,sharing=private,target=/usr/local/cargo/git \
     --mount=type=cache,sharing=private,target=/usr/local/cargo/registry \
     --mount=type=cache,sharing=shared,target=/usr/src/ferric/target \
-    --mount=type=cache,sharing=shared,target=/usr/src/ferric/cross-build/sysroots/prepared \
+    --mount=type=cache,sharing=shared,target=/usr/src/ferric/cross-build/sysroots \
     # Set target triple and path
     TARGET_TRIPLE="$(cat /tmp/target_triple)" && \
     TARGET_PATH="target/$TARGET_TRIPLE/release" && \
-    # Prepare the sysroot with lockfile protection
-    flock -x /usr/src/ferric/cross-build/sysroots/prepared/prepare.lock \
-    ./cross-build/sysroots/prepare-musl.sh $TARGET_TRIPLE && \
-    # FIPS compliance check
-    FIPS_ADD_ARG="" && \
-    if [ "${FIPS}" == "1" ]; then \
-    FIPS_ADD_ARG="--fips"; \
-    fi && \
-    # Build Ferric binaries
-    # Check if PGO would be enabled based on target triple
+    # Prepare the sysroot, one build at a time
+    flock -x /usr/src/ferric/cross-build/sysroots/prepare.lock \
+    cargo xtask sysroot --keep $TARGET_TRIPLE && \
+    BUILD_ARGS="" && \
+    if [ "${FIPS}" = "1" ]; then BUILD_ARGS="--fips"; fi && \
+    # The other targets would fail with PGO, due to missing libprofiler_builtins
     if [ "${NOPGO}" != "1" ] && ([ "$TARGET_TRIPLE" = "x86_64-unknown-linux-musl" ] \
     || [ "$TARGET_TRIPLE" = "aarch64-unknown-linux-musl" ]); then \
-    BENCH_BASE_PORT="$(cat /tmp/cross_build_baseport)" \
-    CLANG="clang-23" CLANGXX="clang++-23" \
-    LLVM_PROFDATA="llvm-profdata-23" LLVM_AR="llvm-ar-23" LLVM_RANLIB="llvm-ranlib-23" \
-    ./cross-build/build.sh $TARGET_TRIPLE $FIPS_ADD_ARG --pgo; \
-    else \
-    # These targets would fail with PGO, due to missing libprofiler_builtins
-    BENCH_BASE_PORT="$(cat /tmp/cross_build_baseport)" \
-    CLANG="clang-23" CLANGXX="clang++-23" \
-    LLVM_PROFDATA="llvm-profdata-23" LLVM_AR="llvm-ar-23" LLVM_RANLIB="llvm-ranlib-23" \
-    ./cross-build/build.sh $TARGET_TRIPLE $FIPS_ADD_ARG; \
+    BUILD_ARGS="$BUILD_ARGS --pgo --training-port $(cat /tmp/cross_build_baseport)"; \
     fi && \
+    # Build Ferric binaries
+    CLANG="clang-23" CLANGXX="clang++-23" \
+    LLVM_PROFDATA="llvm-profdata-23" LLVM_AR="llvm-ar-23" LLVM_RANLIB="llvm-ranlib-23" \
+    cargo xtask cross-build $BUILD_ARGS $TARGET_TRIPLE && \
     # Copy executables out of the cache
     mkdir .dist && cp $TARGET_PATH/ferric $TARGET_PATH/ferric-fmt $TARGET_PATH/ferric-passwd $TARGET_PATH/ferric-precompress $TARGET_PATH/ferric-serve .dist
 

@@ -23,7 +23,8 @@ cargo build --release --features=fips
 Or build for another Linux target:
 
 ```bash
-./cross-build/build.sh <target> --fips
+cargo xtask sysroot <target>
+cargo xtask cross-build <target> --fips
 ```
 
 For Docker, set the `FIPS` build argument to `1`. See [Docker](/docs/installation/docker).

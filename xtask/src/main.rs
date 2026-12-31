@@ -6,6 +6,7 @@
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 
+mod cross;
 mod installer;
 mod nix;
 mod package;
@@ -45,13 +46,19 @@ enum Command {
     Package(package::Options),
     /// Build the installer for Linux, `dist/install.sh`
     Installer,
+    /// Create the sysroots for `cross-build` from packages of Debian and Alpine Linux
+    Sysroot(cross::SysrootOptions),
+    /// Build Ferric for a Linux target, with the libraries of a sysroot
+    CrossBuild(cross::BuildOptions),
     /// Set the pins of the Git submodules in `nix/package.nix`. Needs Nix.
     NixPins,
 }
 
 fn main() -> ExitCode {
-    match execute(Cli::parse().command) {
-        Ok(()) => ExitCode::SUCCESS,
+    let result = cross::wrapper::run_if_called()
+        .unwrap_or_else(|| execute(Cli::parse().command).map(|()| ExitCode::SUCCESS));
+    match result {
+        Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error:#}");
             ExitCode::FAILURE
@@ -68,6 +75,8 @@ fn execute(command: Command) -> anyhow::Result<()> {
         Command::E2e { args } => steps::run_e2e(root, &args),
         Command::Package(options) => package::package(root, options),
         Command::Installer => installer::build(root),
+        Command::Sysroot(options) => cross::prepare_sysroots(root, &options),
+        Command::CrossBuild(options) => cross::build(root, &options),
         Command::NixPins => nix::update_pins(root),
     }
 }

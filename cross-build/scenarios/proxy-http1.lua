@@ -1,5 +1,5 @@
 request = function()
-    local paths = { "/proxy/static/1k.txt", "/proxy/static/1m.txt" }
+    local paths = { "/proxy/1k.txt", "/proxy/1m.txt" }
     local path = paths[math.random(#paths)]
 
     -- Add cache-busting query parameter

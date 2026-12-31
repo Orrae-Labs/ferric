@@ -148,7 +148,7 @@ For other guidelines for writing documentation, see [docs/README.md](./docs/READ
 
 ## Cross-compilation and Docker builds
 
-- Linux cross-builds use `cross-build/build.sh` (PGO by default) on Linux hosts and `cross` otherwise. See [cross-build/README.md](./cross-build/README.md). Non-`cross` builds require `bindgen-cli`.
+- Linux cross-builds use `cargo xtask cross-build` (`--pgo` for PGO) on Linux hosts and `cross` otherwise. See [cross-build/README.md](./cross-build/README.md). Non-`cross` builds require `bindgen-cli`.
 - Docker images use PGO builds (`Dockerfile` distroless and musl, `Dockerfile.alpine`, `Dockerfile.debian` glibc-slim). Build a no-PGO variant with `--build-arg NOPGO=1`.
 
 ## Pull request guidelines

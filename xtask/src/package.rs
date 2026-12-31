@@ -52,7 +52,7 @@ struct Release {
 
 pub(crate) fn package(root: &Path, options: Options) -> anyhow::Result<()> {
     let workspace = Workspace::load(root)?;
-    let target = root.join("target");
+    let target = workspace.target_directory.clone();
     let (triple, target) = match options.target {
         Some(triple) => {
             let target = target.join(&triple);
@@ -108,12 +108,7 @@ impl Release {
 
     /// A directory inside the repository, which a container can see.
     fn staging(&self) -> anyhow::Result<TempDir> {
-        let target = self.root.join("target");
-        fs::create_dir_all(&target)?;
-        tempfile::Builder::new()
-            .prefix("package-")
-            .tempdir_in(&target)
-            .with_context(|| format!("cannot create a directory in {}", target.display()))
+        TempDir::with_prefix_in("package-", self.dist()).context("cannot create a directory")
     }
 
     /// Copies the programs and libraries. A custom build can have any names.
