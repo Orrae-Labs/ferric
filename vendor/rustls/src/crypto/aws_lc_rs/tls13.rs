@@ -221,12 +221,17 @@ impl MessageEncrypter for AeadMessageEncrypter {
 
         let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, seq).0);
         let aad = aead::Aad::from(make_tls13_aad(total_len));
-        payload.extend_from_chunks(&msg.payload);
-        payload.extend_from_slice(&msg.typ.to_array());
-
-        self.enc_key
-            .seal_in_place_append_tag(nonce, aad, &mut payload)
-            .map_err(|_| Error::EncryptError)?;
+        let typ = msg.typ.to_array();
+        if let Some(plaintext) = msg.payload.as_slice() {
+            self.enc_key
+                .seal_out_of_place_append(nonce, aad, plaintext, &typ, payload.as_mut_vec())
+        } else {
+            payload.extend_from_chunks(&msg.payload);
+            payload.extend_from_slice(&typ);
+            self.enc_key
+                .seal_in_place_append_tag(nonce, aad, &mut payload)
+        }
+        .map_err(|_| Error::EncryptError)?;
 
         Ok(OutboundOpaqueMessage::new(
             ContentType::ApplicationData,
@@ -282,12 +287,17 @@ impl MessageEncrypter for GcmMessageEncrypter {
 
         let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, seq).0);
         let aad = aead::Aad::from(make_tls13_aad(total_len));
-        payload.extend_from_chunks(&msg.payload);
-        payload.extend_from_slice(&msg.typ.to_array());
-
-        self.enc_key
-            .seal_in_place_append_tag(nonce, aad, &mut payload)
-            .map_err(|_| Error::EncryptError)?;
+        let typ = msg.typ.to_array();
+        if let Some(plaintext) = msg.payload.as_slice() {
+            self.enc_key
+                .seal_out_of_place_append(nonce, aad, plaintext, &typ, payload.as_mut_vec())
+        } else {
+            payload.extend_from_chunks(&msg.payload);
+            payload.extend_from_slice(&typ);
+            self.enc_key
+                .seal_in_place_append_tag(nonce, aad, &mut payload)
+        }
+        .map_err(|_| Error::EncryptError)?;
 
         Ok(OutboundOpaqueMessage::new(
             ContentType::ApplicationData,
@@ -416,5 +426,52 @@ struct Len(usize);
 impl KeyType for Len {
     fn len(&self) -> usize {
         self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::cipher::OutboundChunks;
+
+    // Requirement: a record is the same whether its payload is one slice or several, and the
+    // peer reads the payload and its type from it.
+    #[test]
+    fn a_record_does_not_depend_on_how_the_payload_is_split() {
+        let payload: Vec<u8> = (0..=250).cycle().take(1000).collect();
+        for suite in [
+            TLS13_AES_128_GCM_SHA256,
+            TLS13_AES_256_GCM_SHA384,
+            TLS13_CHACHA20_POLY1305_SHA256,
+        ] {
+            let aead = suite.tls13().unwrap().aead_alg;
+            let key = || AeadKey::from([7; 32]).with_length(aead.key_len());
+            let iv = || Iv::from([9; 12]);
+            for len in [0, 1, 1000] {
+                let payload = &payload[..len];
+                let halves: [&[u8]; 2] = payload.split_at(len / 2).into();
+                let seal = |chunks: &[&[u8]]| {
+                    let message = OutboundPlainMessage {
+                        typ: ContentType::ApplicationData,
+                        version: ProtocolVersion::TLSv1_3,
+                        payload: OutboundChunks::new(chunks),
+                    };
+                    let mut encrypter = aead.encrypter(key(), iv());
+                    encrypter.encrypt(message, 0).unwrap().encode()
+                };
+                let mut record = seal(&[payload]);
+                assert_eq!(record, seal(&halves), "{suite:?}, {len} bytes");
+
+                let sealed = InboundOpaqueMessage::new(
+                    ContentType::ApplicationData,
+                    ProtocolVersion::TLSv1_2,
+                    &mut record[5..],
+                );
+                let mut decrypter = aead.decrypter(key(), iv());
+                let opened = decrypter.decrypt(sealed, 0).unwrap();
+                assert_eq!(opened.typ, ContentType::ApplicationData);
+                assert_eq!(opened.payload, payload, "{suite:?}");
+            }
+        }
     }
 }

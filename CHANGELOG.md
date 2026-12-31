@@ -106,6 +106,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Classical TLS settings are configuration errors**: `ecdh_curve x25519`, `ecdh_curve secp256r1`, `ecdh_curve secp384r1`, and TLS 1.2 `cipher_suite` values now fail configuration validation. Previously, unknown `ecdh_curve` and `cipher_suite` values were ignored without a message.
 - **`secp384r1mlkem1024` key exchange group**: the P-384 + ML-KEM-1024 hybrid is available, along with standalone `mlkem1024` and `secp256r1mlkem768`.
 - **`client_auth` requires `client_auth_ca`**: with `client_auth` on and no `client_auth_ca`, Ferron trusted the `webpki` roots, so anyone with a client certificate from a public CA could connect. `ferron validate`, startup and reload now refuse such a configuration. Set `client_auth_ca` to the file of your CA, or to `webpki` or `system` to trust public CAs on purpose.
+- **Faster downloads over HTTPS**: Ferric encrypts data straight from where it is, without a copy first. In a test with files of 1 MiB and 100 MiB over the loopback device, the server used 3% to 6% less of the processor.
 
 #### Local TLS
 

@@ -100,6 +100,25 @@ impl<'a> OutboundChunks<'a> {
         }
     }
 
+    /// The bytes, if they are all in one chunk.
+    #[must_use]
+    pub fn as_slice(&self) -> Option<&'a [u8]> {
+        match *self {
+            Self::Single(chunk) => Some(chunk),
+            Self::Multiple { chunks, start, end } => {
+                let mut offset = 0;
+                for chunk in chunks {
+                    let chunk_end = offset + chunk.len();
+                    if start < chunk_end {
+                        return chunk.get(start - offset..end - offset);
+                    }
+                    offset = chunk_end;
+                }
+                Some(&[])
+            }
+        }
+    }
+
     /// Split self in two, around an index
     /// Works similarly to `split_at` in the core library, except it doesn't panic if out of bound
     #[must_use]
@@ -244,6 +263,11 @@ impl PrefixedPayload {
         chunks.copy_to_vec(&mut self.0);
     }
 
+    /// The space for the header and the payload after it, to append more payload to.
+    pub(crate) const fn as_mut_vec(&mut self) -> &mut Vec<u8> {
+        &mut self.0
+    }
+
     pub fn truncate(&mut self, len: usize) {
         self.0.truncate(len + HEADER_SIZE);
     }
@@ -351,6 +375,35 @@ mod tests {
         let (before, after) = payload.split_at(usize::MAX);
         assert_eq!(before.to_vec(), &[1, 2, 3]);
         assert!(after.is_empty());
+    }
+
+    // Requirement: a payload is given as one slice exactly if one chunk has all of it.
+    #[test]
+    fn a_payload_within_one_chunk_is_a_slice() {
+        let bytes: Vec<u8> = (0..9).collect();
+        let chunks: [&[u8]; 6] = [&[], &bytes[..3], &[], &bytes[3..4], &bytes[4..], &[]];
+        let chunk_of = |index| match index {
+            0..3 => 0,
+            3 => 1,
+            _ => 2,
+        };
+        for start in 0..=bytes.len() {
+            for end in start..=bytes.len() {
+                let payload = OutboundChunks::Multiple {
+                    chunks: &chunks,
+                    start,
+                    end,
+                };
+                let is_in_one_chunk = start == end || chunk_of(start) == chunk_of(end - 1);
+                assert_eq!(
+                    payload.as_slice(),
+                    is_in_one_chunk.then_some(&bytes[start..end]),
+                    "{start}..{end}"
+                );
+                assert_eq!(payload.to_vec(), bytes[start..end]);
+            }
+        }
+        assert_eq!(OutboundChunks::Single(&bytes).as_slice(), Some(&bytes[..]));
     }
 
     #[test]
