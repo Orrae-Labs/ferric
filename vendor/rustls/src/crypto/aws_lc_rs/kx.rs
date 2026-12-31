@@ -123,7 +123,7 @@ impl ActiveKeyExchange for KeyExchange {
         let peer_key = agreement::UnparsedPublicKey::new(self.agreement_algorithm, peer);
         agreement::agree_ephemeral(
             self.priv_key,
-            &peer_key,
+            peer_key,
             PeerMisbehaved::InvalidKeyShare.into(),
             |secret| Ok(SharedSecret::from(secret)),
         )

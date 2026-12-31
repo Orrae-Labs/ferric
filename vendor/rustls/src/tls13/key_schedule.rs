@@ -122,6 +122,10 @@ impl KeySchedulePreHandshake {
     /// ```text
     /// (EC)DHE -> HKDF-Extract = Handshake Secret
     /// ```
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "takes the shared secret so that it is wiped as soon as it has been used"
+    )]
     pub(crate) fn into_handshake(
         mut self,
         shared_secret: SharedSecret,

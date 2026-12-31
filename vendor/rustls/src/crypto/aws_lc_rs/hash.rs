@@ -52,6 +52,6 @@ impl crypto::hash::Context for Context {
     }
 }
 
-fn convert(val: digest::Digest) -> crypto::hash::Output {
-    crypto::hash::Output::new(val.as_ref())
+fn convert(hashed: digest::Digest) -> crypto::hash::Output {
+    crypto::hash::Output::new(hashed.as_ref())
 }

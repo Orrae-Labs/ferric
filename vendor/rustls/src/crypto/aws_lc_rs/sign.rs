@@ -115,9 +115,18 @@ static ALL_RSA_SCHEMES: &[(SignatureScheme, &dyn signature::RsaEncoding)] = &[
     (SignatureScheme::RSA_PSS_SHA512, &signature::RSA_PSS_SHA512),
     (SignatureScheme::RSA_PSS_SHA384, &signature::RSA_PSS_SHA384),
     (SignatureScheme::RSA_PSS_SHA256, &signature::RSA_PSS_SHA256),
-    (SignatureScheme::RSA_PKCS1_SHA512, &signature::RSA_PKCS1_SHA512),
-    (SignatureScheme::RSA_PKCS1_SHA384, &signature::RSA_PKCS1_SHA384),
-    (SignatureScheme::RSA_PKCS1_SHA256, &signature::RSA_PKCS1_SHA256),
+    (
+        SignatureScheme::RSA_PKCS1_SHA512,
+        &signature::RSA_PKCS1_SHA512,
+    ),
+    (
+        SignatureScheme::RSA_PKCS1_SHA384,
+        &signature::RSA_PKCS1_SHA384,
+    ),
+    (
+        SignatureScheme::RSA_PKCS1_SHA256,
+        &signature::RSA_PKCS1_SHA256,
+    ),
 ];
 
 impl RsaSigningKey {
@@ -427,7 +436,7 @@ impl PqdsaKeyKind {
         }
     }
 
-    const fn scheme(&self) -> SignatureScheme {
+    const fn scheme(self) -> SignatureScheme {
         match self {
             Self::MlDsa44 => SignatureScheme::ML_DSA_44,
             Self::MlDsa65 => SignatureScheme::ML_DSA_65,
@@ -435,7 +444,7 @@ impl PqdsaKeyKind {
         }
     }
 
-    const fn alg_id(&self) -> AlgorithmIdentifier {
+    const fn alg_id(self) -> AlgorithmIdentifier {
         match self {
             Self::MlDsa44 => alg_id::ML_DSA_44,
             Self::MlDsa65 => alg_id::ML_DSA_65,
