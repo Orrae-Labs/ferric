@@ -215,6 +215,10 @@ pub fn verify_tls13_signature(
         return Err(PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into());
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a provider's `mapping` names at least one algorithm for each scheme"
+    )]
     let alg = supported_schemes.convert_scheme(dss.scheme)?[0];
 
     let cert = webpki::EndEntityCert::try_from(cert).map_err(pki_error)?;
@@ -241,6 +245,10 @@ pub fn verify_tls13_signature_with_raw_key(
     }
 
     let raw_key = webpki::RawPublicKeyEntity::try_from(spki).map_err(pki_error)?;
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a provider's `mapping` names at least one algorithm for each scheme"
+    )]
     let alg = supported_schemes.convert_scheme(dss.scheme)?[0];
 
     raw_key

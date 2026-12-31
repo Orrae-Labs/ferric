@@ -642,23 +642,15 @@ impl fmt::Display for CertificateError {
                 )?;
 
                 match presented.as_slice() {
-                    &[] => write!(
+                    [] => write!(
                         f,
                         "is not valid for any names (according to its subjectAltName extension)"
                     ),
                     [one] => write!(f, "is only valid for {one}"),
-                    many => {
-                        write!(f, "is only valid for ")?;
-
-                        let n = many.len();
-                        let all_but_last = &many[..n - 1];
-                        let last = &many[n - 1];
-
-                        for (i, name) in all_but_last.iter().enumerate() {
-                            write!(f, "{name}")?;
-                            if i < n - 2 {
-                                write!(f, ", ")?;
-                            }
+                    [first, middle @ .., last] => {
+                        write!(f, "is only valid for {first}")?;
+                        for name in middle {
+                            write!(f, ", {name}")?;
                         }
                         write!(f, " or {last}")
                     }

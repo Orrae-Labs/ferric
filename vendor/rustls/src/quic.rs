@@ -449,12 +449,17 @@ mod connection {
         )]
         pub fn read_hs(&mut self, plaintext: &[u8]) -> Result<(), Error> {
             let range = self.deframer_buffer.extend(plaintext);
+            let Some(payload) = self.deframer_buffer.filled().get(range.clone()) else {
+                return Err(Error::General(
+                    "QUIC handshake data is missing from the buffer".into(),
+                ));
+            };
 
             self.core.hs_deframer.input_message(
                 &InboundPlainMessage {
                     typ: ContentType::Handshake,
                     version: ProtocolVersion::TLSv1_3,
-                    payload: &self.deframer_buffer.filled()[range.clone()],
+                    payload,
                 },
                 &Locator::new(self.deframer_buffer.filled()),
                 range.end,

@@ -287,6 +287,10 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
 #[derive(Debug)]
 pub struct NoClientAuth;
 
+#[expect(
+    clippy::unimplemented,
+    reason = "the server calls these only when `offer_client_auth` returns true, and here it returns false"
+)]
 impl ClientCertVerifier for NoClientAuth {
     fn offer_client_auth(&self) -> bool {
         false

@@ -373,19 +373,16 @@ impl ClientCertVerifier for WebPkiClientVerifier {
 
         let crl_refs = self.crls.iter().collect::<Vec<_>>();
 
-        let revocation = if self.crls.is_empty() {
-            None
-        } else {
-            Some(
-                webpki::RevocationOptionsBuilder::new(&crl_refs)
-                    // Note: safe to unwrap here - new is only fallible if no CRLs are provided
-                    //       and we verify this above.
-                    .unwrap()
+        // `new` fails only when there are no CRLs, and then nothing is checked.
+        let revocation = match webpki::RevocationOptionsBuilder::new(&crl_refs) {
+            Ok(builder) => Some(
+                builder
                     .with_depth(self.revocation_check_depth)
                     .with_status_policy(self.unknown_revocation_policy)
                     .with_expiration_policy(self.revocation_expiration_policy)
                     .build(),
-            )
+            ),
+            Err(webpki::CrlsRequired { .. }) => None,
         };
 
         cert.0

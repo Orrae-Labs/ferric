@@ -352,61 +352,8 @@ impl CompressionCache {
         match self {
             Self::Disabled => Self::uncached_compression(compressor, original),
 
-            Self::Enabled(_) => self.compression_for_impl(compressor, original),
+            Self::Enabled(inner) => inner.compression_for(compressor, original),
         }
-    }
-
-    fn compression_for_impl(
-        &self,
-        compressor: &dyn CertCompressor,
-        original: &CertificatePayloadTls13<'_>,
-    ) -> Result<Arc<CompressionCacheEntry>, CompressionFailed> {
-        let (max_size, entries) = match self {
-            Self::Enabled(CompressionCacheInner { size, entries }) => (*size, entries),
-            _ => unreachable!(),
-        };
-
-        // context is a per-connection quantity, and included in the compressed data.
-        // it is not suitable for inclusion in the cache.
-        if !original.context.0.is_empty() {
-            return Self::uncached_compression(compressor, original);
-        }
-
-        // cache probe:
-        let encoding = original.get_encoding();
-        let algorithm = compressor.algorithm();
-
-        let mut cache = entries.lock();
-        for (i, item) in cache.iter().enumerate() {
-            if item.algorithm == algorithm && item.original == encoding {
-                // this item is now MRU
-                let item = cache.remove(i).unwrap();
-                cache.push_back(item.clone());
-                return Ok(item);
-            }
-        }
-        drop(cache);
-
-        // do compression:
-        let uncompressed_len = encoding.len() as u32;
-        let compressed = compressor.compress(encoding.clone(), CompressionLevel::Amortized)?;
-        let new_entry = Arc::new(CompressionCacheEntry {
-            algorithm,
-            original: encoding,
-            compressed: CompressedCertificatePayload {
-                alg: algorithm,
-                uncompressed_len,
-                compressed: PayloadU24::from(Payload::new(compressed)),
-            },
-        });
-
-        // insert into cache
-        let mut cache = entries.lock();
-        if cache.len() == max_size {
-            cache.pop_front();
-        }
-        cache.push_back(new_entry.clone());
-        Ok(new_entry)
     }
 
     /// Compress `original` using `compressor` at `Interactive` level.
@@ -430,6 +377,57 @@ impl CompressionCache {
                 compressed: PayloadU24::from(Payload::new(compressed)),
             },
         }))
+    }
+}
+
+impl CompressionCacheInner {
+    fn compression_for(
+        &self,
+        compressor: &dyn CertCompressor,
+        original: &CertificatePayloadTls13<'_>,
+    ) -> Result<Arc<CompressionCacheEntry>, CompressionFailed> {
+        // context is a per-connection quantity, and included in the compressed data.
+        // it is not suitable for inclusion in the cache.
+        if !original.context.0.is_empty() {
+            return CompressionCache::uncached_compression(compressor, original);
+        }
+
+        // cache probe:
+        let encoding = original.get_encoding();
+        let algorithm = compressor.algorithm();
+
+        let mut cache = self.entries.lock();
+        let hit = cache
+            .iter()
+            .position(|item| item.algorithm == algorithm && item.original == encoding);
+        if let Some(item) = hit.and_then(|i| cache.remove(i)) {
+            // this item is now MRU
+            cache.push_back(item.clone());
+            return Ok(item);
+        }
+        drop(cache);
+
+        // do compression:
+        let uncompressed_len = encoding.len() as u32;
+        let compressed = compressor.compress(encoding.clone(), CompressionLevel::Amortized)?;
+        let new_entry = Arc::new(CompressionCacheEntry {
+            algorithm,
+            original: encoding,
+            compressed: CompressedCertificatePayload {
+                alg: algorithm,
+                uncompressed_len,
+                compressed: PayloadU24::from(Payload::new(compressed)),
+            },
+        });
+
+        // insert into cache
+        let mut cache = self.entries.lock();
+        if cache.len() == self.size {
+            cache.pop_front();
+        }
+        cache.push_back(new_entry.clone());
+        drop(cache);
+        Ok(new_entry)
     }
 }
 
