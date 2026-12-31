@@ -1574,7 +1574,7 @@ impl Codec<'_> for ServerHelloPayload {
             extensions,
         };
 
-        r.expect_empty("ServerHelloPayload").map(|_| ret)
+        r.expect_empty("ServerHelloPayload").map(|()| ret)
     }
 }
 
@@ -2339,7 +2339,7 @@ impl<'a> HandshakeMessagePayload<'a> {
         };
 
         sub.expect_empty("HandshakeMessagePayload")
-            .map(|_| Self(payload))
+            .map(|()| Self(payload))
     }
 
     pub(crate) fn encoding_for_binder_signing(&self) -> Vec<u8> {
@@ -2586,7 +2586,7 @@ impl Codec<'_> for EchConfigExtension {
             _ => Self::Unknown(UnknownExtension::read(typ, &mut sub)),
         };
 
-        sub.expect_empty("EchConfigExtension").map(|_| ext)
+        sub.expect_empty("EchConfigExtension").map(|()| ext)
     }
 }
 

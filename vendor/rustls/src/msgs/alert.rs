@@ -19,6 +19,6 @@ impl Codec<'_> for AlertMessagePayload {
         let level = AlertLevel::read(r)?;
         let description = AlertDescription::read(r)?;
         r.expect_empty("AlertMessagePayload")
-            .map(|_| Self { level, description })
+            .map(|()| Self { level, description })
     }
 }

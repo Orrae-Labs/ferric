@@ -188,7 +188,7 @@ impl Signer for RsaSigner {
         let rng = SystemRandom::new();
         self.key
             .sign(self.encoding, &rng, message, &mut sig)
-            .map(|_| sig)
+            .map(|()| sig)
             .map_err(|_| Error::General("signing failed".to_string()))
     }
 

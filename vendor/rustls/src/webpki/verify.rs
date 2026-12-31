@@ -202,7 +202,7 @@ pub fn verify_tls13_signature(
 
     cert.verify_signature(alg, msg, dss.signature())
         .map_err(pki_error)
-        .map(|_| HandshakeSignatureValid::assertion())
+        .map(|()| HandshakeSignatureValid::assertion())
 }
 
 /// Verify a message signature using a raw public key and the first TLS 1.3 compatible
@@ -223,7 +223,7 @@ pub fn verify_tls13_signature_with_raw_key(
     raw_key
         .verify_signature(alg, msg, dss.signature())
         .map_err(pki_error)
-        .map(|_| HandshakeSignatureValid::assertion())
+        .map(|()| HandshakeSignatureValid::assertion())
 }
 
 /// Verify that the end-entity certificate `end_entity` is a valid server cert

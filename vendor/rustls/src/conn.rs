@@ -1115,7 +1115,7 @@ impl<Data> ConnectionCore<Data> {
         match self.state.as_ref() {
             Ok(st) => st
                 .export_keying_material(output.as_mut(), label, context)
-                .map(|_| output),
+                .map(|()| output),
             Err(e) => Err(e.clone()),
         }
     }
