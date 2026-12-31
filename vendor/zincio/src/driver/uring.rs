@@ -1,3 +1,28 @@
+//! The `io_uring` driver.
+//!
+//! These parts of `io_uring` are not used, for the reasons given. The times are from Linux 6.18
+//! over the loopback device, where a new HTTP/1.1 connection with one small response takes about
+//! 60 us of the processor.
+//!
+//! - Multishot accept: see `AcceptOp`.
+//! - Multishot receive: the kernel would go on to receive data that nobody has asked for yet, so
+//!   a slow reader could no longer slow down its peer. A receive takes a buffer that the kernel
+//!   picks instead.
+//! - Sends through the ring: the kernel needs the data until the send is over, so it has to be
+//!   copied first. For 850 bytes on 64 connections at once, a send takes 4.2 us either way. For
+//!   16 KiB, it takes 7.0 us instead of 4.9 us.
+//! - Zero-copy sends: they need the same copy, or callers that give their buffers away. The
+//!   loopback device copies the data anyway, so a gain can only be measured with a network card.
+//! - Registered descriptors: the sends above did not get faster with them.
+//! - A registered ring descriptor: the `io-uring` crate cannot use one through
+//!   `IoUring::submitter`.
+//! - Receiving UDP through the ring: `recvmmsg` with generic receive offload already takes many
+//!   packets at once. It makes up less than 2% of the time that a server spends on HTTP/3.
+//! - Polling by a kernel thread (`IORING_SETUP_SQPOLL`) and busy polling of the network card
+//!   (`IORING_REGISTER_NAPI`): they keep a processor busy while there is nothing to do.
+//! - Messages between rings (`IORING_OP_MSG_RING`): a wakeup has to work from threads that have no
+//!   ring, which an event descriptor does.
+
 mod buffers;
 
 use std::any::Any;
