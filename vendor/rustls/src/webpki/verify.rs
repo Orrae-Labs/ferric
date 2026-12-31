@@ -103,6 +103,17 @@ impl WebPkiSupportedAlgorithms {
             .ok_or_else(|| PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into())
     }
 
+    /// The algorithm that TLS 1.3 uses for `scheme`.
+    fn first_algorithm(
+        &self,
+        scheme: SignatureScheme,
+    ) -> Result<&'static dyn SignatureVerificationAlgorithm, Error> {
+        self.convert_scheme(scheme)?
+            .first()
+            .copied()
+            .ok_or_else(|| Error::General(format!("no algorithm for {scheme:?} is configured")))
+    }
+
     /// Return `true` if all cryptography is FIPS-approved.
     #[must_use]
     pub fn fips(&self) -> bool {
@@ -213,11 +224,7 @@ pub fn verify_tls13_signature(
         return Err(PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into());
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "a provider's `mapping` names at least one algorithm for each scheme"
-    )]
-    let alg = supported_schemes.convert_scheme(dss.scheme)?[0];
+    let alg = supported_schemes.first_algorithm(dss.scheme)?;
 
     let cert = webpki::EndEntityCert::try_from(cert).map_err(pki_error)?;
 
@@ -243,11 +250,7 @@ pub fn verify_tls13_signature_with_raw_key(
     }
 
     let raw_key = webpki::RawPublicKeyEntity::try_from(spki).map_err(pki_error)?;
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "a provider's `mapping` names at least one algorithm for each scheme"
-    )]
-    let alg = supported_schemes.convert_scheme(dss.scheme)?[0];
+    let alg = supported_schemes.first_algorithm(dss.scheme)?;
 
     raw_key
         .verify_signature(alg, msg, dss.signature())

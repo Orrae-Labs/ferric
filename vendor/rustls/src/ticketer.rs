@@ -102,7 +102,7 @@ impl TicketRotator {
 
 impl ProducesTickets for TicketRotator {
     fn lifetime(&self) -> u32 {
-        self.lifetime * 2
+        self.lifetime.saturating_mul(2)
     }
 
     fn enabled(&self) -> bool {

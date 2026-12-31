@@ -183,6 +183,8 @@ impl EchConfig {
 pub struct EchGreaseConfig {
     pub(crate) suite: &'static dyn Hpke,
     pub(crate) placeholder_key: HpkePublicKey,
+    /// The length of the tag of the AEAD of `suite`.
+    tag_len: usize,
 }
 
 impl EchGreaseConfig {
@@ -192,14 +194,20 @@ impl EchGreaseConfig {
     /// but doesn't have a real ECH configuration to use for the remote server. In this case
     /// a placeholder or "GREASE"[^0] extension is used.
     ///
-    /// Returns an error if the HPKE provider does not support the given suite.
-    ///
     /// [^0]: <https://www.rfc-editor.org/rfc/rfc8701>
-    pub fn new(suite: &'static dyn Hpke, placeholder_key: HpkePublicKey) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// `suite` cannot encrypt, because its AEAD is the one for contexts that only export.
+    pub fn new(suite: &'static dyn Hpke, placeholder_key: HpkePublicKey) -> Result<Self, Error> {
+        let Some(tag_len) = suite.suite().sym.aead_id.tag_len() else {
+            return Err(EncryptedClientHelloError::NoCompatibleConfig.into());
+        };
+        Ok(Self {
             suite,
             placeholder_key,
-        }
+            tag_len,
+        })
     }
 
     /// Build a GREASE ECH extension based on the placeholder configuration.
@@ -248,12 +256,7 @@ impl EchGreaseConfig {
         let encoded_inner_hello = grease_state.encode_inner_hello(outer_hello, None, None)?;
 
         // Generate a payload of random data equivalent in length to a real inner hello.
-        #[expect(
-            clippy::unwrap_used,
-            reason = "every HPKE suite of the built-in provider has an AEAD with a tag length"
-        )]
-        let tag_len = suite.sym.aead_id.tag_len().unwrap();
-        let payload_len = encoded_inner_hello.len() + tag_len;
+        let payload_len = encoded_inner_hello.len() + self.tag_len;
         let mut payload = vec![0; payload_len];
         secure_random.fill(&mut payload)?;
 

@@ -110,7 +110,7 @@ impl<'a> OutboundChunks<'a> {
                 (Self::Single(before), Self::Single(after))
             }
             Self::Multiple { chunks, start, end } => {
-                let mid = Ord::min(start + mid, end);
+                let mid = Ord::min(start.saturating_add(mid), end);
                 (
                     Self::Multiple {
                         chunks,
@@ -342,6 +342,15 @@ mod tests {
         println!("before:{before:?}\nafter:{after:?}");
         assert_eq!(before.to_vec(), &[0, 1, 2, 3, 4, 5]);
         assert_eq!(after.to_vec(), &[6, 7]);
+    }
+
+    #[test]
+    fn split_at_an_index_far_out_of_bounds() {
+        let owner: Vec<&[u8]> = vec![&[0, 1], &[2, 3]];
+        let (_, payload) = OutboundChunks::new(&owner).split_at(1);
+        let (before, after) = payload.split_at(usize::MAX);
+        assert_eq!(before.to_vec(), &[1, 2, 3]);
+        assert!(after.is_empty());
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::enums::{
     CertificateCompressionAlgorithm, CertificateType, CipherSuite, EchClientHelloType,
     HandshakeType, ProtocolVersion, SignatureScheme,
 };
-use crate::error::InvalidMessage;
+use crate::error::{Error, InvalidMessage};
 use crate::msgs::base::{MaybeEmpty, NonEmpty, Payload, PayloadU8, PayloadU16, PayloadU24};
 use crate::msgs::codec::{
     self, Codec, LengthPrefixedBuffer, ListLength, Reader, TlsListElement, TlsListIter,
@@ -749,7 +749,19 @@ pub(crate) struct ClientExtensionsInput<'a> {
 }
 
 impl ClientExtensionsInput<'_> {
-    pub(crate) fn from_alpn(alpn_protocols: Vec<Vec<u8>>) -> ClientExtensionsInput<'static> {
+    /// The names must have the lengths that RFC 7301 section 3.1 allows.
+    pub(crate) fn from_alpn(
+        alpn_protocols: Vec<Vec<u8>>,
+    ) -> Result<ClientExtensionsInput<'static>, Error> {
+        if alpn_protocols
+            .iter()
+            .any(|name| name.is_empty() || name.len() > usize::from(u8::MAX))
+        {
+            return Err(Error::General(
+                "an ALPN protocol name must have 1 to 255 bytes".into(),
+            ));
+        }
+
         let protocols = if alpn_protocols.is_empty() {
             None
         } else {
@@ -761,10 +773,10 @@ impl ClientExtensionsInput<'_> {
             )
         };
 
-        ClientExtensionsInput {
+        Ok(ClientExtensionsInput {
             transport_parameters: None,
             protocols,
-        }
+        })
     }
 
     pub(crate) fn into_owned(self) -> ClientExtensionsInput<'static> {

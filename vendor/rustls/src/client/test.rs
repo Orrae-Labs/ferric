@@ -337,6 +337,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn client_refuses_alpn_names_that_do_not_fit() {
+        let config: Arc<ClientConfig> =
+            ClientConfig::builder_with_provider(x25519_provider().into())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots())
+                .with_no_client_auth()
+                .into();
+        let name = ServerName::try_from("localhost").unwrap();
+        for (len, accepted) in [(0, false), (1, true), (255, true), (256, false)] {
+            let result = ClientConnection::new_with_alpn(
+                config.clone(),
+                name.clone(),
+                vec![b"h2".to_vec(), vec![b'a'; len]],
+            );
+            assert_eq!(result.is_ok(), accepted, "{len} bytes");
+        }
+    }
+
     fn sent_by<D: SideData>(conn: &mut ConnectionCommon<D>) -> Vec<u8> {
         let mut sent = Vec::new();
         while conn.wants_write() {

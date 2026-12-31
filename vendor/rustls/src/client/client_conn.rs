@@ -756,7 +756,8 @@ mod connection {
         ///
         /// # Errors
         ///
-        /// The configuration has an invalid `max_fragment_size`, or the `ClientHello` cannot
+        /// The configuration has an invalid `max_fragment_size`, an ALPN protocol name does not
+        /// have 1 to 255 bytes, or the `ClientHello` cannot
         /// be built, for example because randomness or a key exchange is not available.
         pub fn new(config: Arc<ClientConfig>, name: ServerName<'static>) -> Result<Self, Error> {
             let alpn_protocols = config.alpn_protocols.clone();
@@ -777,7 +778,7 @@ mod connection {
                 inner: ConnectionCommon::from(ConnectionCore::for_client(
                     config,
                     name,
-                    ClientExtensionsInput::from_alpn(alpn_protocols),
+                    ClientExtensionsInput::from_alpn(alpn_protocols)?,
                     Protocol::Tcp,
                 )?),
             })

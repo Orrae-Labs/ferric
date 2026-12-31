@@ -223,7 +223,7 @@ mod connection {
                     Version::V1 | Version::V2 => TransportParameters::Quic(Payload::new(params)),
                 }),
 
-                ..ClientExtensionsInput::from_alpn(alpn_protocols)
+                ..ClientExtensionsInput::from_alpn(alpn_protocols)?
             };
 
             let mut inner = ConnectionCore::for_client(config, name, exts, Protocol::Quic)?;
