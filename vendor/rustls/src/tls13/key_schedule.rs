@@ -939,7 +939,9 @@ impl SecretKind {
     const fn log_label(self) -> Option<&'static str> {
         use self::SecretKind::{
             ClientApplicationTrafficSecret, ClientEarlyTrafficSecret, ClientHandshakeTrafficSecret,
-            ExporterMasterSecret, ServerApplicationTrafficSecret, ServerHandshakeTrafficSecret,
+            DerivedSecret, ExporterMasterSecret, ResumptionMasterSecret, ResumptionPskBinderKey,
+            ServerApplicationTrafficSecret, ServerEchConfirmationSecret,
+            ServerEchHrrConfirmationSecret, ServerHandshakeTrafficSecret,
         };
         Some(match self {
             ClientEarlyTrafficSecret => "CLIENT_EARLY_TRAFFIC_SECRET",
@@ -948,7 +950,11 @@ impl SecretKind {
             ClientApplicationTrafficSecret => "CLIENT_TRAFFIC_SECRET_0",
             ServerApplicationTrafficSecret => "SERVER_TRAFFIC_SECRET_0",
             ExporterMasterSecret => "EXPORTER_SECRET",
-            _ => {
+            ResumptionPskBinderKey
+            | ResumptionMasterSecret
+            | DerivedSecret
+            | ServerEchConfirmationSecret
+            | ServerEchHrrConfirmationSecret => {
                 return None;
             }
         })

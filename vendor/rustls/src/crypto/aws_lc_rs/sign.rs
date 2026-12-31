@@ -131,7 +131,7 @@ impl RsaSigningKey {
         let key_pair = match der {
             PrivateKeyDer::Pkcs1(pkcs1) => RsaKeyPair::from_der(pkcs1.secret_pkcs1_der()),
             PrivateKeyDer::Pkcs8(pkcs8) => RsaKeyPair::from_pkcs8(pkcs8.secret_pkcs8_der()),
-            _ => {
+            PrivateKeyDer::Sec1(_) | _ => {
                 return Err(Error::General(
                     "failed to parse RSA private key as either PKCS#1 or PKCS#8".into(),
                 ));
@@ -243,7 +243,7 @@ impl EcdsaSigningKey {
             PrivateKeyDer::Pkcs8(pkcs8) => {
                 EcdsaKeyPair::from_pkcs8(sigalg, pkcs8.secret_pkcs8_der()).map_err(|_| ())?
             }
-            _ => return Err(()),
+            PrivateKeyDer::Pkcs1(_) | _ => return Err(()),
         };
 
         Ok(Self {
