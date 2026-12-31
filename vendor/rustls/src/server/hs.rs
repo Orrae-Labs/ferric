@@ -217,26 +217,7 @@ impl ExpectClientHello {
         m: &Message<'_>,
         cx: &mut ServerContext<'_>,
     ) -> NextStateOrError<'static> {
-        if let Some(versions) = &client_hello.supported_versions {
-            if !versions.tls13 {
-                return Err(cx.common.send_fatal_alert(
-                    AlertDescription::ProtocolVersion,
-                    PeerIncompatible::Tls12NotOfferedOrEnabled,
-                ));
-            }
-        } else {
-            let reason =
-                if u16::from(client_hello.client_version) < u16::from(ProtocolVersion::TLSv1_2) {
-                    PeerIncompatible::Tls12NotOffered
-                } else if cx.common.is_quic() {
-                    PeerIncompatible::Tls13RequiredForQuic
-                } else {
-                    PeerIncompatible::SupportedVersionsExtensionRequired
-                };
-            return Err(cx
-                .common
-                .send_fatal_alert(AlertDescription::ProtocolVersion, reason));
-        }
+        require_tls13(client_hello, cx)?;
 
         cx.common.negotiated_version = Some(ProtocolVersion::TLSv1_3);
 
@@ -386,6 +367,25 @@ impl ExpectClientHello {
 
         Ok((*suite, skxg))
     }
+}
+
+/// Refuse a `ClientHello` that does not offer TLS 1.3, the only supported version.
+fn require_tls13(
+    client_hello: &ClientHelloPayload,
+    cx: &mut ServerContext<'_>,
+) -> Result<(), Error> {
+    let reason = match &client_hello.supported_versions {
+        Some(versions) if versions.tls13 => return Ok(()),
+        Some(_) => PeerIncompatible::Tls12NotOfferedOrEnabled,
+        None if u16::from(client_hello.client_version) < u16::from(ProtocolVersion::TLSv1_2) => {
+            PeerIncompatible::Tls12NotOffered
+        }
+        None if cx.common.is_quic() => PeerIncompatible::Tls13RequiredForQuic,
+        None => PeerIncompatible::SupportedVersionsExtensionRequired,
+    };
+    Err(cx
+        .common
+        .send_fatal_alert(AlertDescription::ProtocolVersion, reason))
 }
 
 pub(super) struct PreviousClientHello {

@@ -5,13 +5,12 @@ use log::{debug, trace, warn};
 use pki_types::UnixTime;
 use subtle::ConstantTimeEq;
 
-use super::hs::{self, HandshakeHashOrBuffer, ServerContext};
+use super::hs::{self, ServerContext};
 use super::server_conn::ServerConnectionData;
 use crate::check::{inappropriate_handshake_message, inappropriate_message};
-use crate::common_state::{CommonState, HandshakeFlight, HandshakeKind, Protocol, State};
-use crate::conn::ConnectionRandoms;
+use crate::common_state::{CommonState, HandshakeFlight, Protocol, State};
 use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
-use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
+use crate::error::{Error, InvalidMessage, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::enums::KeyUpdateRequest;
@@ -25,18 +24,30 @@ use crate::server::ServerConfig;
 use crate::tls13::key_schedule::{
     KeyScheduleResumption, KeyScheduleTraffic, KeyScheduleTrafficWithClientFinishedPending,
 };
-use crate::tls13::{
-    Tls13CipherSuite, construct_client_verify_message, construct_server_verify_message,
-};
+use crate::tls13::{Tls13CipherSuite, construct_client_verify_message};
 use crate::{compress, rand, verify};
 
 mod client_hello {
-    use super::*;
+    use std::sync::Arc;
+
+    use log::{debug, trace};
+    use subtle::ConstantTimeEq;
+
+    use super::{
+        ExpectAndSkipRejectedEarlyData, ExpectCertificate,
+        ExpectCertificateOrCompressedCertificate, ExpectEarlyData, ExpectFinished,
+    };
+    use crate::common_state::{CommonState, HandshakeFlight, HandshakeKind};
     use crate::compress::CertCompressor;
+    use crate::conn::ConnectionRandoms;
     use crate::crypto::SupportedKxGroup;
     use crate::enums::SignatureScheme;
+    use crate::enums::{AlertDescription, ProtocolVersion};
+    use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
+    use crate::hash_hs::HandshakeHash;
     use crate::msgs::base::{Payload, PayloadU8};
     use crate::msgs::ccs::ChangeCipherSpecPayload;
+    use crate::msgs::codec::Codec;
     use crate::msgs::enums::{Compression, NamedGroup};
     use crate::msgs::handshake::{
         CertificatePayloadTls13, CertificateRequestExtensions, CertificateRequestPayloadTls13,
@@ -44,12 +55,19 @@ mod client_hello {
         ServerExtensions, ServerExtensionsInput, ServerHelloPayload, ServerTicketRequestHint,
         SessionId, TrustAnchorId,
     };
+    use crate::msgs::handshake::{HandshakeMessagePayload, HandshakePayload};
+    use crate::msgs::message::{Message, MessagePayload};
+    use crate::msgs::persist;
+    use crate::server::ServerConfig;
     use crate::server::common::ActiveCertifiedKey;
     use crate::server::hs::PreviousClientHello;
+    use crate::server::hs::{self, HandshakeHashOrBuffer, ServerContext};
     use crate::sign;
+    use crate::tls13::key_schedule::KeyScheduleTrafficWithClientFinishedPending;
     use crate::tls13::key_schedule::{
         KeyScheduleEarly, KeyScheduleHandshake, KeySchedulePreHandshake,
     };
+    use crate::tls13::{Tls13CipherSuite, construct_server_verify_message};
     use crate::verify::DigitallySignedStruct;
 
     #[derive(PartialEq)]
@@ -144,14 +162,138 @@ mod client_hello {
             selected_kxg: &'static dyn SupportedKxGroup,
             mut sigschemes_ext: Vec<SignatureScheme>,
         ) -> hs::NextStateOrError<'static> {
+            let shares_ext = self.check_client_hello(cx, client_hello)?;
+            sigschemes_ext.retain(SignatureScheme::supported_in_tls13);
+
+            // See if there is a KeyShare for the selected kx group.
+            let Some(share) = shares_ext
+                .iter()
+                .find(|share| share.group == selected_kxg.name())
+            else {
+                // We don't have a suitable key share.  Send a HelloRetryRequest
+                // for the mutually_preferred_group.
+                return self.request_retry(cx, chm, client_hello, selected_kxg.name());
+            };
+
+            let mut resuming = self.select_psk(cx, chm, client_hello)?;
+
+            if client_hello
+                .preshared_key_modes
+                .as_ref()
+                .is_some_and(|offer| offer.psk_dhe)
+            {
+                self.send_tickets = self.ticket_count(client_hello, resuming.is_some());
+            } else {
+                debug!("Client unwilling to resume, PSK_DHE_KE not offered");
+                self.send_tickets = 0;
+                resuming = None;
+            }
+
+            if let Some((_, resume)) = &resuming {
+                cx.data.received_resumption_data = Some(resume.application_data.0.clone());
+                cx.common
+                    .peer_certificates
+                    .clone_from(&resume.client_cert_chain);
+            }
+
+            let full_handshake = resuming.is_none();
+            self.transcript.add_message(chm);
+            let key_schedule = emit_server_hello(
+                &mut self.transcript,
+                &self.randoms,
+                self.suite,
+                cx,
+                &client_hello.session_id,
+                (share, selected_kxg),
+                resuming.as_ref().map(|(index, _)| *index),
+                resuming
+                    .as_ref()
+                    .map(|(_, resume)| &resume.master_secret.0[..]),
+                &self.config,
+            )?;
+            if self.previous_hello.is_none() {
+                emit_fake_ccs(cx.common);
+            }
+
+            if full_handshake {
+                cx.common.handshake_kind.get_or_insert(HandshakeKind::Full);
+            } else {
+                cx.common.handshake_kind = Some(HandshakeKind::Resumed);
+            }
+
+            let mut ocsp_response = server_key.get_ocsp();
+            let mut flight = HandshakeFlight::new(&mut self.transcript);
+            let doing_early_data = emit_encrypted_extensions(
+                &mut flight,
+                self.suite,
+                cx,
+                &mut ocsp_response,
+                server_key.available_trust_anchors(),
+                client_hello,
+                resuming.as_ref().map(|(index, resume)| (*index, resume)),
+                self.extra_exts,
+                &self.config,
+                self.send_tickets,
+            )?;
+
+            let doing_client_auth = full_handshake
+                && emit_server_authentication(
+                    &mut flight,
+                    cx.common,
+                    &self.config,
+                    server_key,
+                    ocsp_response,
+                    client_hello,
+                    &sigschemes_ext,
+                )?;
+
+            apply_early_data_decision(
+                &doing_early_data,
+                &key_schedule,
+                cx,
+                self.config.max_early_data_size,
+            );
+
+            cx.common.check_aligned_handshake()?;
+            let key_schedule_traffic =
+                emit_finished_tls13(flight, &self.randoms, cx, key_schedule, &self.config);
+
+            if !doing_client_auth && self.config.send_half_rtt_data {
+                // Application data can be sent immediately after Finished, in one
+                // flight.  However, if client auth is enabled, we don't want to send
+                // application data to an unauthenticated peer.
+                cx.common.start_outgoing_traffic(&mut cx.sendable_plaintext);
+            }
+
+            // Not used for QUIC: RFC 9001 §8.3: Clients MUST NOT send the EndOfEarlyData
+            // message. A server MUST treat receipt of a CRYPTO frame in a 0-RTT packet as a
+            // connection error of type PROTOCOL_VIOLATION.
+            let expect_early_data =
+                doing_early_data == EarlyDataDecision::Accepted && !cx.common.is_quic();
+            Ok(state_after_server_flight(
+                self.config,
+                self.transcript,
+                self.suite,
+                self.send_tickets,
+                key_schedule_traffic,
+                doing_client_auth,
+                expect_early_data,
+            ))
+        }
+
+        /// Refuse a `ClientHello` that breaks a rule whatever is negotiated, and return its
+        /// key shares.
+        fn check_client_hello<'a>(
+            &self,
+            cx: &mut ServerContext<'_>,
+            client_hello: &'a ClientHelloPayload,
+        ) -> Result<&'a [KeyShareEntry], Error> {
             if client_hello.compression_methods.len() != 1 {
                 return Err(cx.common.send_fatal_alert(
                     AlertDescription::IllegalParameter,
                     PeerMisbehaved::OfferedIncorrectCompressions,
                 ));
             }
-
-            sigschemes_ext.retain(SignatureScheme::supported_in_tls13);
 
             let shares_ext = client_hello.key_shares.as_ref().ok_or_else(|| {
                 cx.common.send_fatal_alert(
@@ -174,318 +316,262 @@ mod client_hello {
                 ));
             }
 
-            let cert_compressor = client_hello
-                .certificate_compression_algorithms
-                .as_ref()
-                .and_then(|offered|
-                    // prefer server order when choosing a compression: the client's
-                    // extension here does not denote any preference.
-                    self.config
-                        .cert_compressors
-                        .iter()
-                        .find(|compressor| offered.contains(&compressor.algorithm()))
-                        .copied());
-
-            let early_data_requested = client_hello.early_data_request.is_some();
-
             // EarlyData extension is illegal in second ClientHello
-            if self.previous_hello.is_some() && early_data_requested {
-                return Err({
-                    cx.common.send_fatal_alert(
-                        AlertDescription::IllegalParameter,
-                        PeerMisbehaved::EarlyDataAttemptedInSecondClientHello,
-                    )
-                });
+            if self.previous_hello.is_some() && client_hello.early_data_request.is_some() {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::IllegalParameter,
+                    PeerMisbehaved::EarlyDataAttemptedInSecondClientHello,
+                ));
             }
 
-            // See if there is a KeyShare for the selected kx group.
-            let chosen_share_and_kxg = shares_ext.iter().find_map(|share| {
-                (share.group == selected_kxg.name()).then_some((share, selected_kxg))
+            Ok(shares_ext)
+        }
+
+        /// Send a `HelloRetryRequest` for `group`, and wait for the second `ClientHello`.
+        fn request_retry(
+            mut self,
+            cx: &mut ServerContext<'_>,
+            chm: &Message<'_>,
+            client_hello: &ClientHelloPayload,
+            group: NamedGroup,
+        ) -> hs::NextStateOrError<'static> {
+            self.transcript.add_message(chm);
+
+            if self.previous_hello.is_some() {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::IllegalParameter,
+                    PeerMisbehaved::RefusedToFollowHelloRetryRequest,
+                ));
+            }
+
+            emit_hello_retry_request(
+                &mut self.transcript,
+                self.suite,
+                client_hello.session_id,
+                cx.common,
+                group,
+            );
+            emit_fake_ccs(cx.common);
+
+            let skip_early_data = max_early_data_size(self.config.max_early_data_size);
+
+            let next = Box::new(hs::ExpectClientHello {
+                config: self.config,
+                transcript: HandshakeHashOrBuffer::Hash(self.transcript),
+                previous_hello: Some(PreviousClientHello {
+                    suite: self.suite.common.suite,
+                }),
+                send_tickets: self.send_tickets,
+                extra_exts: self.extra_exts,
             });
 
-            let Some(chosen_share_and_kxg) = chosen_share_and_kxg else {
-                // We don't have a suitable key share.  Send a HelloRetryRequest
-                // for the mutually_preferred_group.
-                self.transcript.add_message(chm);
-
-                if self.previous_hello.is_some() {
-                    return Err(cx.common.send_fatal_alert(
-                        AlertDescription::IllegalParameter,
-                        PeerMisbehaved::RefusedToFollowHelloRetryRequest,
-                    ));
-                }
-
-                emit_hello_retry_request(
-                    &mut self.transcript,
-                    self.suite,
-                    client_hello.session_id,
-                    cx.common,
-                    selected_kxg.name(),
-                );
-                emit_fake_ccs(cx.common);
-
-                let skip_early_data = max_early_data_size(self.config.max_early_data_size);
-
-                let next = Box::new(hs::ExpectClientHello {
-                    config: self.config,
-                    transcript: HandshakeHashOrBuffer::Hash(self.transcript),
-                    previous_hello: Some(PreviousClientHello {
-                        suite: self.suite.common.suite,
-                    }),
-                    send_tickets: self.send_tickets,
-                    extra_exts: self.extra_exts,
-                });
-
-                return if early_data_requested {
-                    Ok(Box::new(ExpectAndSkipRejectedEarlyData {
-                        skip_data_left: skip_early_data,
-                        next,
-                    }))
-                } else {
-                    Ok(next)
-                };
-            };
-
-            let mut chosen_psk_index = None;
-            let mut resumedata = None;
-
-            if let Some(psk_offer) = &client_hello.preshared_key_offer {
-                // "A client MUST provide a "psk_key_exchange_modes" extension if it
-                //  offers a "pre_shared_key" extension. If clients offer
-                //  "pre_shared_key" without a "psk_key_exchange_modes" extension,
-                //  servers MUST abort the handshake." - RFC8446 4.2.9
-                if client_hello.preshared_key_modes.is_none() {
-                    return Err(cx.common.send_fatal_alert(
-                        AlertDescription::MissingExtension,
-                        PeerMisbehaved::MissingPskModesExtension,
-                    ));
-                }
-
-                if psk_offer.binders.is_empty() {
-                    return Err(cx.common.send_fatal_alert(
-                        AlertDescription::DecodeError,
-                        PeerMisbehaved::MissingBinderInPskExtension,
-                    ));
-                }
-
-                if psk_offer.binders.len() != psk_offer.identities.len() {
-                    return Err(cx.common.send_fatal_alert(
-                        AlertDescription::IllegalParameter,
-                        PeerMisbehaved::PskExtensionWithMismatchedIdsAndBinders,
-                    ));
-                }
-
-                let now = self.config.current_time()?;
-
-                // the numbers of identities and binders are equal, checked above
-                for (index, (psk_id, binder)) in
-                    (0u16..).zip(psk_offer.identities.iter().zip(&psk_offer.binders))
-                {
-                    let maybe_resume_data = self
-                        .attempt_tls13_ticket_decryption(&psk_id.identity.0)
-                        .map(|resumedata| {
-                            resumedata.set_freshness(psk_id.obfuscated_ticket_age, now)
-                        })
-                        .filter(|resumedata| {
-                            hs::can_resume(self.suite.into(), cx.data.sni.as_ref(), resumedata)
-                        });
-
-                    let Some(resume) = maybe_resume_data else {
-                        continue;
-                    };
-
-                    if !self.check_binder(self.suite, chm, &resume.master_secret.0, binder.as_ref())
-                    {
-                        return Err(cx.common.send_fatal_alert(
-                            AlertDescription::DecryptError,
-                            PeerMisbehaved::IncorrectBinder,
-                        ));
-                    }
-
-                    chosen_psk_index = Some(index);
-                    resumedata = Some(resume);
-                    break;
-                }
-            }
-
-            if client_hello
-                .preshared_key_modes
-                .as_ref()
-                .is_some_and(|offer| offer.psk_dhe)
-            {
-                // RFC 9149: if the client sent a ticket_request extension and the
-                // server has configured a max, honor the client's request.
-                self.send_tickets = if self.config.max_tls13_tickets > 0 {
-                    if let Some(req) = &client_hello.ticket_request {
-                        let requested = usize::from(if resumedata.is_some() {
-                            req.resumption_count
-                        } else {
-                            req.new_session_count
-                        });
-                        Ord::min(requested, self.config.max_tls13_tickets)
-                    } else {
-                        self.config.send_tls13_tickets
-                    }
-                } else {
-                    self.config.send_tls13_tickets
-                };
-            } else {
-                debug!("Client unwilling to resume, PSK_DHE_KE not offered");
-                self.send_tickets = 0;
-                chosen_psk_index = None;
-                resumedata = None;
-            }
-
-            if let Some(resume) = &resumedata {
-                cx.data.received_resumption_data = Some(resume.application_data.0.clone());
-                cx.common
-                    .peer_certificates
-                    .clone_from(&resume.client_cert_chain);
-            }
-
-            let full_handshake = resumedata.is_none();
-            self.transcript.add_message(chm);
-            let key_schedule = emit_server_hello(
-                &mut self.transcript,
-                &self.randoms,
-                self.suite,
-                cx,
-                &client_hello.session_id,
-                chosen_share_and_kxg,
-                chosen_psk_index,
-                resumedata.as_ref().map(|x| &x.master_secret.0[..]),
-                &self.config,
-            )?;
-            if self.previous_hello.is_none() {
-                emit_fake_ccs(cx.common);
-            }
-
-            if full_handshake {
-                cx.common.handshake_kind.get_or_insert(HandshakeKind::Full);
-            } else {
-                cx.common.handshake_kind = Some(HandshakeKind::Resumed);
-            }
-
-            let mut ocsp_response = server_key.get_ocsp();
-            let mut flight = HandshakeFlight::new(&mut self.transcript);
-            let doing_early_data = emit_encrypted_extensions(
-                &mut flight,
-                self.suite,
-                cx,
-                &mut ocsp_response,
-                server_key.available_trust_anchors(),
-                client_hello,
-                chosen_psk_index.zip(resumedata.as_ref()),
-                self.extra_exts,
-                &self.config,
-                self.send_tickets,
-            )?;
-
-            let doing_client_auth = if full_handshake {
-                let client_auth = emit_certificate_req_tls13(&mut flight, &self.config);
-
-                let mut payload =
-                    CertificatePayloadTls13::new(server_key.get_cert().iter(), ocsp_response);
-                // A resolver can only claim a match with a list that the client sent.
-                if client_hello.trust_anchors.is_some() && server_key.matches_trust_anchor() {
-                    payload.set_matches_trust_anchor();
-                }
-                if let Some(compressor) = cert_compressor {
-                    emit_compressed_certificate_tls13(
-                        &mut flight,
-                        &self.config,
-                        payload,
-                        compressor,
-                    );
-                } else {
-                    emit_certificate_tls13(&mut flight, payload);
-                }
-                emit_certificate_verify_tls13(
-                    &mut flight,
-                    cx.common,
-                    server_key.get_key(),
-                    &sigschemes_ext,
-                )?;
-                client_auth
-            } else {
-                false
-            };
-
-            // If we're not doing early data, then the next messages we receive
-            // are encrypted with the handshake keys.
-            match doing_early_data {
-                EarlyDataDecision::Disabled => {
-                    key_schedule.set_handshake_decrypter(None, cx.common);
-                    cx.data.early_data.reject();
-                }
-                EarlyDataDecision::RequestedButRejected => {
-                    debug!(
-                        "Client requested early_data, but not accepted: switching to handshake keys with trial decryption"
-                    );
-                    key_schedule.set_handshake_decrypter(
-                        Some(max_early_data_size(self.config.max_early_data_size)),
-                        cx.common,
-                    );
-                    cx.data.early_data.reject();
-                }
-                EarlyDataDecision::Accepted => {
-                    cx.data
-                        .early_data
-                        .accept(self.config.max_early_data_size as usize);
-                }
-            }
-
-            cx.common.check_aligned_handshake()?;
-            let key_schedule_traffic =
-                emit_finished_tls13(flight, &self.randoms, cx, key_schedule, &self.config);
-
-            if !doing_client_auth && self.config.send_half_rtt_data {
-                // Application data can be sent immediately after Finished, in one
-                // flight.  However, if client auth is enabled, we don't want to send
-                // application data to an unauthenticated peer.
-                cx.common.start_outgoing_traffic(&mut cx.sendable_plaintext);
-            }
-
-            if doing_client_auth {
-                if self.config.cert_decompressors.is_empty() {
-                    Ok(Box::new(ExpectCertificate {
-                        config: self.config,
-                        transcript: self.transcript,
-                        suite: self.suite,
-                        key_schedule: key_schedule_traffic,
-                        send_tickets: self.send_tickets,
-                        message_already_in_transcript: false,
-                    }))
-                } else {
-                    Ok(Box::new(ExpectCertificateOrCompressedCertificate {
-                        config: self.config,
-                        transcript: self.transcript,
-                        suite: self.suite,
-                        key_schedule: key_schedule_traffic,
-                        send_tickets: self.send_tickets,
-                    }))
-                }
-            } else if doing_early_data == EarlyDataDecision::Accepted && !cx.common.is_quic() {
-                // Not used for QUIC: RFC 9001 §8.3: Clients MUST NOT send the EndOfEarlyData
-                // message. A server MUST treat receipt of a CRYPTO frame in a 0-RTT packet as a
-                // connection error of type PROTOCOL_VIOLATION.
-                Ok(Box::new(ExpectEarlyData {
-                    config: self.config,
-                    transcript: self.transcript,
-                    suite: self.suite,
-                    key_schedule: key_schedule_traffic,
-                    send_tickets: self.send_tickets,
+            if client_hello.early_data_request.is_some() {
+                Ok(Box::new(ExpectAndSkipRejectedEarlyData {
+                    skip_data_left: skip_early_data,
+                    next,
                 }))
             } else {
-                Ok(Box::new(ExpectFinished {
-                    config: self.config,
-                    transcript: self.transcript,
-                    suite: self.suite,
-                    key_schedule: key_schedule_traffic,
-                    send_tickets: self.send_tickets,
-                }))
+                Ok(next)
             }
         }
+
+        /// The first offered PSK that can resume a session, with its index in the offer.
+        fn select_psk(
+            &self,
+            cx: &mut ServerContext<'_>,
+            chm: &Message<'_>,
+            client_hello: &ClientHelloPayload,
+        ) -> Result<Option<(u16, persist::ServerSessionValue)>, Error> {
+            let Some(psk_offer) = &client_hello.preshared_key_offer else {
+                return Ok(None);
+            };
+
+            // "A client MUST provide a "psk_key_exchange_modes" extension if it
+            //  offers a "pre_shared_key" extension. If clients offer
+            //  "pre_shared_key" without a "psk_key_exchange_modes" extension,
+            //  servers MUST abort the handshake." - RFC8446 4.2.9
+            if client_hello.preshared_key_modes.is_none() {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::MissingExtension,
+                    PeerMisbehaved::MissingPskModesExtension,
+                ));
+            }
+
+            if psk_offer.binders.is_empty() {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::DecodeError,
+                    PeerMisbehaved::MissingBinderInPskExtension,
+                ));
+            }
+
+            if psk_offer.binders.len() != psk_offer.identities.len() {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::IllegalParameter,
+                    PeerMisbehaved::PskExtensionWithMismatchedIdsAndBinders,
+                ));
+            }
+
+            let now = self.config.current_time()?;
+
+            // the numbers of identities and binders are equal, checked above
+            for (index, (psk_id, binder)) in
+                (0u16..).zip(psk_offer.identities.iter().zip(&psk_offer.binders))
+            {
+                let maybe_resume_data = self
+                    .attempt_tls13_ticket_decryption(&psk_id.identity.0)
+                    .map(|resumedata| resumedata.set_freshness(psk_id.obfuscated_ticket_age, now))
+                    .filter(|resumedata| {
+                        hs::can_resume(self.suite.into(), cx.data.sni.as_ref(), resumedata)
+                    });
+
+                let Some(resume) = maybe_resume_data else {
+                    continue;
+                };
+
+                if !self.check_binder(self.suite, chm, &resume.master_secret.0, binder.as_ref()) {
+                    return Err(cx.common.send_fatal_alert(
+                        AlertDescription::DecryptError,
+                        PeerMisbehaved::IncorrectBinder,
+                    ));
+                }
+
+                return Ok(Some((index, resume)));
+            }
+
+            Ok(None)
+        }
+
+        /// How many tickets to send to a client that can resume.
+        fn ticket_count(&self, client_hello: &ClientHelloPayload, resumed: bool) -> usize {
+            // RFC 9149: if the client sent a ticket_request extension and the
+            // server has configured a max, honor the client's request.
+            match &client_hello.ticket_request {
+                Some(request) if self.config.max_tls13_tickets > 0 => {
+                    let requested = usize::from(if resumed {
+                        request.resumption_count
+                    } else {
+                        request.new_session_count
+                    });
+                    Ord::min(requested, self.config.max_tls13_tickets)
+                }
+                _ => self.config.send_tls13_tickets,
+            }
+        }
+    }
+
+    fn apply_early_data_decision(
+        decision: &EarlyDataDecision,
+        key_schedule: &KeyScheduleHandshake,
+        cx: &mut ServerContext<'_>,
+        max_early_data: u32,
+    ) {
+        // If we're not doing early data, then the next messages we receive
+        // are encrypted with the handshake keys.
+        match decision {
+            EarlyDataDecision::Disabled => {
+                key_schedule.set_handshake_decrypter(None, cx.common);
+                cx.data.early_data.reject();
+            }
+            EarlyDataDecision::RequestedButRejected => {
+                debug!(
+                    "Client requested early_data, but not accepted: switching to handshake keys with trial decryption"
+                );
+                key_schedule
+                    .set_handshake_decrypter(Some(max_early_data_size(max_early_data)), cx.common);
+                cx.data.early_data.reject();
+            }
+            EarlyDataDecision::Accepted => {
+                cx.data.early_data.accept(max_early_data as usize);
+            }
+        }
+    }
+
+    /// The state that expects the client's next flight.
+    fn state_after_server_flight(
+        config: Arc<ServerConfig>,
+        transcript: HandshakeHash,
+        suite: &'static Tls13CipherSuite,
+        send_tickets: usize,
+        key_schedule: KeyScheduleTrafficWithClientFinishedPending,
+        doing_client_auth: bool,
+        expect_early_data: bool,
+    ) -> hs::NextState<'static> {
+        if doing_client_auth {
+            if config.cert_decompressors.is_empty() {
+                Box::new(ExpectCertificate {
+                    config,
+                    transcript,
+                    suite,
+                    key_schedule,
+                    send_tickets,
+                    message_already_in_transcript: false,
+                })
+            } else {
+                Box::new(ExpectCertificateOrCompressedCertificate {
+                    config,
+                    transcript,
+                    suite,
+                    key_schedule,
+                    send_tickets,
+                })
+            }
+        } else if expect_early_data {
+            Box::new(ExpectEarlyData {
+                config,
+                transcript,
+                suite,
+                key_schedule,
+                send_tickets,
+            })
+        } else {
+            Box::new(ExpectFinished {
+                config,
+                transcript,
+                suite,
+                key_schedule,
+                send_tickets,
+            })
+        }
+    }
+
+    /// Add the messages that authenticate the server to `flight`, for a full handshake.
+    ///
+    /// Returns whether a client certificate was requested.
+    fn emit_server_authentication(
+        flight: &mut HandshakeFlight<'_>,
+        common: &mut CommonState,
+        config: &ServerConfig,
+        server_key: &ActiveCertifiedKey<'_>,
+        ocsp_response: Option<&[u8]>,
+        client_hello: &ClientHelloPayload,
+        schemes: &[SignatureScheme],
+    ) -> Result<bool, Error> {
+        let client_auth = emit_certificate_req_tls13(flight, config);
+
+        let cert_compressor = client_hello
+            .certificate_compression_algorithms
+            .as_ref()
+            .and_then(|offered|
+                // prefer server order when choosing a compression: the client's
+                // extension here does not denote any preference.
+                config
+                    .cert_compressors
+                    .iter()
+                    .find(|compressor| offered.contains(&compressor.algorithm()))
+                    .copied());
+
+        let mut payload = CertificatePayloadTls13::new(server_key.get_cert().iter(), ocsp_response);
+        // A resolver can only claim a match with a list that the client sent.
+        if client_hello.trust_anchors.is_some() && server_key.matches_trust_anchor() {
+            payload.set_matches_trust_anchor();
+        }
+        if let Some(compressor) = cert_compressor {
+            emit_compressed_certificate_tls13(flight, config, payload, compressor);
+        } else {
+            emit_certificate_tls13(flight, payload);
+        }
+        emit_certificate_verify_tls13(flight, common, server_key.get_key(), schemes)?;
+        Ok(client_auth)
     }
 
     fn emit_server_hello(
