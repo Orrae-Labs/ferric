@@ -10,14 +10,14 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    target-branch: "develop-3.x"
+    target-branch: "main"
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
-    target-branch: "develop-3.x"
+    target-branch: "main"
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
-    target-branch: "develop-3.x"
+    target-branch: "main"

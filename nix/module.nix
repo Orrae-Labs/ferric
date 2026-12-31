@@ -2,7 +2,7 @@
 #
 # Importable as `inputs.ferric.nixosModules.default` (see flake.nix):
 #
-#   inputs.ferric.url = "github:Orrae-Labs/ferric/develop-3.x";
+#   inputs.ferric.url = "github:Orrae-Labs/ferric/main";
 #   modules = [ inputs.ferric.nixosModules.default ];
 #
 #   services.ferric = {

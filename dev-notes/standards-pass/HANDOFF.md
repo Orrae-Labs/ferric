@@ -6,11 +6,11 @@ Apply the user's Rust standards to the whole fork, not only to new lines (user i
 
 The pass itself only changes structure. Each behaviour bug it finds needs its own `fix:` commit with docs/, CHANGELOG.md and a test. Bugs with a security impact are fixed first and are not written down in the repository before the fix is pushed.
 
-## State on develop-3.x
+## State on main
 
 The fork was called Ferron until 2026-12-29. The names in this section are the new ones, but commits and tags from before the rename use the old names.
 
-| Step | Units | Commits | develop-3.x after |
+| Step | Units | Commits | main after |
 | --- | --- | --- | --- |
 | Pilot: ferric-fmt, ferric-tls-local, ferric-http-fcgi | 3 crates | 22 | 6b7dec9e |
 | Batch 1: small crates, entrypoint, config-ferricconf, http-ratelimit, http-abuseban, http-replace, http-response, tls-http | 14 | 167 | 5afd63ba |
@@ -62,7 +62,7 @@ After the workflow:
 2. Autosquash on `standards`. Reword with an `exec git commit --amend -F <file>` after each target. Every reworded message must keep the `Assisted-by: Claude:Opus-5.5` footer.
 3. Check that the tree is identical to the pre-squash tree, that every commit has the footer, and that no commit has a `Co-Authored-By` or `Claude-Session` trailer.
 4. Build `ferric`, run every check above on that exact tree, then run e2e.
-5. Fast-forward develop-3.x: `git push origin standards:develop-3.x` after confirming `origin/develop-3.x` is an ancestor. Never force-push it.
+5. Fast-forward main: `git push origin standards:main` after confirming `origin/main` is an ancestor. Never force-push it.
 6. Fix the batch's behaviour findings.
 
 ## Lessons from the reviewers

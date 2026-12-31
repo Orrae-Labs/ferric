@@ -2,7 +2,7 @@ name: Cross-platform compilation test (Ferric 3.x)
 
 on:
   push:
-    branches: ["develop-3.x"]
+    branches: ["main"]
     paths:
       - "Cargo.lock"
       - "Cargo.toml"
@@ -15,7 +15,7 @@ on:
       - "types/**"
       - ".github/workflows/crossplatform.yml"
   pull_request:
-    branches: ["develop-3.x"]
+    branches: ["main"]
     paths:
       - "Cargo.lock"
       - "Cargo.toml"

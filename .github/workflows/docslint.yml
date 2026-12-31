@@ -2,7 +2,7 @@ name: Lint documentation (Ferric 3.x)
 
 on:
   push:
-    branches: ["develop-3.x"]
+    branches: ["main"]
     paths:
       - "docs/**/*.md"
       - ".github/workflows/docslint.yml"
@@ -18,7 +18,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: develop-3.x
+          ref: main
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -45,5 +45,5 @@ jobs:
           if ! git diff --quiet docs; then
             git add docs
             git commit -m 'docs: fix lint errors and format the documentation [skip ci]'
-            git push origin develop-3.x
+            git push origin main
           fi

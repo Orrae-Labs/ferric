@@ -28,7 +28,7 @@ Each capability corresponds to a trait in `ferric-core` or a shared type in
 
 - Familiarity with Rust.
 - Rust toolchain from [rustup.rs](https://rustup.rs/).
-- A clone of Ferric for reference and for `cargo doc`: `git clone https://github.com/Orrae-Labs/ferric -b develop-3.x`.
+- A clone of Ferric for reference and for `cargo doc`: `git clone https://github.com/Orrae-Labs/ferric -b main`.
 - [Architecture](/docs/module-development/concepts/architecture), which explains how the server orders stages and manages runtimes.
 
 ## Where to go next

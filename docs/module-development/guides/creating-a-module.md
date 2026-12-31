@@ -22,8 +22,8 @@ edition = "2021"
 
 [dependencies]
 async-trait = "0.1"
-ferric-core = { git = "https://github.com/Orrae-Labs/ferric", branch = "develop-3.x" }
-ferric-http = { git = "https://github.com/Orrae-Labs/ferric", branch = "develop-3.x" }
+ferric-core = { git = "https://github.com/Orrae-Labs/ferric", branch = "main" }
+ferric-http = { git = "https://github.com/Orrae-Labs/ferric", branch = "main" }
 ```
 
 > [!tip]
@@ -138,7 +138,7 @@ Create a binary crate that depends on `ferric-entrypoint` and the module:
 
 ```toml
 [dependencies]
-ferric-entrypoint = { git = "https://github.com/Orrae-Labs/ferric", branch = "develop-3.x", features = ["profile-default"] }
+ferric-entrypoint = { git = "https://github.com/Orrae-Labs/ferric", branch = "main", features = ["profile-default"] }
 ferric-http-example = { path = "../ferric-http-example" }
 ```
 

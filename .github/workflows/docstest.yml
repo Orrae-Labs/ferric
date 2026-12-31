@@ -2,7 +2,7 @@ name: Test documentation (Ferric 3.x)
 
 on:
   push:
-    branches: ["develop-3.x"]
+    branches: ["main"]
     paths:
       - "Cargo.lock"
       - "Cargo.toml"
@@ -15,7 +15,7 @@ on:
       - "docstest/**"
       - ".github/workflows/docstest.yml"
   pull_request:
-    branches: ["develop-3.x"]
+    branches: ["main"]
     paths:
       - "Cargo.lock"
       - "Cargo.toml"
@@ -39,7 +39,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: develop-3.x
+          ref: main
           submodules: recursive
 
       - name: Install Rust

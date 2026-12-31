@@ -18,7 +18,7 @@ Before installing Ferric, check that you have:
 There is no published installer. Build it on Windows:
 
 ```powershell
-git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 git submodule update --init --recursive
 just build

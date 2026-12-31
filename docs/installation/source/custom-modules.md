@@ -33,7 +33,7 @@ edition = "2021"
 
 [dependencies]
 # Include the entrypoint. profile-default includes all standard modules.
-ferric-entrypoint = { git = "https://github.com/Orrae-Labs/ferric.git", branch = "develop-3.x", features = ["profile-default"] }
+ferric-entrypoint = { git = "https://github.com/Orrae-Labs/ferric.git", branch = "main", features = ["profile-default"] }
 
 # Add your custom Ferric module
 ferric-http-custom = { git = "https://git.example.com/ferric-http-custom.git" }
@@ -72,7 +72,7 @@ To build a custom binary with only FIPS-approved cryptography, enable the `fips`
 
 ```toml
 [dependencies]
-ferric-entrypoint = { git = "https://github.com/Orrae-Labs/ferric.git", branch = "develop-3.x", features = ["profile-default", "fips"] }
+ferric-entrypoint = { git = "https://github.com/Orrae-Labs/ferric.git", branch = "main", features = ["profile-default", "fips"] }
 ```
 
 A FIPS build restricts cryptography to FIPS-approved algorithms:
@@ -112,7 +112,7 @@ This creates `target/release/my-custom-ferric`, or `target/x86_64-unknown-linux-
 ### 2. Clone the stock Ferric source
 
 ```bash
-git clone https://github.com/Orrae-Labs/ferric -b develop-3.x ferric-stock
+git clone https://github.com/Orrae-Labs/ferric -b main ferric-stock
 cd ferric-stock
 ```
 

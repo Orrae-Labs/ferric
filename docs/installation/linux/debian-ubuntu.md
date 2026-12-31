@@ -12,7 +12,7 @@ There are no published packages of Ferric. Build one from the source code first.
 This needs Git, Rust, [`just`](https://just.systems/) and Docker:
 
 ```bash
-git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 git submodule update --init --recursive
 just build

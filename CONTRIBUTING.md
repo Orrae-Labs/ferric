@@ -21,7 +21,7 @@ Contributions are welcome across:
 ## Development setup
 
 1. Fork the repository and clone your fork.
-2. Create a branch from `develop-3.x` (this is the default development branch for Ferric 3 work; CI workflows filter on it and the 3.x docs site syncs from it).
+2. Create a branch from `main` (this is the default development branch for Ferric 3 work; CI workflows filter on it and the 3.x docs site syncs from it).
 3. Make your changes in focused commits.
 
 ## Repository layout
@@ -137,7 +137,7 @@ For other guidelines for writing documentation, see [docs/README.md](./docs/READ
 
 ## Pull request guidelines
 
-- Open pull requests against `develop-3.x` by default.
+- Open pull requests against `main` by default.
 - Use a clear title and description explaining:
   - what changed
   - why it changed

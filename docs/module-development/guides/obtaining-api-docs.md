@@ -3,12 +3,12 @@ title: "Obtaining the module API docs"
 description: "How to generate and read Ferric 3 module API docs from the 3.x branch."
 ---
 
-Ferric does not publish its internal API docs on docs.rs for every commit. Generate them locally from the `develop-3.x` branch.
+Ferric does not publish its internal API docs on docs.rs for every commit. Generate them locally from the `main` branch.
 
 ## Clone Ferric
 
 ```bash
-git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 ```
 
@@ -50,9 +50,9 @@ Domain crates:
 
 User docs live in `docs/` in the Ferric repository, and the sidebar is `docs/links.json`. Read them on GitHub or locally:
 
-- `https://github.com/Orrae-Labs/ferric/blob/develop-3.x/docs/module-development/` (this section)
-- `https://github.com/Orrae-Labs/ferric/blob/develop-3.x/docs/configuration/` (directive reference)
+- `https://github.com/Orrae-Labs/ferric/blob/main/docs/module-development/` (this section)
+- `https://github.com/Orrae-Labs/ferric/blob/main/docs/configuration/` (directive reference)
 
 ## Keeping docs in sync
 
-When the Ferric API changes, regenerate the docs and update the branch reference in `Cargo.toml`. The reference `branch = "develop-3.x"` always tracks the latest development API.
+When the Ferric API changes, regenerate the docs and update the branch reference in `Cargo.toml`. The reference `branch = "main"` always tracks the latest development API.

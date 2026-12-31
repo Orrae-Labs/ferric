@@ -11,7 +11,7 @@ The Ferron project maintains a repository of runnable example modules. Each crat
 - Branch: `main`
 - Workspace: `members = ["modules/*"]` and `exclude = ["e2e", "fixture"]`.
 
-The example modules are made for Ferron 3. To build them with Ferric, change `ferron` to `ferric` in the names of the dependencies and imports, and use `https://github.com/Orrae-Labs/ferric` with the branch `develop-3.x`.
+The example modules are made for Ferron 3. To build them with Ferric, change `ferron` to `ferric` in the names of the dependencies and imports, and use `https://github.com/Orrae-Labs/ferric` with the branch `main`.
 
 Clone and build:
 
@@ -50,7 +50,7 @@ cargo run -p ferric-example-fixture -- directives | jq .
 The fixture `Cargo.toml` depends on `ferric-entrypoint` through git:
 
 ```toml
-ferric-entrypoint = { git = "https://github.com/Orrae-Labs/ferric", branch = "develop-3.x", features = ["profile-default"] }
+ferric-entrypoint = { git = "https://github.com/Orrae-Labs/ferric", branch = "main", features = ["profile-default"] }
 ```
 
 When the example repository lives inside the upstream checkout for local development, the parent `Cargo.toml` patches git dependencies to the local path, so builds work offline.

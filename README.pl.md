@@ -53,7 +53,7 @@ Nie ma gotowych pakietów. Zbuduj pakiet ze źródła, zobacz instrukcje (po ang
 ## Kompilacja ze źródła
 
 ```sh
-git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 git submodule update --init --recursive
 cargo build --workspace

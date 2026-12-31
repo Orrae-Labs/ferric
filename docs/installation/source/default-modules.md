@@ -12,10 +12,10 @@ Build Ferric 3 from source with the default module set.
 
 ## Building from source
 
-Clone the Ferric repository and check out the `develop-3.x` branch:
+Clone the Ferric repository and check out the `main` branch:
 
 ```sh
-git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 ```
 

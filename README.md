@@ -53,7 +53,7 @@ There are no published packages. Build one from the source code: see the guides 
 ## Building from source
 
 ```sh
-git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 git submodule update --init --recursive
 cargo build --workspace

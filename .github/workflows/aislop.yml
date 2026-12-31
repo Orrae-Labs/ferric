@@ -2,7 +2,7 @@ name: Scan for AI slop
 
 on:
   push:
-    branches: ["develop-3.x"]
+    branches: ["main"]
     paths:
       - "Cargo.lock"
       - "Cargo.toml"
@@ -14,7 +14,7 @@ on:
       - "utils/**"
       - ".github/workflows/aislop.yml"
   pull_request:
-    branches: ["develop-3.x"]
+    branches: ["main"]
     paths:
       - "Cargo.lock"
       - "Cargo.toml"

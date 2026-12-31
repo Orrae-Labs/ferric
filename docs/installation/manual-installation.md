@@ -14,7 +14,7 @@ You can also run Ferric from an archive on Windows, macOS, Linux, and FreeBSD. T
 ## Building the archive
 
 ```sh
-git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+git clone https://github.com/Orrae-Labs/ferric -b main
 cd ferric
 git submodule update --init --recursive
 just build

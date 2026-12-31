@@ -2,7 +2,7 @@ name: Rust (Ferric 3.x)
 
 on:
   push:
-    branches: ["develop-3.x"]
+    branches: ["main"]
     paths:
       - "Cargo.lock"
       - "Cargo.toml"
@@ -14,7 +14,7 @@ on:
       - "utils/**"
       - ".github/workflows/rust.yml"
   pull_request:
-    branches: ["develop-3.x"]
+    branches: ["main"]
     paths:
       - "Cargo.lock"
       - "Cargo.toml"
@@ -80,7 +80,7 @@ jobs:
         run: cargo clippy --fix --allow-dirty --workspace -- -D warnings
 
       - name: Commit fixed Rust code
-        if: "!cancelled() && github.ref_name == 'develop-3.x'"
+        if: "!cancelled() && github.ref_name == 'main'"
         shell: bash
         run: |
           git config --local user.name "github-actions[bot]"
@@ -88,7 +88,7 @@ jobs:
           if ! git diff --quiet; then
             git add .
             git commit -m 'fix: fix lint errors and format the code [skip ci]'
-            git push origin develop-3.x
+            git push origin main
           fi
 
   depcheck:
