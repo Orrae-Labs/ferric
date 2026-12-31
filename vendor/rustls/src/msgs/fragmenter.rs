@@ -116,12 +116,12 @@ mod tests {
     fn msg_eq(
         m: &OutboundPlainMessage<'_>,
         total_len: usize,
-        typ: &ContentType,
-        version: &ProtocolVersion,
+        typ: ContentType,
+        version: ProtocolVersion,
         bytes: &[u8],
     ) {
-        assert_eq!(&m.typ, typ);
-        assert_eq!(&m.version, version);
+        assert_eq!(m.typ, typ);
+        assert_eq!(m.version, version);
         assert_eq!(m.payload.to_vec(), bytes);
 
         let buf = m.to_unencrypted_opaque().encode();
@@ -147,8 +147,8 @@ mod tests {
         msg_eq(
             &q[0],
             32,
-            &typ,
-            &version,
+            typ,
+            version,
             &[
                 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
                 24, 25, 26, 27,
@@ -157,8 +157,8 @@ mod tests {
         msg_eq(
             &q[1],
             32,
-            &typ,
-            &version,
+            typ,
+            version,
             &[
                 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
                 49, 50, 51, 52, 53, 54,
@@ -167,8 +167,8 @@ mod tests {
         msg_eq(
             &q[2],
             20,
-            &typ,
-            &version,
+            typ,
+            version,
             &[55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69],
         );
     }
@@ -188,8 +188,8 @@ mod tests {
         msg_eq(
             &q[0],
             PACKET_OVERHEAD + 8,
-            &ContentType::Handshake,
-            &ProtocolVersion::TLSv1_2,
+            ContentType::Handshake,
+            ProtocolVersion::TLSv1_2,
             b"\x01\x02\x03\x04\x05\x06\x07\x08",
         );
     }
@@ -211,17 +211,17 @@ mod tests {
         msg_eq(
             &fragments[0],
             37,
-            &typ,
-            &version,
+            typ,
+            version,
             b"aaaaaaaabbbbbbbbbbbbcccccccccccc",
         );
         msg_eq(
             &fragments[1],
             37,
-            &typ,
-            &version,
+            typ,
+            version,
             b"ccccccccccccccccccccdddddddddddd",
         );
-        msg_eq(&fragments[2], 13, &typ, &version, b"dddddddd");
+        msg_eq(&fragments[2], 13, typ, version, b"dddddddd");
     }
 }

@@ -1475,7 +1475,7 @@ pub(crate) struct HelloRetryRequest {
 
 impl Codec<'_> for HelloRetryRequest {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        self.payload_encode(bytes, Encoding::Standard);
+        self.payload_encode(bytes, &Encoding::Standard);
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
@@ -1497,7 +1497,7 @@ impl Codec<'_> for HelloRetryRequest {
 }
 
 impl HelloRetryRequest {
-    fn payload_encode(&self, bytes: &mut Vec<u8>, purpose: Encoding) {
+    fn payload_encode(&self, bytes: &mut Vec<u8>, purpose: &Encoding) {
         self.legacy_version.encode(bytes);
         HELLO_RETRY_REQUEST_RANDOM.encode(bytes);
         self.session_id.encode(bytes);
@@ -1550,7 +1550,7 @@ pub(crate) struct ServerHelloPayload {
 
 impl Codec<'_> for ServerHelloPayload {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        self.payload_encode(bytes, Encoding::Standard);
+        self.payload_encode(bytes, &Encoding::Standard);
     }
 
     // minus version and random, which have already been read.
@@ -1586,7 +1586,7 @@ impl Codec<'_> for ServerHelloPayload {
 }
 
 impl ServerHelloPayload {
-    fn payload_encode(&self, bytes: &mut Vec<u8>, encoding: Encoding) {
+    fn payload_encode(&self, bytes: &mut Vec<u8>, encoding: &Encoding) {
         debug_assert!(
             !matches!(encoding, Encoding::EchConfirmation),
             "we cannot compute an ECH confirmation on a received ServerHello"
@@ -2266,7 +2266,7 @@ pub struct HandshakeMessagePayload<'a>(pub(crate) HandshakePayload<'a>);
 
 impl<'a> Codec<'a> for HandshakeMessagePayload<'a> {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        self.payload_encode(bytes, Encoding::Standard);
+        self.payload_encode(bytes, &Encoding::Standard);
     }
 
     fn read(r: &mut Reader<'a>) -> Result<Self, InvalidMessage> {
@@ -2370,7 +2370,7 @@ impl<'a> HandshakeMessagePayload<'a> {
         })
     }
 
-    pub(crate) fn payload_encode(&self, bytes: &mut Vec<u8>, encoding: Encoding) {
+    pub(crate) fn payload_encode(&self, bytes: &mut Vec<u8>, encoding: &Encoding) {
         // output type, length, and encoded payload
         self.0.wire_handshake_type().encode(bytes);
 

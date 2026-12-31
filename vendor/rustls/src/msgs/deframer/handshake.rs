@@ -63,7 +63,7 @@ impl HandshakeDeframer {
 
         // otherwise, we can expect `msg` to contain a handshake header introducing
         // a new message (and perhaps several of them.)
-        for span in DissectHandshakeIter::new(msg, containing_buffer) {
+        for span in DissectHandshakeIter::new(msg.version, msg.payload, containing_buffer) {
             self.spans.push(span);
         }
     }
@@ -196,13 +196,11 @@ impl HandshakeDeframer {
         first.bounds.end += len;
 
         // finally, attempt to re-dissect `first`
-        let msg = InboundPlainMessage {
-            typ: ContentType::Handshake,
-            version: first.version,
-            payload: delocator.slice_from_range(&first.bounds),
-        };
+        let payload = delocator.slice_from_range(&first.bounds);
+        let locator = delocator.locator();
+        let spans = DissectHandshakeIter::new(first.version, payload, &locator);
 
-        for (i, span) in DissectHandshakeIter::new(msg, &delocator.locator()).enumerate() {
+        for (i, span) in spans.enumerate() {
             self.spans.insert(index + i, span);
         }
     }
@@ -239,10 +237,14 @@ struct DissectHandshakeIter<'a, 'b> {
 }
 
 impl<'a, 'b> DissectHandshakeIter<'a, 'b> {
-    const fn new(msg: InboundPlainMessage<'b>, containing_buffer: &'a Locator) -> Self {
+    const fn new(
+        version: ProtocolVersion,
+        payload: &'b [u8],
+        containing_buffer: &'a Locator,
+    ) -> Self {
         Self {
-            version: msg.version,
-            payload: msg.payload,
+            version,
+            payload,
             containing_buffer,
         }
     }

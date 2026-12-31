@@ -24,7 +24,7 @@ impl HashAlgorithm {
     ///
     /// This returns `None` for some hash algorithms, so the caller
     /// should be prepared to do the computation themselves in this case.
-    pub(crate) fn hash_for_empty_input(&self) -> Option<hash::Output> {
+    pub(crate) fn hash_for_empty_input(self) -> Option<hash::Output> {
         match self {
             Self::SHA256 => Some(hash::Output::new(
                 b"\xe3\xb0\xc4\x42\x98\xfc\x1c\x14\
@@ -137,7 +137,7 @@ impl ExtensionType {
     /// See [draft-ietf-esni-18 §5](https://datatracker.ietf.org/doc/html/draft-ietf-tls-esni-18#section-5)
     /// and [draft-ietf-esni-18 §10.5](https://datatracker.ietf.org/doc/html/draft-ietf-tls-esni-18#section-10.5)
     /// for more information.
-    pub(crate) const fn ech_compress(&self) -> bool {
+    pub(crate) const fn ech_compress(self) -> bool {
         // We match which extensions we will compress with BoringSSL and Go's stdlib.
         matches!(
             self,
@@ -366,7 +366,7 @@ enum_builder! {
 
 impl HpkeAead {
     /// Returns the length of the tag for the AEAD algorithm, or none if the AEAD is `EXPORT_ONLY`.
-    pub(crate) const fn tag_len(&self) -> Option<usize> {
+    pub(crate) const fn tag_len(self) -> Option<usize> {
         match self {
             // See RFC 9180 Section 7.3, column `Nt`, the length in bytes of the authentication tag
             // for the algorithm.

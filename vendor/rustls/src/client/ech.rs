@@ -790,7 +790,7 @@ impl EchState {
 
     fn ech_conf_message(hmp: HandshakeMessagePayload<'_>) -> Message<'_> {
         let mut hmp_encoded = Vec::new();
-        hmp.payload_encode(&mut hmp_encoded, Encoding::EchConfirmation);
+        hmp.payload_encode(&mut hmp_encoded, &Encoding::EchConfirmation);
         Message {
             version: ProtocolVersion::TLSv1_3,
             payload: MessagePayload::Handshake {
