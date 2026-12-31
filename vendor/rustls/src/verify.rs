@@ -212,8 +212,8 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
     /// the implementer to handle invalid data. It is recommended that the implementer returns
     /// an [`InvalidCertificate`] error with the [`BadEncoding`] variant when these cases are encountered.
     ///
-    /// [InvalidCertificate]: Error#variant.InvalidCertificate
-    /// [BadEncoding]: crate::CertificateError#variant.BadEncoding
+    /// [`InvalidCertificate`]: Error#variant.InvalidCertificate
+    /// [`BadEncoding`]: crate::CertificateError#variant.BadEncoding
     ///
     /// # Errors
     /// Returns the reason the client certificate chain is not accepted.
@@ -280,8 +280,7 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
 
 /// Turns off client authentication.
 ///
-/// In contrast to using
-/// `WebPkiClientVerifier::builder(roots).allow_unauthenticated().build()`, the `NoClientAuth`
+/// In contrast to a `WebPkiClientVerifier` with `allow_unauthenticated()`, the `NoClientAuth`
 /// `ClientCertVerifier` will not offer client authentication at all, vs offering but not
 /// requiring it.
 #[derive(Debug)]

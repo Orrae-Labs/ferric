@@ -20,7 +20,7 @@ pub struct Tls13CipherSuite {
     /// [`crypto::tls13::HkdfUsingHmac`].
     pub hkdf_provider: &'static dyn crypto::tls13::Hkdf,
 
-    /// How to produce a [`MessageDecrypter`] or [`MessageEncrypter`]
+    /// How to produce a `MessageDecrypter` or `MessageEncrypter`
     /// from raw key material.
     ///
     /// [MessageDecrypter]: crate::crypto::cipher::MessageDecrypter
