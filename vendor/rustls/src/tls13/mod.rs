@@ -57,7 +57,7 @@ impl Tls13CipherSuite {
         common.fips()
             && hkdf_provider.fips()
             && aead_alg.fips()
-            && quic.map(|q| q.fips()).unwrap_or(true)
+            && quic.map(super::quic::Algorithm::fips).unwrap_or(true)
     }
 
     /// Returns a `quic::Suite` for the ciphersuite, if supported.

@@ -99,7 +99,7 @@ impl ClientAuthDetails {
         let acceptable_issuers = canames
             .unwrap_or_default()
             .iter()
-            .map(|p| p.as_ref())
+            .map(std::convert::AsRef::as_ref)
             .collect::<Vec<&[u8]>>();
 
         if let Some(certkey) = resolver.resolve(&acceptable_issuers, sigschemes) {

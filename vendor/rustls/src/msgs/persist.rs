@@ -394,7 +394,7 @@ impl ServerSessionValue {
         age_obfuscation_offset: u32,
     ) -> Self {
         Self {
-            sni: sni.map(|dns| dns.to_owned()),
+            sni: sni.map(pki_types::DnsName::to_owned),
             version: v,
             cipher_suite: cs,
             master_secret: Zeroizing::new(PayloadU8::new(ms.to_vec())),

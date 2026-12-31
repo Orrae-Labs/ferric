@@ -763,7 +763,7 @@ impl ClientExtensionsInput<'_> {
             protocols,
         } = self;
         ClientExtensionsInput {
-            transport_parameters: transport_parameters.map(|x| x.into_owned()),
+            transport_parameters: transport_parameters.map(TransportParameters::into_owned),
             protocols,
         }
     }
@@ -972,7 +972,7 @@ impl ClientExtensions<'_> {
             contiguous_extensions,
         } = self;
         ClientExtensions {
-            server_name: server_name.map(|x| x.into_owned()),
+            server_name: server_name.map(ServerNamePayload::into_owned),
             certificate_status_request,
             named_groups,
             ec_point_formats,
@@ -990,10 +990,11 @@ impl ClientExtensions<'_> {
             certificate_authority_names,
             trust_anchors,
             key_shares,
-            transport_parameters: transport_parameters.map(|x| x.into_owned()),
+            transport_parameters: transport_parameters.map(super::base::Payload::into_owned),
             ticket_request,
             renegotiation_info,
-            transport_parameters_draft: transport_parameters_draft.map(|x| x.into_owned()),
+            transport_parameters_draft: transport_parameters_draft
+                .map(super::base::Payload::into_owned),
             encrypted_client_hello,
             encrypted_client_hello_outer,
             order_seed,
@@ -1224,8 +1225,9 @@ impl ServerExtensions<'_> {
             extended_master_secret_ack,
             certificate_status_request_ack,
             selected_version,
-            transport_parameters: transport_parameters.map(|x| x.into_owned()),
-            transport_parameters_draft: transport_parameters_draft.map(|x| x.into_owned()),
+            transport_parameters: transport_parameters.map(super::base::Payload::into_owned),
+            transport_parameters_draft: transport_parameters_draft
+                .map(super::base::Payload::into_owned),
             early_data_ack,
             ticket_request,
             available_trust_anchors,
@@ -1420,7 +1422,7 @@ impl HelloRetryRequestExtensions<'_> {
             key_share,
             cookie,
             supported_versions,
-            encrypted_client_hello: encrypted_client_hello.map(|x| x.into_owned()),
+            encrypted_client_hello: encrypted_client_hello.map(super::base::Payload::into_owned),
             order,
         }
     }
@@ -1610,7 +1612,12 @@ pub(crate) struct CertificateChain<'a>(pub(crate) Vec<CertificateDer<'a>>);
 
 impl CertificateChain<'_> {
     pub(crate) fn into_owned(self) -> CertificateChain<'static> {
-        CertificateChain(self.0.into_iter().map(|c| c.into_owned()).collect())
+        CertificateChain(
+            self.0
+                .into_iter()
+                .map(pki_types::CertificateDer::into_owned)
+                .collect(),
+        )
     }
 }
 
@@ -1660,7 +1667,7 @@ extension_struct! {
 impl CertificateExtensions<'_> {
     fn into_owned(self) -> CertificateExtensions<'static> {
         CertificateExtensions {
-            status: self.status.map(|s| s.into_owned()),
+            status: self.status.map(CertificateStatus::into_owned),
             matches_trust_anchor: self.matches_trust_anchor,
         }
     }
@@ -1955,7 +1962,7 @@ impl Codec<'_> for CertificateRequestExtensions {
         if out
             .signature_algorithms
             .as_ref()
-            .map(|algs| algs.is_empty())
+            .map(std::vec::Vec::is_empty)
             .unwrap_or_default()
         {
             return Err(InvalidMessage::NoSignatureSchemes);
@@ -2462,7 +2469,7 @@ impl EchConfigContents {
     /// Returns true if there is more than one extension of a given
     /// type.
     pub(crate) fn has_duplicate_extension(&self) -> bool {
-        has_duplicates::<_, _, u16>(self.extensions.iter().map(|ext| ext.ext_type()))
+        has_duplicates::<_, _, u16>(self.extensions.iter().map(EchConfigExtension::ext_type))
     }
 
     /// Returns true if there is at least one mandatory unsupported extension.

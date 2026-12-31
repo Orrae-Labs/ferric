@@ -213,7 +213,9 @@ impl CryptoProvider {
             secure_random,
             key_provider,
         } = self;
-        cipher_suites.iter().all(|cs| cs.fips())
+        cipher_suites
+            .iter()
+            .all(super::suites::SupportedCipherSuite::fips)
             && kx_groups.iter().all(|kx| kx.fips())
             && signature_verification_algorithms.fips()
             && secure_random.fips()

@@ -75,7 +75,7 @@ impl HandshakeDeframer {
 
     /// Do we have a message ready? ie, would `iter().next()` return `Some`?
     pub(crate) fn has_message_ready(&self) -> bool {
-        self.spans.first().map_or(false, |span| span.is_complete())
+        self.spans.first().map_or(false, FragmentSpan::is_complete)
     }
 
     /// Do we have any message data, partial or otherwise?

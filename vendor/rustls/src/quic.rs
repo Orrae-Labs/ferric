@@ -361,7 +361,7 @@ mod connection {
                 .quic
                 .params
                 .as_ref()
-                .map(|v| v.as_ref())
+                .map(std::convert::AsRef::as_ref)
         }
 
         /// Compute the keys for encrypting/decrypting 0-RTT packets, if available
