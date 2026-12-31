@@ -24,7 +24,7 @@ pub use account::{
 mod types;
 pub use types::{
     AuthorizationStatus, AuthorizedIdentifier, CertificateIdentifier, ChallengeType, Error,
-    Identifier, NewAccount, NewOrder, OrderStatus, Problem, RenewalInfo, Subproblem,
+    Identifier, NewAccount, NewOrder, OrderStatus, Problem, RenewalInfo, ResponseFault, Subproblem,
     SuggestedWindow,
 };
 
@@ -65,12 +65,12 @@ impl<C: Connect + Clone + Send + Sync + 'static> HttpClient for HyperClient<C, F
         Box::pin(async move {
             let (parts, body) = response
                 .await
-                .map_err(|error| Error::Other(Box::new(error)))?
+                .map_err(|error| Error::Transport(Box::new(error)))?
                 .into_parts();
             let body = body
                 .collect()
                 .await
-                .map_err(|error| Error::Other(Box::new(error)))?;
+                .map_err(|error| Error::Transport(Box::new(error)))?;
             Ok(Response::from_parts(parts, body.to_bytes()))
         })
     }

@@ -672,9 +672,9 @@ impl OrderRequest<'_> {
 /// servers use several problem types to refuse a predecessor.
 fn may_be_about_predecessor(error: &instant_acme::Error) -> bool {
     match error {
-        // The server has no renewal information, or its response does not name
-        // the predecessor.
-        instant_acme::Error::Unsupported(_) | instant_acme::Error::Other(_) => true,
+        instant_acme::Error::NoRenewalInformation
+        | instant_acme::Error::ReplacesNotReflected
+        | instant_acme::Error::Transport(_) => true,
         instant_acme::Error::Api(problem) => !matches!(
             problem.r#type.as_deref(),
             Some(
@@ -686,11 +686,11 @@ fn may_be_about_predecessor(error: &instant_acme::Error) -> bool {
             )
         ),
         instant_acme::Error::Crypto
-        | instant_acme::Error::KeyRejected
-        | instant_acme::Error::Http(_)
+        | instant_acme::Error::AccountKey
+        | instant_acme::Error::Request(_)
         | instant_acme::Error::Json(_)
-        | instant_acme::Error::Timeout(_)
-        | instant_acme::Error::Str(_) => false,
+        | instant_acme::Error::Timeout
+        | instant_acme::Error::Response(_) => false,
     }
 }
 

@@ -15,7 +15,9 @@ use rustls_pki_types::PrivatePkcs8KeyDer;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::types::{CertificateIdentifier, NewAccount, NewOrder, Problem, RenewalInfo};
+use crate::types::{
+    CertificateIdentifier, NewAccount, NewOrder, Problem, RenewalInfo, ResponseFault,
+};
 use crate::{CRATE_USER_AGENT, Error, HttpClient, nonce_from_response, retry_after};
 
 mod jose;
@@ -54,7 +56,7 @@ impl Account {
     /// certificate in its response, and when the response has no order URL.
     pub async fn new_order(&self, order: &NewOrder<'_>) -> Result<Order, Error> {
         if order.replaces.is_some() && self.inner.client.directory.renewal_info.is_none() {
-            return Err(Error::Unsupported("ACME renewal information (ARI)"));
+            return Err(Error::NoRenewalInformation);
         }
 
         let response = self
@@ -69,19 +71,12 @@ impl Account {
 
         // RFC 9773 section 5: a server that accepts `replaces` has it in its response.
         if order.replaces.is_some() && order.replaces != state.replaces {
-            return Err(Error::Other(
-                format!(
-                    "replaces field mismatch: expected {expected:?}, found {found:?}",
-                    expected = order.replaces,
-                    found = state.replaces,
-                )
-                .into(),
-            ));
+            return Err(Error::ReplacesNotReflected);
         }
 
         Ok(Order::new(
             Arc::clone(&self.inner),
-            url.ok_or("no order URL found")?,
+            url.ok_or(ResponseFault::NoOrderUrl)?,
             nonce,
             state,
         ))
@@ -108,7 +103,7 @@ impl Account {
         let body = Problem::from_response(response)?;
         String::from_utf8(body.to_vec())
             .map(OptionalAlternate::Available)
-            .map_err(|_| "unable to decode certificate as UTF-8".into())
+            .map_err(|_| ResponseFault::CertificateNotUtf8.into())
     }
 
     /// Fetches the renewal information of a certificate (RFC 9773 section 4), with the delay
@@ -123,7 +118,7 @@ impl Account {
         certificate_id: &CertificateIdentifier,
     ) -> Result<(RenewalInfo, Duration), Error> {
         let Some(renewal_info_url) = self.inner.client.directory.renewal_info.as_deref() else {
-            return Err(Error::Unsupported("ACME renewal information (ARI)"));
+            return Err(Error::NoRenewalInformation);
         };
 
         // A plain GET: this resource needs no nonce and no signature.
@@ -135,7 +130,7 @@ impl Account {
 
         let response = self.inner.client.http.request(request).await?;
         let Some(retry_after) = retry_after(&response) else {
-            return Err(Error::Str("missing Retry-After header"));
+            return Err(ResponseFault::NoRetryAfter.into());
         };
 
         let delay = retry_after
@@ -239,10 +234,10 @@ impl Client {
         let response = self.http.request(request).await?;
         // RFC 8555 section 7.2: the response has a fresh nonce and should have status 200.
         if response.status() != StatusCode::OK {
-            return Err("error response from newNonce resource".into());
+            return Err(ResponseFault::NonceRefused.into());
         }
 
-        nonce_from_response(&response).ok_or_else(|| "no nonce found in newNonce response".into())
+        nonce_from_response(&response).ok_or_else(|| ResponseFault::NoNonce.into())
     }
 }
 
@@ -447,7 +442,7 @@ impl AccountBuilder {
 
         let url = location(&response);
         Problem::from_response(response)?;
-        let id = url.ok_or("failed to get account URL")?;
+        let id = url.ok_or(ResponseFault::NoAccountUrl)?;
         let credentials = AccountCredentials {
             id: id.clone(),
             key_pkcs8,
@@ -478,7 +473,7 @@ impl Key {
     fn from_pkcs8_der(pkcs8: &PrivatePkcs8KeyDer<'_>) -> Result<Self, Error> {
         let pair =
             EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.secret_pkcs8_der())
-                .map_err(|_| Error::KeyRejected)?;
+                .map_err(|_| Error::AccountKey)?;
         let jwk = Jwk::new(&pair)?;
         let thumbprint = BASE64_URL_SAFE_NO_PAD.encode(jwk.thumbprint_sha256()?);
         Ok(Self {

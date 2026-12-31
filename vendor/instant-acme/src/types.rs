@@ -1,6 +1,5 @@
 use std::fmt::{self, Write};
 use std::net::IpAddr;
-use std::time::Instant;
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use bytes::Bytes;
@@ -18,27 +17,44 @@ pub enum Error {
     Api(#[from] Problem),
     #[error("cryptographic operation failed")]
     Crypto,
-    #[error("invalid key bytes")]
-    KeyRejected,
-    #[error("HTTP request failure: {0}")]
-    Http(#[from] http::Error),
+    #[error("the ACME account key is not an ECDSA P-256 private key in PKCS#8")]
+    AccountKey,
+    #[error("invalid request to the ACME server: {0}")]
+    Request(#[from] http::Error),
+    #[error("request to the ACME server failed: {0}")]
+    Transport(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
     #[error("failed to (de)serialize JSON: {0}")]
     Json(#[from] serde_json::Error),
-    /// The order did not change in time. The instant is when the server suggests to ask again.
     #[error("timed out waiting for an order update")]
-    Timeout(Option<Instant>),
-    #[error("ACME server does not support: {0}")]
-    Unsupported(&'static str),
-    #[error(transparent)]
-    Other(Box<dyn std::error::Error + Send + Sync + 'static>),
-    #[error("missing data: {0}")]
-    Str(&'static str),
+    Timeout,
+    #[error("the ACME server has no renewal information (ARI)")]
+    NoRenewalInformation,
+    /// RFC 9773 section 5: a server that accepts `replaces` has it in its response.
+    #[error("the order does not name the certificate that it replaces")]
+    ReplacesNotReflected,
+    #[error("unexpected response of the ACME server: {0}")]
+    Response(#[from] ResponseFault),
 }
 
-impl From<&'static str> for Error {
-    fn from(s: &'static str) -> Self {
-        Self::Str(s)
-    }
+/// What is wrong with a response that is not a problem document.
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum ResponseFault {
+    #[error("the newNonce request failed")]
+    NonceRefused,
+    #[error("the response has no nonce")]
+    NoNonce,
+    #[error("the response has no account URL")]
+    NoAccountUrl,
+    #[error("the response has no order URL")]
+    NoOrderUrl,
+    #[error("the order has no certificate URL")]
+    NoCertificateUrl,
+    #[error("the order is invalid")]
+    OrderInvalid,
+    #[error("the response has no Retry-After header")]
+    NoRetryAfter,
+    #[error("the certificate is not UTF-8")]
+    CertificateNotUtf8,
 }
 
 /// A problem document (RFC 7807) of the ACME server (RFC 8555 section 6.7).

@@ -12,7 +12,7 @@ use super::AccountInner;
 use super::jose::Empty;
 use crate::types::{
     AuthorizationStatus, AuthorizedIdentifier, CertificateIdentifier, ChallengeType, Identifier,
-    OrderStatus, Problem,
+    OrderStatus, Problem, ResponseFault,
 };
 use crate::{Error, nonce_from_response, retry_after};
 
@@ -86,28 +86,10 @@ impl Order {
         Ok(())
     }
 
-    /// Fetches the certificate of the order, or `None` while the order is being processed.
-    async fn certificate(
-        &mut self,
-        format: CertificateFormat,
-    ) -> Result<Option<IssuedCertificate>, Error> {
-        if self.state.status == OrderStatus::Processing {
-            self.refresh().await?;
-        }
-
-        if let Some(error) = &self.state.error {
-            return Err(Error::Api(error.clone()));
-        }
-        match self.state.status {
-            OrderStatus::Processing => return Ok(None),
-            OrderStatus::Valid => {}
-            OrderStatus::Pending | OrderStatus::Ready | OrderStatus::Invalid => {
-                return Err(Error::Str("invalid order state"));
-            }
-        }
-
+    /// Fetches the certificate of the order, which is `valid`.
+    async fn download(&mut self, format: CertificateFormat) -> Result<IssuedCertificate, Error> {
         let Some(certificate_url) = &self.state.certificate else {
-            return Err(Error::Str("no certificate URL found"));
+            return Err(ResponseFault::NoCertificateUrl.into());
         };
 
         let response = self
@@ -124,11 +106,11 @@ impl Order {
         let optional_alternate =
             link::find(response.headers(), OPTIONAL_ALTERNATE, certificate_url);
         let body = Problem::from_response(response)?;
-        Ok(Some(IssuedCertificate {
+        Ok(IssuedCertificate {
             chain: String::from_utf8(body.to_vec())
-                .map_err(|_| "unable to decode certificate as UTF-8")?,
+                .map_err(|_| ResponseFault::CertificateNotUtf8)?,
             optional_alternate,
-        }))
+        })
     }
 
     /// Polls the order until it is `ready` or `invalid`, and returns that status.
@@ -179,12 +161,8 @@ impl Order {
                 return Err(Error::Api(error.clone()));
             }
             match state.status {
-                OrderStatus::Valid | OrderStatus::Invalid => {
-                    return self
-                        .certificate(format)
-                        .await?
-                        .ok_or(Error::Str("no certificates received from ACME CA"));
-                }
+                OrderStatus::Valid => return self.download(format).await,
+                OrderStatus::Invalid => return Err(ResponseFault::OrderInvalid.into()),
                 OrderStatus::Pending | OrderStatus::Ready | OrderStatus::Processing => {}
             }
         }
@@ -526,7 +504,7 @@ impl RetryState {
         if let Some(delay) = after.and_then(|after| after.duration_since(SystemTime::now()).ok()) {
             let next = Instant::now() + delay;
             if next > self.deadline {
-                return ControlFlow::Break(Error::Timeout(Some(next)));
+                return ControlFlow::Break(Error::Timeout);
             }
             sleep(delay).await;
             return ControlFlow::Continue(());
@@ -535,7 +513,7 @@ impl RetryState {
         sleep(self.delay).await;
         self.delay = self.delay.saturating_mul(self.backoff);
         if Instant::now() + self.delay > self.deadline {
-            ControlFlow::Break(Error::Timeout(None))
+            ControlFlow::Break(Error::Timeout)
         } else {
             ControlFlow::Continue(())
         }
