@@ -1381,7 +1381,13 @@ impl ExpectFinished {
 
         let stateless = config.ticketer.enabled();
         let (ticket, lifetime) = if stateless {
-            let Some(ticket) = config.ticketer.encrypt(&plain) else {
+            // The length of a ticket has two bytes. The state has the certificates of the client,
+            // so it can be longer.
+            let Some(ticket) = config
+                .ticketer
+                .encrypt(&plain)
+                .filter(|ticket| u16::try_from(ticket.len()).is_ok())
+            else {
                 return Ok(());
             };
             (ticket, config.ticketer.lifetime())

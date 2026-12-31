@@ -29,6 +29,13 @@ use crate::msgs::persist;
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::KeyScheduleEarly;
 
+/// The longest cookie that we send back.
+///
+/// The extensions of a `ClientHello` have at most 65535 bytes. With Encrypted Client Hello, the
+/// cookie and the session ticket can be in there twice, next to large key shares. RFC 8446
+/// section 4.2.2 only sets the limit of the extension itself.
+pub(super) const MAX_COOKIE_LEN: usize = 8 * 1024;
+
 pub(super) type NextState<'a> = Box<dyn State<ClientConnectionData> + 'a>;
 pub(super) type NextStateOrError<'a> = Result<NextState<'a>, Error>;
 pub(super) type ClientContext<'a> = crate::common_state::Context<'a, ClientConnectionData>;
@@ -767,6 +774,18 @@ impl ExpectServerHelloOrHelloRetryRequest {
                     PeerMisbehaved::IllegalHelloRetryRequestWithEmptyCookie,
                 )
             });
+        }
+
+        // Or has a cookie that takes too much of the second `ClientHello`.
+        if hrr
+            .cookie
+            .as_ref()
+            .is_some_and(|cookie| cookie.0.len() > MAX_COOKIE_LEN)
+        {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::HandshakeFailure,
+                Error::General("the cookie of the retry request is too long".into()),
+            ));
         }
 
         // Or asks us to change nothing.

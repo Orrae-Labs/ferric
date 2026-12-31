@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use pki_types::{CertificateDer, ServerName};
 
-use crate::client::{ClientConfig, ClientConnection, KeyShareSelection};
+use crate::client::{ClientConfig, ClientConnection, KeyShareSelection, hs, tls13};
 use crate::crypto::CryptoProvider;
 use crate::enums::{AlertDescription, CipherSuite, ContentType, ProtocolVersion, SignatureScheme};
 use crate::msgs::base::PayloadU16;
@@ -32,6 +32,7 @@ mod tests {
     use crate::msgs::message::PlainMessage;
     use crate::pki_types::pem::PemObject;
     use crate::pki_types::{PrivateKeyDer, UnixTime};
+    use crate::server::ProducesTickets;
     use crate::sign::CertifiedKey;
     use crate::tls13::key_schedule::{derive_traffic_iv, derive_traffic_key};
     use crate::verify::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -234,10 +235,11 @@ mod tests {
         conn: &mut ConnectionCommon<D>,
         mut records: &[u8],
     ) -> (Result<(), Error>, Vec<u8>) {
-        while !records.is_empty() {
+        let mut result = Ok(());
+        while !records.is_empty() && result.is_ok() {
             conn.read_tls(&mut records).unwrap();
+            result = conn.process_new_packets().map(|_| ());
         }
-        let result = conn.process_new_packets().map(|_| ());
         (result, sent_by(conn))
     }
 
@@ -245,19 +247,7 @@ mod tests {
     /// for a retry, resumes the session, and the client closes before the next message.
     #[test]
     fn client_does_not_use_a_nonce_again_after_a_retry() {
-        let key =
-            PrivateKeyDer::from_pem_slice(include_bytes!("../testdata/test-ca/rsa-2048/end.key"))
-                .unwrap();
-        let cert = vec![
-            CertificateDer::from(&include_bytes!("../testdata/test-ca/rsa-2048/end.der")[..]),
-            CertificateDer::from(&include_bytes!("../testdata/test-ca/rsa-2048/inter.der")[..]),
-        ];
-        let mut server_config = ServerConfig::builder_with_provider(x25519_provider().into())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(cert, key)
-            .unwrap();
+        let mut server_config = x25519_server_config();
         server_config.max_early_data_size = 1024;
         let server_config = Arc::new(server_config);
 
@@ -279,15 +269,7 @@ mod tests {
         // the first connection gets a ticket
         let mut client = ClientConnection::new(client_config.clone(), name.clone()).unwrap();
         let mut server = ServerConnection::new(server_config.clone()).unwrap();
-        let mut to_server = sent_by(&mut client);
-        while !to_server.is_empty() {
-            let (result, to_client) = receive(&mut server, &to_server);
-            result.unwrap();
-            let (result, answer) = receive(&mut client, &to_client);
-            result.unwrap();
-            to_server = answer;
-        }
-        assert!(!client.is_handshaking());
+        finish_handshake(&mut client, &mut server);
 
         let mut client = ClientConnection::new(client_config, name).unwrap();
         assert!(client.early_data().is_some());
@@ -355,6 +337,116 @@ mod tests {
             );
             assert_eq!(result.is_ok(), accepted, "{len} bytes");
         }
+    }
+
+    #[test]
+    fn client_refuses_a_cookie_that_is_too_long() {
+        for (len, accepted) in [(hs::MAX_COOKIE_LEN, true), (hs::MAX_COOKIE_LEN + 1, false)] {
+            let config = ClientConfig::builder_with_provider(x25519_provider().into())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots())
+                .with_no_client_auth();
+            let mut client =
+                ClientConnection::new(config.into(), ServerName::try_from("localhost").unwrap())
+                    .unwrap();
+            let hello = sent_by(&mut client);
+            let retry = Message {
+                version: ProtocolVersion::TLSv1_3,
+                payload: MessagePayload::handshake(HandshakeMessagePayload(
+                    HandshakePayload::HelloRetryRequest(HelloRetryRequest {
+                        cipher_suite: CipherSuite::TLS13_AES_128_GCM_SHA256,
+                        legacy_version: ProtocolVersion::TLSv1_2,
+                        session_id: server_hello(&hello).session_id,
+                        extensions: HelloRetryRequestExtensions {
+                            cookie: Some(PayloadU16::new(vec![1; len])),
+                            supported_versions: Some(ProtocolVersion::TLSv1_3),
+                            ..HelloRetryRequestExtensions::default()
+                        },
+                    }),
+                )),
+            };
+            let (result, answer) = receive(&mut client, &retry.into_wire_bytes());
+            assert_eq!(result.is_ok(), accepted, "{result:?}");
+            assert_eq!(answer.len() > len, accepted);
+        }
+    }
+
+    /// Makes tickets of this many bytes, which it cannot decrypt.
+    #[derive(Debug)]
+    struct TicketsOfLength(usize);
+
+    impl ProducesTickets for TicketsOfLength {
+        fn enabled(&self) -> bool {
+            true
+        }
+
+        fn lifetime(&self) -> u32 {
+            60
+        }
+
+        fn encrypt(&self, _plain: &[u8]) -> Option<Vec<u8>> {
+            Some(vec![0; self.0])
+        }
+
+        fn decrypt(&self, _cipher: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[test]
+    fn long_session_tickets_are_not_sent_or_kept() {
+        for (len, is_sent, is_kept) in [
+            (tls13::MAX_TICKET_LEN, true, true),
+            (tls13::MAX_TICKET_LEN + 1, true, false),
+            (usize::from(u16::MAX) + 1, false, false),
+        ] {
+            let mut server_config = x25519_server_config();
+            server_config.ticketer = Arc::new(TicketsOfLength(len));
+            let mut server = ServerConnection::new(server_config.into()).unwrap();
+            let client_config: Arc<ClientConfig> =
+                ClientConfig::builder_with_provider(x25519_provider().into())
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_root_certificates(roots())
+                    .with_no_client_auth()
+                    .into();
+            let name = ServerName::try_from("localhost").unwrap();
+            let mut client = ClientConnection::new(client_config.clone(), name.clone()).unwrap();
+            finish_handshake(&mut client, &mut server);
+            assert_eq!(client.tls13_tickets_received() > 0, is_sent, "{len} bytes");
+
+            let mut next = ClientConnection::new(client_config, name).unwrap();
+            assert_eq!(sent_by(&mut next).len() > len, is_kept, "{len} bytes");
+        }
+    }
+
+    fn finish_handshake(client: &mut ClientConnection, server: &mut ServerConnection) {
+        let mut to_server = sent_by(client);
+        while !to_server.is_empty() {
+            let (result, to_client) = receive(server, &to_server);
+            result.unwrap();
+            let (result, answer) = receive(client, &to_client);
+            result.unwrap();
+            to_server = answer;
+        }
+        assert!(!client.is_handshaking());
+    }
+
+    fn x25519_server_config() -> ServerConfig {
+        let key =
+            PrivateKeyDer::from_pem_slice(include_bytes!("../testdata/test-ca/rsa-2048/end.key"))
+                .unwrap();
+        let cert = vec![
+            CertificateDer::from(&include_bytes!("../testdata/test-ca/rsa-2048/end.der")[..]),
+            CertificateDer::from(&include_bytes!("../testdata/test-ca/rsa-2048/inter.der")[..]),
+        ];
+        ServerConfig::builder_with_provider(x25519_provider().into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(cert, key)
+            .unwrap()
     }
 
     fn sent_by<D: SideData>(conn: &mut ConnectionCommon<D>) -> Vec<u8> {

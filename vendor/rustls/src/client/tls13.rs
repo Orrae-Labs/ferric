@@ -58,6 +58,9 @@ static DISALLOWED_TLS13_EXTS: &[ExtensionType] = &[
     ExtensionType::ExtendedMasterSecret,
 ];
 
+/// The longest session ticket that we keep, see [`hs::MAX_COOKIE_LEN`].
+pub(super) const MAX_TICKET_LEN: usize = 16 * 1024;
+
 /// `early_data_key_schedule` is `Some` if we sent the
 /// "`early_data`" extension to the server.
 #[expect(
@@ -1581,6 +1584,13 @@ impl ExpectTraffic {
         nst: &NewSessionTicketPayloadTls13,
     ) -> Result<(), Error> {
         cx.common.tls13_tickets_received = cx.common.tls13_tickets_received.saturating_add(1);
+
+        // A longer ticket might not fit into the next `ClientHello`, and a
+        // client may ignore a ticket.
+        if nst.ticket.0.len() > MAX_TICKET_LEN {
+            debug!("Ignoring a session ticket of {} bytes", nst.ticket.0.len());
+            return Ok(());
+        }
 
         let secret = self.resumption.derive_ticket_psk(&nst.nonce.0);
 

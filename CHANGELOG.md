@@ -181,6 +181,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Clear error for a certificate revocation list with the wrong kind of key**: the TLS library reported an unspecified error when the signature algorithm of a list did not match the key of its issuer.
 - **No TLS alert after a connection was closed**: after Ferric closed a connection, a broken record from the peer made it send one more alert, which RFC 8446 does not allow.
 - **The TLS library reports settings that it cannot use**: a protocol name for ALPN that is empty or longer than 255 bytes, and an encryption suite that cannot encrypt, gave a broken message or a panic.
+- **Long cookies and session tickets do not break the TLS handshake**: a server could send so long a cookie in a retry request, or so long a session ticket, that the next message of the client had a wrong length. Ferric refuses cookies over 8 KiB as a client, and does not keep tickets over 16 KiB.
 - **TLS exporters refuse labels that are too long**: a label of 250 bytes or more gave wrong keying material without an error.
 - **HPKE contexts stop before they use a nonce again**: the limit on the number of messages of one context, about 4 billion, was never applied. Encrypted Client Hello uses HPKE.
 - **Copies of TLS secrets are wiped from memory**: some temporary copies of traffic secrets and of the key for session tickets stayed in memory after use.
