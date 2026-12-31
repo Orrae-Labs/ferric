@@ -652,7 +652,7 @@ impl Codec<'_> for PskKeyExchangeModes {
                 PskKeyExchangeMode::PSK_DHE_KE => psk_dhe = true,
                 PskKeyExchangeMode::PSK_KE => psk = true,
                 _ => continue,
-            };
+            }
         }
 
         Ok(Self { psk_dhe, psk })

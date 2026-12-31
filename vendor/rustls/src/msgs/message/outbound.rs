@@ -277,7 +277,7 @@ pub(crate) fn read_opaque_message_header(
             return Err(MessageError::UnknownProtocolVersion);
         }
         _ => {}
-    };
+    }
 
     let len = u16::read(r).map_err(|_| MessageError::TooShortForHeader)?;
 

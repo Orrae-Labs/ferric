@@ -417,7 +417,7 @@ pub(super) fn fill_in_psk_binder(
             debug_assert_eq!(binders[0].as_ref().len(), real_binder.as_ref().len());
             binders[0] = PresharedKeyBinder::from(real_binder.as_ref().to_vec());
         }
-    };
+    }
 
     key_schedule
 }

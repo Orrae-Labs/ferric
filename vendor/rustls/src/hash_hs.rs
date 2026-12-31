@@ -27,7 +27,7 @@ impl HandshakeHashBuffer {
             MessagePayload::Handshake { encoded, .. } => self.add_raw(encoded.bytes()),
             MessagePayload::HandshakeFlight(payload) => self.add_raw(payload.bytes()),
             _ => {}
-        };
+        }
     }
 
     /// Hash or buffer a byte slice.

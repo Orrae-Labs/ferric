@@ -633,7 +633,7 @@ impl<Data> ConnectionCommon<Data> {
                 let _ignored = self.write_tls(io);
                 let _ignored = io.flush();
                 return Err(io::Error::new(io::ErrorKind::InvalidData, e));
-            };
+            }
 
             // If we want to read, but are WouldBlocked by the underlying IO, *and*
             // have no desire to write; that is everything.
@@ -990,7 +990,7 @@ impl<Data> ConnectionCore<Data> {
                 _ => {
                     self.seen_consecutive_empty_fragments = 0;
                 }
-            };
+            }
 
             buffer_progress.add_processed(processed);
 

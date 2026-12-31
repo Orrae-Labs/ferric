@@ -597,7 +597,7 @@ fn can_detect_truncation_of_all_tls13_handshake_payloads() {
                 | (HandshakeType::Finished, _)
                 | (HandshakeType::Unknown(_), _) => continue,
                 _ => {}
-            };
+            }
 
             assert!(
                 HandshakeMessagePayload::read_version(

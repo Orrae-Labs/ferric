@@ -46,7 +46,7 @@ impl RootCertStore {
                     debug!("certificate parsing failed: {err:?}");
                     invalid_count += 1;
                 }
-            };
+            }
         }
 
         debug!(

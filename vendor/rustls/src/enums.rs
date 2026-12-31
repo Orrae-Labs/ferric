@@ -564,7 +564,7 @@ impl SignatureScheme {
             | HashAlgorithm::SHA1
             | HashAlgorithm::SHA224 => return false,
             _ => (),
-        };
+        }
 
         // RSA-PKCS1 is also disallowed for TLS1.3, see the section beginning
         // "RSASSA-PKCS1-v1_5 algorithms:" in RFC8446 section 4.2.3.

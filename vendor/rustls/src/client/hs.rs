@@ -167,7 +167,7 @@ fn emit_client_hello_for_retry(
         Some(TransportParameters::Quic(v)) => exts.transport_parameters = Some(v),
         Some(TransportParameters::QuicDraft(v)) => exts.transport_parameters_draft = Some(v),
         None => {}
-    };
+    }
 
     if let Some(cas_extension) = config.verifier.root_hint_subjects() {
         exts.certificate_authority_names = Some(cas_extension.to_owned());
