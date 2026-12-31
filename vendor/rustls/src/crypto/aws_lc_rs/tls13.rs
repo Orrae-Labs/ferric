@@ -1,4 +1,3 @@
-use alloc::boxed::Box;
 
 use aws_lc_rs::hkdf::KeyType;
 use aws_lc_rs::{aead, hkdf, hmac};

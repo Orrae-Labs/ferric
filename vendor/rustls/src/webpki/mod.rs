@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 use core::fmt;
 
 use pki_types::CertificateRevocationListDer;
@@ -7,8 +6,7 @@ use webpki::{CertRevocationList, InvalidNameContext, OwnedCertRevocationList};
 use crate::error::{
     CertRevocationListError, CertificateError, Error, ExtendedKeyPurpose, OtherError,
 };
-#[cfg(feature = "std")]
-use crate::sync::Arc;
+use std::sync::Arc;
 
 mod anchors;
 mod client_verifier;
@@ -53,7 +51,6 @@ impl fmt::Display for VerifierBuilderError {
     }
 }
 
-#[cfg(feature = "std")]
 impl std::error::Error for VerifierBuilderError {}
 
 fn pki_error(error: webpki::Error) -> Error {
@@ -137,7 +134,6 @@ fn pki_error(error: webpki::Error) -> Error {
         }
 
         _ => CertificateError::Other(OtherError(
-            #[cfg(feature = "std")]
             Arc::new(error),
         ))
         .into(),
@@ -175,7 +171,6 @@ fn crl_error(e: webpki::Error) -> CertRevocationListError {
         UnsupportedRevocationReason => CertRevocationListError::UnsupportedRevocationReason,
 
         _ => CertRevocationListError::Other(OtherError(
-            #[cfg(feature = "std")]
             Arc::new(e),
         )),
     }
@@ -192,7 +187,6 @@ fn parse_crls(
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
 
     use super::*;
 

@@ -1,5 +1,3 @@
-use alloc::format;
-use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
 
@@ -7,7 +5,7 @@ use crate::client::EchMode;
 use crate::crypto::CryptoProvider;
 use crate::error::Error;
 use crate::msgs::handshake::ALL_KEY_EXCHANGE_ALGORITHMS;
-use crate::sync::Arc;
+use std::sync::Arc;
 use crate::time_provider::TimeProvider;
 use crate::versions;
 #[cfg(doc)]
@@ -239,7 +237,7 @@ impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
                 continue;
             }
             let suite_name = cs.common().suite;
-            return Err(Error::General(alloc::format!(
+            return Err(Error::General(format!(
                 "Ciphersuite {suite_name:?} requires {cs_kx:?} key exchange, but no {cs_kx:?}-compatible \
                 key exchange groups were present in `CryptoProvider`'s `kx_groups` field",
             )));

@@ -1,8 +1,9 @@
-use alloc::collections::VecDeque;
+use std::collections::VecDeque;
 use core::borrow::Borrow;
 use core::hash::Hash;
 
-use crate::hash_map::{Entry, HashMap};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 /// A HashMap-alike, which never gets larger than a specified
 /// capacity, and evicts the oldest insertion to maintain this.
@@ -122,7 +123,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::prelude::v1::*;
 
     type Test = super::LimitedCache<String, usize>;
 

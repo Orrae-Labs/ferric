@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::{fmt, mem};
@@ -7,7 +6,6 @@ use pki_types::{ServerName, UnixTime};
 
 use super::handy::NoClientSessionStorage;
 use super::hs::{self, ClientHelloInput};
-#[cfg(feature = "std")]
 use crate::WantsVerifier;
 use crate::builder::ConfigBuilder;
 use crate::client::{EchMode, EchStatus};
@@ -17,13 +15,12 @@ use crate::crypto::{CryptoProvider, SupportedKxGroup};
 use crate::enums::{CipherSuite, ProtocolVersion, SignatureScheme};
 use crate::error::Error;
 use crate::kernel::KernelConnection;
-use crate::log::trace;
+use log::trace;
 use crate::msgs::enums::NamedGroup;
 use crate::msgs::handshake::{ClientExtensionsInput, TrustAnchorId};
 use crate::msgs::persist;
 use crate::suites::{ExtractedSecrets, SupportedCipherSuite};
-use crate::sync::Arc;
-#[cfg(feature = "std")]
+use std::sync::Arc;
 use crate::time_provider::DefaultTimeProvider;
 use crate::time_provider::TimeProvider;
 use crate::unbuffered::{EncryptError, TransmitTlsData};
@@ -324,7 +321,6 @@ impl ClientConfig {
     /// and safe protocol version defaults.
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
-    #[cfg(feature = "std")]
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
     pub fn builder() -> ConfigBuilder<Self, WantsVerifier> {
         #[allow(deprecated)]
@@ -343,7 +339,6 @@ impl ClientConfig {
     ///   the crate features and process default.
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
-    #[cfg(feature = "std")]
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
     pub fn builder_with_protocol_versions(
         versions: &[&'static versions::SupportedProtocolVersion],
@@ -366,7 +361,6 @@ impl ClientConfig {
     /// version is not supported by the provider's ciphersuites.
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
-    #[cfg(feature = "std")]
     pub fn builder_with_provider(
         provider: Arc<CryptoProvider>,
     ) -> ConfigBuilder<Self, WantsVersions> {
@@ -378,8 +372,6 @@ impl ClientConfig {
         }
     }
     /// Create a builder for a client configuration with no default implementation details.
-    ///
-    /// This API must be used by `no_std` users.
     ///
     /// You must provide a specific [`TimeProvider`].
     ///
@@ -635,7 +627,6 @@ impl Resumption {
     ///
     /// This is the default `Resumption` choice, and enables resuming a TLS 1.2 session with
     /// a session id or RFC 5077 ticket.
-    #[cfg(feature = "std")]
     pub fn in_memory_sessions(num: usize) -> Self {
         Self {
             store: Arc::new(super::handy::ClientSessionMemoryCache::new(num)),
@@ -675,13 +666,7 @@ impl Default for Resumption {
     /// Create an in-memory session store resumption with up to 256 server names, allowing
     /// a TLS 1.2 session to resume with a session id or RFC 5077 ticket.
     fn default() -> Self {
-        #[cfg(feature = "std")]
-        let ret = Self::in_memory_sessions(256);
-
-        #[cfg(not(feature = "std"))]
-        let ret = Self::disabled();
-
-        ret
+        Self::in_memory_sessions(256)
     }
 }
 
@@ -705,7 +690,7 @@ pub enum Tls12Resumption {
 pub(super) mod danger {
     use super::ClientConfig;
     use super::verify::ServerCertVerifier;
-    use crate::sync::Arc;
+    use std::sync::Arc;
 
     /// Accessor for dangerous configuration options.
     #[derive(Debug)]
@@ -749,7 +734,6 @@ impl EarlyData {
         matches!(self.state, EarlyDataState::Ready | EarlyDataState::Accepted)
     }
 
-    #[cfg(feature = "std")]
     fn is_accepted(&self) -> bool {
         matches!(
             self.state,
@@ -800,9 +784,7 @@ impl EarlyData {
     }
 }
 
-#[cfg(feature = "std")]
 mod connection {
-    use alloc::vec::Vec;
     use core::fmt;
     use core::ops::{Deref, DerefMut};
     use std::io;
@@ -816,7 +798,7 @@ mod connection {
     use crate::conn::{ConnectionCommon, ConnectionCore};
     use crate::error::Error;
     use crate::suites::ExtractedSecrets;
-    use crate::sync::Arc;
+    use std::sync::Arc;
 
     /// Stub that implements io::Write and dispatches to `write_early_data`.
     pub struct WriteEarlyData<'a> {
@@ -1020,7 +1002,6 @@ mod connection {
         }
     }
 }
-#[cfg(feature = "std")]
 pub use connection::{ClientConnection, WriteEarlyData};
 
 impl ConnectionCore<ClientConnectionData> {
@@ -1049,7 +1030,6 @@ impl ConnectionCore<ClientConnectionData> {
         Ok(Self::new(state, data, common_state))
     }
 
-    #[cfg(feature = "std")]
     pub(crate) fn is_early_data_accepted(&self) -> bool {
         self.data.early_data.is_accepted()
     }
@@ -1223,7 +1203,6 @@ impl fmt::Display for EarlyDataError {
     }
 }
 
-#[cfg(feature = "std")]
 impl std::error::Error for EarlyDataError {}
 
 /// The answer of a server to the trust anchors that the client requested.

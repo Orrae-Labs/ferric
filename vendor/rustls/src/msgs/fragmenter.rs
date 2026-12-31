@@ -104,8 +104,6 @@ impl ExactSizeIterator for Chunker<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::prelude::v1::*;
-    use std::vec;
 
     use super::{MessageFragmenter, PACKET_OVERHEAD};
     use crate::enums::{ContentType, ProtocolVersion};

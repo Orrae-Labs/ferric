@@ -1,5 +1,3 @@
-use alloc::boxed::Box;
-use alloc::vec::Vec;
 
 use zeroize::Zeroize;
 
@@ -264,7 +262,6 @@ pub struct OutputLengthError;
 
 #[cfg(test)]
 mod tests {
-    use std::prelude::v1::*;
 
     use super::{Hkdf, HkdfUsingHmac, expand};
     use crate::crypto::aws_lc_rs::hmac;

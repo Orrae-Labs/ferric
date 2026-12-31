@@ -1,7 +1,4 @@
-use alloc::boxed::Box;
-use alloc::collections::VecDeque;
-use alloc::vec::Vec;
-#[cfg(feature = "std")]
+use std::collections::VecDeque;
 use core::fmt::Debug;
 
 /// This module contains optional APIs for implementing QUIC TLS.
@@ -15,9 +12,7 @@ use crate::tls13::key_schedule::{
     hkdf_expand_label, hkdf_expand_label_aead_key, hkdf_expand_label_block,
 };
 
-#[cfg(feature = "std")]
 mod connection {
-    use alloc::vec::Vec;
     use core::fmt::{self, Debug};
     use core::ops::{Deref, DerefMut};
 
@@ -36,7 +31,7 @@ mod connection {
     };
     use crate::msgs::message::InboundPlainMessage;
     use crate::server::{ServerConfig, ServerConnectionData};
-    use crate::sync::Arc;
+    use std::sync::Arc;
     use crate::vecbuf::ChunkVecBuffer;
 
     /// A QUIC client or server connection.
@@ -490,7 +485,6 @@ mod connection {
     }
 }
 
-#[cfg(feature = "std")]
 pub use connection::{ClientConnection, Connection, ConnectionCommon, ServerConnection};
 
 #[derive(Default)]
@@ -503,12 +497,10 @@ pub(crate) struct Quic {
     pub(crate) hs_secrets: Option<Secrets>,
     pub(crate) traffic_secrets: Option<Secrets>,
     /// Whether keys derived from traffic_secrets have been passed to the QUIC implementation
-    #[cfg(feature = "std")]
     pub(crate) returned_traffic_keys: bool,
     pub(crate) version: Version,
 }
 
-#[cfg(feature = "std")]
 impl Quic {
     pub(crate) fn write_hs(&mut self, buf: &mut Vec<u8>) -> Option<KeyChange> {
         while let Some((_, msg)) = self.hs_queue.pop_front() {
@@ -1077,7 +1069,6 @@ pub enum Space {
 
 #[cfg(test)]
 mod tests {
-    use std::prelude::v1::*;
 
     use super::PacketKey;
     use crate::quic::HeaderProtectionKey;

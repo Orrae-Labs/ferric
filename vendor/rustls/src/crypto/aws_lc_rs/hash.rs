@@ -1,4 +1,3 @@
-use alloc::boxed::Box;
 
 use aws_lc_rs::digest;
 use crate::crypto;

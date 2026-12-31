@@ -1,4 +1,3 @@
-use alloc::boxed::Box;
 use core::fmt;
 
 use aws_lc_rs::agreement;
@@ -155,7 +154,6 @@ impl ActiveKeyExchange for KeyExchange {
 
 #[cfg(test)]
 mod tests {
-    use std::format;
 
     #[test]
     fn kxgroup_fmt_yields_name() {

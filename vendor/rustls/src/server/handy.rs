@@ -1,8 +1,7 @@
-use alloc::vec::Vec;
 use core::fmt::Debug;
 
 use crate::server::ClientHello;
-use crate::sync::Arc;
+use std::sync::Arc;
 use crate::{server, sign};
 
 /// Something which never stores sessions.
@@ -24,13 +23,11 @@ impl server::StoresServerSessions for NoServerSessionStorage {
     }
 }
 
-#[cfg(any(feature = "std", feature = "hashbrown"))]
 mod cache {
-    use alloc::vec::Vec;
     use core::fmt::{Debug, Formatter};
 
     use crate::lock::Mutex;
-    use crate::sync::Arc;
+    use std::sync::Arc;
     use crate::{limited_cache, server};
 
     /// An implementer of `StoresServerSessions` that stores everything
@@ -44,22 +41,12 @@ mod cache {
         /// Make a new ServerSessionMemoryCache.  `size` is the maximum
         /// number of stored sessions, and may be rounded-up for
         /// efficiency.
-        #[cfg(feature = "std")]
         pub fn new(size: usize) -> Arc<Self> {
             Arc::new(Self {
                 cache: Mutex::new(limited_cache::LimitedCache::new(size)),
             })
         }
 
-        /// Make a new ServerSessionMemoryCache.  `size` is the maximum
-        /// number of stored sessions, and may be rounded-up for
-        /// efficiency.
-        #[cfg(not(feature = "std"))]
-        pub fn new<M: crate::lock::MakeMutex>(size: usize) -> Arc<Self> {
-            Arc::new(Self {
-                cache: Mutex::new::<M>(limited_cache::LimitedCache::new(size)),
-            })
-        }
     }
 
     impl server::StoresServerSessions for ServerSessionMemoryCache {
@@ -97,7 +84,6 @@ mod cache {
 
     #[cfg(test)]
     mod tests {
-        use std::vec;
 
         use super::*;
         use crate::server::StoresServerSessions;
@@ -157,7 +143,6 @@ mod cache {
     }
 }
 
-#[cfg(any(feature = "std", feature = "hashbrown"))]
 pub use cache::ServerSessionMemoryCache;
 
 /// Something which never produces tickets.
@@ -203,17 +188,15 @@ impl server::ResolvesServerCert for AlwaysResolvesServerRawPublicKeys {
     }
 }
 
-#[cfg(any(feature = "std", feature = "hashbrown"))]
 mod sni_resolver {
-    use alloc::string::{String, ToString};
     use core::fmt::Debug;
 
     use pki_types::{DnsName, ServerName};
 
     use crate::error::Error;
-    use crate::hash_map::HashMap;
+    use std::collections::HashMap;
     use crate::server::ClientHello;
-    use crate::sync::Arc;
+    use std::sync::Arc;
     use crate::webpki::{ParsedCertificate, verify_server_name};
     use crate::{server, sign};
 
@@ -327,12 +310,10 @@ mod sni_resolver {
     }
 }
 
-#[cfg(any(feature = "std", feature = "hashbrown"))]
 pub use sni_resolver::ResolvesServerCertUsingSni;
 
 #[cfg(test)]
 mod tests {
-    use std::vec;
 
     use super::*;
     use crate::server::{ProducesTickets, StoresServerSessions};

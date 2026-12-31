@@ -1,9 +1,4 @@
-use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
-#[cfg(feature = "logging")]
-use alloc::string::String;
-use alloc::vec;
-use alloc::vec::Vec;
+use std::collections::BTreeSet;
 use core::ops::{Deref, DerefMut};
 use core::{fmt, iter};
 
@@ -19,7 +14,7 @@ use crate::enums::{
 use crate::error::InvalidMessage;
 #[cfg(feature = "tls12")]
 use crate::ffdhe_groups::FfdheGroup;
-use crate::log::warn;
+use log::warn;
 use crate::msgs::base::{MaybeEmpty, NonEmpty, Payload, PayloadU8, PayloadU16, PayloadU24};
 use crate::msgs::codec::{
     self, Codec, LengthPrefixedBuffer, ListLength, Reader, TlsListElement, TlsListIter,
@@ -30,7 +25,7 @@ use crate::msgs::enums::{
     PskKeyExchangeMode, ServerNameType,
 };
 use crate::rand;
-use crate::sync::Arc;
+use std::sync::Arc;
 use crate::verify::DigitallySignedStruct;
 use crate::x509::wrap_in_sequence;
 

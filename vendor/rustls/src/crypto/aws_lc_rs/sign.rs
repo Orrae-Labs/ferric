@@ -1,7 +1,3 @@
-use alloc::boxed::Box;
-use alloc::string::ToString;
-use alloc::vec::Vec;
-use alloc::{format, vec};
 use aws_lc_rs::signature::{PqdsaKeyPair, PqdsaSigningAlgorithm};
 use core::fmt::{self, Debug, Formatter};
 
@@ -14,7 +10,7 @@ use aws_lc_rs::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPa
 use crate::crypto::signer::{Signer, SigningKey, public_key_to_spki};
 use crate::enums::{SignatureAlgorithm, SignatureScheme};
 use crate::error::Error;
-use crate::sync::Arc;
+use std::sync::Arc;
 
 /// Parse `der` as any supported key encoding/type, returning
 /// the first which works.
@@ -533,7 +529,6 @@ impl Debug for Ed25519Signer {
 
 #[cfg(test)]
 mod tests {
-    use alloc::format;
 
     use pki_types::{PrivatePkcs1KeyDer, PrivateSec1KeyDer};
 

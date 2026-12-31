@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 use core::{cmp, fmt};
 
 use pki_types::{DnsName, UnixTime};
@@ -12,7 +11,7 @@ use crate::msgs::codec::{Codec, Reader};
 #[cfg(feature = "tls12")]
 use crate::msgs::handshake::SessionId;
 use crate::msgs::handshake::{CertificateChain, ProtocolName};
-use crate::sync::{Arc, Weak};
+use std::sync::{Arc, Weak};
 #[cfg(feature = "tls12")]
 use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
@@ -284,11 +283,11 @@ impl ClientSessionCommon {
         match (same_verifier, same_creds) {
             (true, true) => true,
             (false, _) => {
-                crate::log::trace!("resumption not allowed between different ServerCertVerifiers");
+                log::trace!("resumption not allowed between different ServerCertVerifiers");
                 false
             }
             (_, _) => {
-                crate::log::trace!(
+                log::trace!(
                     "resumption not allowed between different ResolvesClientCert values"
                 );
                 false
@@ -523,10 +522,9 @@ impl ServerSessionValue {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "std")] // for UnixTime::now
+    // for UnixTime::now
     #[test]
     fn serversessionvalue_is_debug() {
-        use std::{format, println, vec};
         let ssv = ServerSessionValue::new(
             None,
             ProtocolVersion::TLSv1_3,

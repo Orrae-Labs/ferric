@@ -246,7 +246,6 @@ pub enum ConnectionTrafficSecrets {
 #[cfg(test)]
 mod tests {
     use crate::crypto::aws_lc_rs as provider;
-    use std::println;
 
     use provider::tls13::*;
 

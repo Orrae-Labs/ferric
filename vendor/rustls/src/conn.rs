@@ -1,8 +1,6 @@
-use alloc::boxed::Box;
 use core::fmt::Debug;
 use core::mem;
 use core::ops::{Deref, DerefMut, Range};
-#[cfg(feature = "std")]
 use std::io;
 
 use kernel::KernelConnection;
@@ -10,7 +8,7 @@ use kernel::KernelConnection;
 use crate::common_state::{CommonState, Context, DEFAULT_BUFFER_LIMIT, IoState, State};
 use crate::enums::{AlertDescription, ContentType, ProtocolVersion};
 use crate::error::{Error, PeerMisbehaved};
-use crate::log::trace;
+use log::trace;
 use crate::msgs::deframer::DeframerIter;
 use crate::msgs::deframer::buffers::{BufferProgress, DeframerVecBuffer, Delocator, Locator};
 use crate::msgs::deframer::handshake::HandshakeDeframer;
@@ -24,9 +22,7 @@ use crate::vecbuf::ChunkVecBuffer;
 pub mod kernel;
 pub(crate) mod unbuffered;
 
-#[cfg(feature = "std")]
 mod connection {
-    use alloc::vec::Vec;
     use core::fmt::Debug;
     use core::ops::{Deref, DerefMut};
     use std::io::{self, BufRead, Read};
@@ -388,7 +384,6 @@ https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof"
     }
 }
 
-#[cfg(feature = "std")]
 pub use connection::{Connection, Reader, Writer};
 
 #[derive(Debug)]
@@ -551,7 +546,6 @@ impl<Data> ConnectionCommon<Data> {
     }
 }
 
-#[cfg(feature = "std")]
 impl<Data> ConnectionCommon<Data> {
     /// Returns an object that allows reading plaintext.
     pub fn reader(&mut self) -> Reader<'_> {

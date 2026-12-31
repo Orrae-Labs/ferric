@@ -1,6 +1,3 @@
-use alloc::boxed::Box;
-use alloc::vec;
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use pki_types::{CertificateDer, ServerName};
@@ -18,7 +15,7 @@ use crate::msgs::handshake::{
     ServerHelloPayload, SessionId,
 };
 use crate::msgs::message::{Message, MessagePayload, OutboundOpaqueMessage};
-use crate::sync::Arc;
+use std::sync::Arc;
 use crate::{Error, PeerIncompatible, PeerMisbehaved, RootCertStore};
 
 mod tests {

@@ -1,8 +1,4 @@
-use alloc::format;
-use alloc::string::String;
-use alloc::vec::Vec;
 use core::fmt;
-#[cfg(feature = "std")]
 use std::time::SystemTimeError;
 
 use pki_types::{AlgorithmIdentifier, ServerName, UnixTime};
@@ -669,7 +665,6 @@ impl From<CertificateError> for AlertDescription {
 impl fmt::Display for CertificateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            #[cfg(feature = "std")]
             Self::NotValidForNameContext {
                 expected,
                 presented,
@@ -1019,7 +1014,6 @@ impl fmt::Display for Error {
     }
 }
 
-#[cfg(feature = "std")]
 impl From<SystemTimeError> for Error {
     #[inline]
     fn from(_: SystemTimeError) -> Self {
@@ -1027,7 +1021,6 @@ impl From<SystemTimeError> for Error {
     }
 }
 
-#[cfg(feature = "std")]
 impl std::error::Error for Error {}
 
 impl From<rand::GetRandomFailed> for Error {
@@ -1038,12 +1031,10 @@ impl From<rand::GetRandomFailed> for Error {
 
 mod other_error {
     use core::fmt;
-    #[cfg(feature = "std")]
     use std::error::Error as StdError;
 
     use super::Error;
-    #[cfg(feature = "std")]
-    use crate::sync::Arc;
+    use std::sync::Arc;
 
     /// Any other error that cannot be expressed by a more specific [`Error`] variant.
     ///
@@ -1052,7 +1043,7 @@ mod other_error {
     ///
     /// Enums holding this type will never compare equal to each other.
     #[derive(Debug, Clone)]
-    pub struct OtherError(#[cfg(feature = "std")] pub Arc<dyn StdError + Send + Sync>);
+    pub struct OtherError(pub Arc<dyn StdError + Send + Sync>);
 
     impl PartialEq<Self> for OtherError {
         fn eq(&self, _other: &Self) -> bool {
@@ -1068,18 +1059,10 @@ mod other_error {
 
     impl fmt::Display for OtherError {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            #[cfg(feature = "std")]
-            {
-                write!(f, "{}", self.0)
-            }
-            #[cfg(not(feature = "std"))]
-            {
-                f.write_str("no further information available")
-            }
+            write!(f, "{}", self.0)
         }
     }
 
-    #[cfg(feature = "std")]
     impl StdError for OtherError {
         fn source(&self) -> Option<&(dyn StdError + 'static)> {
             Some(self.0.as_ref())
@@ -1092,16 +1075,13 @@ pub use other_error::OtherError;
 #[cfg(test)]
 mod tests {
     use core::time::Duration;
-    use std::prelude::v1::*;
-    use std::{println, vec};
 
     use pki_types::ServerName;
 
     use super::{
         CertRevocationListError, Error, InconsistentKeys, InvalidMessage, OtherError, UnixTime,
     };
-    #[cfg(feature = "std")]
-    use crate::sync::Arc;
+    use std::sync::Arc;
 
     #[test]
     fn certificate_error_equality() {
@@ -1229,7 +1209,6 @@ mod tests {
         );
         assert_eq!(InvalidOcspResponse, InvalidOcspResponse);
         let other = Other(OtherError(
-            #[cfg(feature = "std")]
             Arc::from(Box::from("")),
         ));
         assert_ne!(other, other);
@@ -1277,7 +1256,6 @@ mod tests {
         assert_eq!(UnsupportedIndirectCrl, UnsupportedIndirectCrl);
         assert_eq!(UnsupportedRevocationReason, UnsupportedRevocationReason);
         let other = Other(OtherError(
-            #[cfg(feature = "std")]
             Arc::from(Box::from("")),
         ));
         assert_ne!(other, other);
@@ -1285,7 +1263,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "std")]
     fn other_error_equality() {
         let other_error = OtherError(Arc::from(Box::from("")));
         assert_ne!(other_error, other_error);
@@ -1364,7 +1341,6 @@ mod tests {
             Error::InconsistentKeys(InconsistentKeys::Unknown),
             Error::InvalidCertRevocationList(CertRevocationListError::BadSignature),
             Error::Other(OtherError(
-                #[cfg(feature = "std")]
                 Arc::from(Box::from("")),
             )),
         ];
@@ -1382,7 +1358,6 @@ mod tests {
         assert_eq!(err, Error::FailedToGetRandomBytes);
     }
 
-    #[cfg(feature = "std")]
     #[test]
     fn time_error_mapping() {
         use std::time::SystemTime;

@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 
 use pki_types::{CertificateDer, CertificateRevocationListDer, UnixTime};
 use webpki::{CertRevocationList, ExpirationPolicy, RevocationCheckDepth, UnknownStatusPolicy};
@@ -11,7 +10,7 @@ use crate::crypto;
 use crate::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 #[cfg(doc)]
 use crate::server::ServerConfig;
-use crate::sync::Arc;
+use std::sync::Arc;
 use crate::verify::{
     ClientCertVerified, ClientCertVerifier, DigitallySignedStruct, HandshakeSignatureValid,
     NoClientAuth,
@@ -429,8 +428,6 @@ pub(crate) enum AnonymousClientPolicy {
 #[cfg(test)]
 mod tests {
     use crate::crypto::aws_lc_rs as provider;
-    use std::prelude::v1::*;
-    use std::{format, println, vec};
 
     use pki_types::pem::PemObject;
     use pki_types::{CertificateDer, CertificateRevocationListDer};
@@ -438,7 +435,7 @@ mod tests {
     use super::WebPkiClientVerifier;
     use crate::RootCertStore;
     use crate::server::VerifierBuilderError;
-    use crate::sync::Arc;
+    use std::sync::Arc;
 
     fn load_crls(crls_der: &[&[u8]]) -> Vec<CertificateRevocationListDer<'static>> {
         crls_der

@@ -1,7 +1,5 @@
 //! Key schedule maintenance for TLS1.3
 
-use alloc::boxed::Box;
-use alloc::string::ToString;
 use core::ops::Deref;
 
 use crate::common_state::{CommonState, Side};
@@ -1042,8 +1040,6 @@ impl SecretKind {
 mod tests {
     use crate::crypto::aws_lc_rs as provider;
     use core::fmt::Debug;
-    use std::prelude::v1::*;
-    use std::vec;
 
     use aws_lc_rs::aead;
     use provider::tls13::{

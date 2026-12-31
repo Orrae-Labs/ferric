@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 
 use super::{HEADER_SIZE, MAX_PAYLOAD, MessageError, PlainMessage};
 use crate::enums::{ContentType, ProtocolVersion};
@@ -308,7 +307,6 @@ pub(crate) fn read_opaque_message_header(
 
 #[cfg(test)]
 mod tests {
-    use std::{println, vec};
 
     use super::*;
 

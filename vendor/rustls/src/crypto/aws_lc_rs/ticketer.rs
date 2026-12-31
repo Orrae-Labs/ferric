@@ -1,5 +1,3 @@
-use alloc::boxed::Box;
-use alloc::vec::Vec;
 use core::fmt;
 use core::fmt::{Debug, Formatter};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -14,11 +12,10 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use super::unspecified_err;
 use crate::error::Error;
 #[cfg(debug_assertions)]
-use crate::log::debug;
-use crate::polyfill::try_split_at;
+use log::debug;
 use crate::rand::GetRandomFailed;
 use crate::server::ProducesTickets;
-use crate::sync::Arc;
+use std::sync::Arc;
 
 /// A concrete, safe ticket creation mechanism.
 pub struct Ticketer {}
@@ -31,7 +28,6 @@ impl Ticketer {
     /// using AES 256 for encryption and HMAC-SHA256 for ciphertext authentication.
     ///
     /// [RFC 5077 §4]: https://www.rfc-editor.org/rfc/rfc5077#section-4
-    #[cfg(feature = "std")]
     pub fn new() -> Result<Arc<dyn ProducesTickets>, Error> {
         Ok(Arc::new(crate::ticketer::TicketRotator::new(
             6 * 60 * 60,
@@ -43,7 +39,7 @@ impl Ticketer {
 fn make_ticket_generator() -> Result<Box<dyn ProducesTickets>, GetRandomFailed> {
     // NOTE(XXX): Unconditionally mapping errors to `GetRandomFailed` here is slightly
     //   misleading in some cases (e.g. failure to construct a padded block cipher encrypting key).
-    //   However, we can't change the return type expected from a `TicketSwitcher` `generator`
+    //   However, we can't change the return type expected from a `TicketRotator` `generator`
     //   without breaking semver.
     //   Tracking in https://github.com/rustls/rustls/issues/2074
     Ok(Box::new(
@@ -174,10 +170,10 @@ impl ProducesTickets for Rfc5077Ticketer {
         }
 
         // Split off the key name from the remaining ciphertext.
-        let (alleged_key_name, ciphertext) = try_split_at(ciphertext, self.key_name.len())?;
+        let (alleged_key_name, ciphertext) = ciphertext.split_at_checked(self.key_name.len())?;
 
         // Split off the IV from the remaining ciphertext.
-        let (iv, ciphertext) = try_split_at(ciphertext, AES_CBC_IV_LEN)?;
+        let (iv, ciphertext) = ciphertext.split_at_checked(AES_CBC_IV_LEN)?;
 
         // And finally, split the encrypted state from the tag.
         let tag_len = self
@@ -185,7 +181,7 @@ impl ProducesTickets for Rfc5077Ticketer {
             .algorithm()
             .digest_algorithm()
             .output_len();
-        let (enc_state, mac) = try_split_at(ciphertext, ciphertext.len().checked_sub(tag_len)?)?;
+        let (enc_state, mac) = ciphertext.split_at_checked(ciphertext.len().checked_sub(tag_len)?)?;
 
         // Reconstitute the HMAC data to verify the tag.
         let mut hmac_data =
@@ -321,64 +317,6 @@ mod tests {
     }
 
     #[test]
-    fn ticketswitcher_switching_test() {
-        #[expect(deprecated)]
-        let t = Arc::new(crate::ticketer::TicketSwitcher::new(1, make_ticket_generator).unwrap());
-        let now = UnixTime::now();
-        let cipher1 = t.encrypt(b"ticket 1").unwrap();
-        assert_eq!(t.decrypt(&cipher1).unwrap(), b"ticket 1");
-        {
-            // Trigger new ticketer
-            t.maybe_roll(UnixTime::since_unix_epoch(Duration::from_secs(
-                now.as_secs() + 10,
-            )));
-        }
-        let cipher2 = t.encrypt(b"ticket 2").unwrap();
-        assert_eq!(t.decrypt(&cipher1).unwrap(), b"ticket 1");
-        assert_eq!(t.decrypt(&cipher2).unwrap(), b"ticket 2");
-        {
-            // Trigger new ticketer
-            t.maybe_roll(UnixTime::since_unix_epoch(Duration::from_secs(
-                now.as_secs() + 20,
-            )));
-        }
-        let cipher3 = t.encrypt(b"ticket 3").unwrap();
-        assert!(t.decrypt(&cipher1).is_none());
-        assert_eq!(t.decrypt(&cipher2).unwrap(), b"ticket 2");
-        assert_eq!(t.decrypt(&cipher3).unwrap(), b"ticket 3");
-    }
-
-    #[test]
-    fn ticketswitcher_recover_test() {
-        #[expect(deprecated)]
-        let mut t = crate::ticketer::TicketSwitcher::new(1, make_ticket_generator).unwrap();
-        let now = UnixTime::now();
-        let cipher1 = t.encrypt(b"ticket 1").unwrap();
-        assert_eq!(t.decrypt(&cipher1).unwrap(), b"ticket 1");
-        t.generator = fail_generator;
-        {
-            // Failed new ticketer
-            t.maybe_roll(UnixTime::since_unix_epoch(Duration::from_secs(
-                now.as_secs() + 10,
-            )));
-        }
-        t.generator = make_ticket_generator;
-        let cipher2 = t.encrypt(b"ticket 2").unwrap();
-        assert_eq!(t.decrypt(&cipher1).unwrap(), b"ticket 1");
-        assert_eq!(t.decrypt(&cipher2).unwrap(), b"ticket 2");
-        {
-            // recover
-            t.maybe_roll(UnixTime::since_unix_epoch(Duration::from_secs(
-                now.as_secs() + 20,
-            )));
-        }
-        let cipher3 = t.encrypt(b"ticket 3").unwrap();
-        assert!(t.decrypt(&cipher1).is_none());
-        assert_eq!(t.decrypt(&cipher2).unwrap(), b"ticket 2");
-        assert_eq!(t.decrypt(&cipher3).unwrap(), b"ticket 3");
-    }
-
-    #[test]
     fn refuses_decrypt_truncated_ciphertext() {
         let t = make_ticket_generator().unwrap();
         let cipher = t.encrypt(b"hello world").unwrap();
@@ -394,7 +332,6 @@ mod tests {
 
     #[test]
     fn rfc5077ticketer_is_debug_and_producestickets() {
-        use alloc::format;
 
         use super::*;
 

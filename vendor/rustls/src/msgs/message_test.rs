@@ -1,7 +1,6 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::prelude::v1::*;
-use std::{format, fs, println, vec};
+use std::fs;
 
 use super::base::Payload;
 use super::codec::Reader;

@@ -1,6 +1,5 @@
 // Additional x509/asn1 functions to those provided in webpki.
 
-use alloc::vec::Vec;
 
 /// Prepend stuff to `bytes` to put it in a DER SEQUENCE.
 pub(crate) fn wrap_in_sequence(bytes: &[u8]) -> Vec<u8> {
@@ -63,7 +62,6 @@ const DER_OCTET_STRING_TAG: u8 = 0x04;
 
 #[cfg(test)]
 mod tests {
-    use std::vec;
 
     use super::*;
 

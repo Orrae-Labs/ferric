@@ -1,4 +1,3 @@
-use alloc::boxed::Box;
 
 pub use crate::msgs::enums::HashAlgorithm;
 

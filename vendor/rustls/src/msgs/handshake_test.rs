@@ -1,5 +1,3 @@
-use std::prelude::v1::*;
-use std::{format, println, vec};
 
 use pki_types::{CertificateDer, DnsName};
 
@@ -27,7 +25,7 @@ use crate::enums::{
     SignatureScheme,
 };
 use crate::error::InvalidMessage;
-use crate::sync::Arc;
+use std::sync::Arc;
 use crate::verify::DigitallySignedStruct;
 
 #[test]

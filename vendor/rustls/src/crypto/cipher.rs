@@ -1,5 +1,3 @@
-use alloc::boxed::Box;
-use alloc::string::ToString;
 use core::fmt;
 
 use zeroize::Zeroize;
@@ -102,7 +100,6 @@ impl fmt::Display for UnsupportedOperationError {
     }
 }
 
-#[cfg(feature = "std")]
 impl std::error::Error for UnsupportedOperationError {}
 
 /// How a TLS1.2 `key_block` is partitioned.

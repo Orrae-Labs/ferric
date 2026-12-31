@@ -1,6 +1,5 @@
 [package]
 edition = "2021"
-rust-version = "1.71"
 name = "rustls"
 version = "0.23.49"
 build = false
@@ -21,33 +20,24 @@ license = "Apache-2.0 OR ISC OR MIT"
 repository = "https://github.com/rustls/rustls"
 
 [features]
-default = [
-    "logging",
-    "std",
-    "tls12",
-]
+default = ["tls12"]
 brotli = [
     "dep:brotli",
     "dep:brotli-decompressor",
-    "std",
 ]
 fips = [
     "aws-lc-rs/fips",
     "webpki/aws-lc-rs-fips",
 ]
-logging = ["log"]
-std = [
-    "webpki/std",
-    "pki-types/std",
-    "once_cell/std",
-]
 tls12 = []
 zlib = ["dep:zlib-rs"]
 
-# These do nothing. Dependents name them: hyper-rustls, tokio-rustls, quinn, quinn-proto and
-# the crates of Ferric `aws_lc_rs`, dns-update-lite `aws-lc-rs`.
+# These do nothing. Dependents enable them: `aws_lc_rs` hyper-rustls, tokio-rustls, quinn
+# and quinn-proto, `aws-lc-rs` dns-update-lite, `logging` hickory-net, and `std` almost all.
 aws-lc-rs = []
 aws_lc_rs = []
+logging = []
+std = []
 # Named, but never enabled, by hyper-rustls, tokio-rustls and dns-update-lite.
 ring = []
 
@@ -73,30 +63,12 @@ default-features = false
 version = "5.0.0"
 optional = true
 
-[dependencies.hashbrown]
-version = "0.15"
-features = [
-    "default-hasher",
-    "inline-more",
-]
-optional = true
-default-features = false
-
 [dependencies.log]
 version = "0.4.8"
-optional = true
-
-[dependencies.once_cell]
-version = "1.16"
-features = [
-    "alloc",
-    "race",
-]
-default-features = false
 
 [dependencies.pki-types]
 version = "1.12"
-features = ["alloc"]
+features = ["std"]
 package = "rustls-pki-types"
 
 [dependencies.subtle]
@@ -106,8 +78,8 @@ default-features = false
 [dependencies.webpki]
 version = "0.103.14"
 features = [
-    "alloc",
     "aws-lc-rs",
+    "std",
 ]
 default-features = false
 package = "rustls-webpki"

@@ -1,19 +1,14 @@
-use alloc::boxed::Box;
-use alloc::vec::Vec;
 use core::fmt;
 use core::fmt::{Debug, Formatter};
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
-#[cfg(feature = "std")]
 use std::io;
 
 use pki_types::{DnsName, UnixTime};
 
 use super::hs;
-#[cfg(feature = "std")]
 use crate::WantsVerifier;
 use crate::builder::ConfigBuilder;
-#[cfg(feature = "std")]
 use crate::common_state::State;
 use crate::common_state::{CommonState, Protocol, Side};
 use crate::conn::{ConnectionCommon, ConnectionCore, UnbufferedConnectionCommon};
@@ -23,15 +18,14 @@ use crate::crypto::CryptoProvider;
 use crate::enums::{CertificateType, CipherSuite, ProtocolVersion, SignatureScheme};
 use crate::error::Error;
 use crate::kernel::KernelConnection;
-use crate::log::trace;
+use log::trace;
 use crate::msgs::base::Payload;
 use crate::msgs::handshake::{
     ClientHelloPayload, ProtocolName, ServerExtensionsInput, TrustAnchorId,
 };
 use crate::msgs::message::Message;
 use crate::suites::ExtractedSecrets;
-use crate::sync::Arc;
-#[cfg(feature = "std")]
+use std::sync::Arc;
 use crate::time_provider::DefaultTimeProvider;
 use crate::time_provider::TimeProvider;
 use crate::vecbuf::ChunkVecBuffer;
@@ -303,11 +297,7 @@ impl<'a> ClientHello<'a> {
 /// # Defaults
 ///
 /// * [`ServerConfig::max_fragment_size`]: the default is `None` (meaning 16kB).
-/// * [`ServerConfig::session_storage`]: if the `std` feature is enabled, the default stores 256
-///   sessions in memory. If the `std` feature is not enabled, the default is to not store any
-///   sessions. In a no-std context, by enabling the `hashbrown` feature you may provide your
-///   own `session_storage` using [`ServerSessionMemoryCache`] and a `crate::lock::MakeMutex`
-///   implementation.
+/// * [`ServerConfig::session_storage`]: the default stores 256 sessions in memory.
 /// * [`ServerConfig::alpn_protocols`]: the default is empty -- no ALPN protocol is negotiated.
 /// * [`ServerConfig::key_log`]: key material is not logged.
 /// * [`ServerConfig::send_tls13_tickets`]: 2 tickets are sent.
@@ -516,7 +506,6 @@ impl ServerConfig {
     /// and safe protocol version defaults.
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
-    #[cfg(feature = "std")]
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
     pub fn builder() -> ConfigBuilder<Self, WantsVerifier> {
         #[allow(deprecated)]
@@ -535,7 +524,6 @@ impl ServerConfig {
     ///   the crate features and process default.
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
-    #[cfg(feature = "std")]
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
     pub fn builder_with_protocol_versions(
         versions: &[&'static versions::SupportedProtocolVersion],
@@ -558,7 +546,6 @@ impl ServerConfig {
     /// version is not supported by the provider's ciphersuites.
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
-    #[cfg(feature = "std")]
     pub fn builder_with_provider(
         provider: Arc<CryptoProvider>,
     ) -> ConfigBuilder<Self, WantsVersions> {
@@ -571,8 +558,6 @@ impl ServerConfig {
     }
 
     /// Create a builder for a server configuration with no default implementation details.
-    ///
-    /// This API must be used by `no_std` users.
     ///
     /// You must provide a specific [`TimeProvider`].
     ///
@@ -670,9 +655,7 @@ impl ServerConfig {
     }
 }
 
-#[cfg(feature = "std")]
 mod connection {
-    use alloc::boxed::Box;
     use core::fmt;
     use core::fmt::{Debug, Formatter};
     use core::ops::{Deref, DerefMut};
@@ -687,7 +670,7 @@ mod connection {
     use crate::error::Error;
     use crate::server::hs;
     use crate::suites::ExtractedSecrets;
-    use crate::sync::Arc;
+    use std::sync::Arc;
     use crate::vecbuf::ChunkVecBuffer;
 
     /// Allows reading of early data in resumed TLS1.3 connections.
@@ -1015,7 +998,6 @@ mod connection {
     }
 }
 
-#[cfg(feature = "std")]
 pub use connection::{AcceptedAlert, Acceptor, ReadEarlyData, ServerConnection};
 
 /// Unbuffered version of `ServerConnection`
@@ -1126,7 +1108,6 @@ impl Accepted {
     /// Takes the state returned from [`Acceptor::accept()`] as well as the [`ServerConfig`] and
     /// [`sign::CertifiedKey`] that should be used for the session. Returns an error if
     /// configuration-dependent validation of the received `ClientHello` message fails.
-    #[cfg(feature = "std")]
     pub fn into_connection(
         mut self,
         config: Arc<ServerConfig>,
@@ -1174,10 +1155,8 @@ impl Debug for Accepted {
     }
 }
 
-#[cfg(feature = "std")]
 struct Accepting;
 
-#[cfg(feature = "std")]
 impl State<ServerConnectionData> for Accepting {
     fn handle<'m>(
         self: Box<Self>,
@@ -1218,7 +1197,6 @@ impl EarlyDataState {
         };
     }
 
-    #[cfg(feature = "std")]
     fn was_accepted(&self) -> bool {
         matches!(self, Self::Accepted { .. })
     }
@@ -1241,7 +1219,6 @@ impl EarlyDataState {
         }
     }
 
-    #[cfg(feature = "std")]
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Accepted { received, .. } => received.read(buf),
@@ -1296,7 +1273,6 @@ impl ConnectionCore<ServerConnectionData> {
         ))
     }
 
-    #[cfg(feature = "std")]
     pub(crate) fn reject_early_data(&mut self) {
         assert!(
             self.common_state.is_handshaking(),
@@ -1305,7 +1281,6 @@ impl ConnectionCore<ServerConnectionData> {
         self.data.early_data.reject();
     }
 
-    #[cfg(feature = "std")]
     pub(crate) fn get_sni_str(&self) -> Option<&str> {
         self.data.get_sni_str()
     }
@@ -1321,7 +1296,6 @@ pub struct ServerConnectionData {
 }
 
 impl ServerConnectionData {
-    #[cfg(feature = "std")]
     pub(super) fn get_sni_str(&self) -> Option<&str> {
         self.sni.as_ref().map(AsRef::as_ref)
     }
@@ -1329,10 +1303,8 @@ impl ServerConnectionData {
 
 impl crate::conn::SideData for ServerConnectionData {}
 
-#[cfg(feature = "std")]
 #[cfg(test)]
 mod tests {
-    use std::format;
 
     use super::*;
 

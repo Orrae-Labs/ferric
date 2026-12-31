@@ -1,6 +1,3 @@
-use alloc::boxed::Box;
-use alloc::vec;
-use alloc::vec::Vec;
 use core::iter;
 
 use pki_types::{DnsName, EchConfigListBytes, ServerName};
@@ -12,7 +9,7 @@ use crate::crypto::SecureRandom;
 use crate::crypto::hash::Hash;
 use crate::crypto::hpke::{EncapsulatedSecret, Hpke, HpkePublicKey, HpkeSealer, HpkeSuite};
 use crate::hash_hs::{HandshakeHash, HandshakeHashBuffer};
-use crate::log::{debug, trace, warn};
+use log::{debug, trace, warn};
 use crate::msgs::base::{Payload, PayloadU16};
 use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::enums::{ExtensionType, HpkeKem};
@@ -108,7 +105,6 @@ impl EchConfig {
 
         // Note: we name the index var _i because if the log feature is disabled
         //       it is unused.
-        #[cfg_attr(not(feature = "logging"), allow(clippy::unused_enumerate_index))]
         for (_i, config) in ech_configs.iter().enumerate() {
             let contents = match config {
                 EchConfigPayload::V18(contents) => contents,
@@ -866,7 +862,6 @@ pub(crate) fn fatal_alert_required(
 
 #[cfg(test)]
 mod tests {
-    use std::string::String;
 
     use super::*;
     use crate::enums::CipherSuite;
@@ -916,12 +911,12 @@ mod tests {
         };
 
         assert_eq!(
-            std::format!("{server_hello_encoded_before:x?}"),
+            format!("{server_hello_encoded_before:x?}"),
             "020000280303ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff001302000000",
             "beforehand eight bytes at end of Random should be 0xff here ^^^^^^^^^^^^^^^^            "
         );
         assert_eq!(
-            std::format!("{server_hello_encoded_after:x?}"),
+            format!("{server_hello_encoded_after:x?}"),
             "020000280303ffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000001302000000",
             "                          afterwards those bytes are zeroed ^^^^^^^^^^^^^^^^            "
         );

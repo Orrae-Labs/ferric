@@ -1,12 +1,8 @@
-use alloc::collections::VecDeque;
-use alloc::vec::Vec;
+use std::collections::VecDeque;
 use core::{cmp, mem};
-#[cfg(feature = "std")]
 use std::io;
-#[cfg(feature = "std")]
 use std::io::Read;
 
-#[cfg(feature = "std")]
 use crate::msgs::message::OutboundChunks;
 
 /// This is a byte buffer that is built from a deque of byte vectors.
@@ -109,7 +105,6 @@ impl ChunkVecBuffer {
     }
 }
 
-#[cfg(feature = "std")]
 impl ChunkVecBuffer {
     pub(crate) fn is_full(&self) -> bool {
         self.limit
@@ -199,7 +194,7 @@ impl ChunkVecBuffer {
             self.consume(available_bytes);
             return Err(io::Error::new(
                 io::ErrorKind::Other,
-                std::format!("illegal write_vectored return value ({used} > {available_bytes})"),
+                format!("illegal write_vectored return value ({used} > {available_bytes})"),
             ));
         }
         self.consume(used);
@@ -214,10 +209,8 @@ impl ChunkVecBuffer {
     }
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 mod tests {
-    use alloc::vec;
-    use alloc::vec::Vec;
 
     use super::ChunkVecBuffer;
 
@@ -257,7 +250,7 @@ mod tests {
 
         for input_chunk_len in 1..64usize {
             for output_chunk_len in 1..65usize {
-                std::println!("check input={input_chunk_len} output={output_chunk_len}");
+                println!("check input={input_chunk_len} output={output_chunk_len}");
                 let mut cvb = ChunkVecBuffer::new(None);
                 for chunk in input.chunks(input_chunk_len) {
                     cvb.append(chunk.to_vec());

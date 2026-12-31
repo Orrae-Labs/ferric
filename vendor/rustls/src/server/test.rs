@@ -1,5 +1,3 @@
-use alloc::boxed::Box;
-use alloc::vec;
 
 use super::ServerConnectionData;
 use crate::common_state::Context;
@@ -28,7 +26,7 @@ fn null_compression_required() {
 fn server_ignores_sni_with_ip_address() {
     let mut ch = minimal_client_hello();
     ch.extensions.server_name = Some(ServerNamePayload::IpAddress);
-    std::println!("{:?}", ch.extensions);
+    println!("{:?}", ch.extensions);
     assert_eq!(test_process_client_hello(ch), Ok(()));
 }
 
@@ -36,7 +34,7 @@ fn server_ignores_sni_with_ip_address() {
 fn server_rejects_sni_with_illegal_dns_name() {
     let mut ch = minimal_client_hello();
     ch.extensions.server_name = Some(ServerNamePayload::Invalid);
-    std::println!("{:?}", ch.extensions);
+    println!("{:?}", ch.extensions);
     assert_eq!(
         test_process_client_hello(ch),
         Err(PeerMisbehaved::ServerNameMustContainOneHostName.into())
@@ -64,7 +62,6 @@ fn test_process_client_hello(hello: ClientHelloPayload) -> Result<(), Error> {
 
 mod tests {
     use crate::crypto::aws_lc_rs as provider;
-    use alloc::vec::Vec;
 
     use super::*;
     use crate::common_state::KxState;
@@ -82,7 +79,7 @@ mod tests {
     use crate::pki_types::{CertificateDer, PrivateKeyDer};
     use crate::server::{AlwaysResolvesServerRawPublicKeys, ServerConfig, ServerConnection};
     use crate::sign::CertifiedKey;
-    use crate::sync::Arc;
+    use std::sync::Arc;
     use crate::tls13::key_schedule::KeyScheduleEarly;
     use crate::{
         CipherSuiteCommon, SupportedCipherSuite, Tls12CipherSuite, Tls13CipherSuite, version,

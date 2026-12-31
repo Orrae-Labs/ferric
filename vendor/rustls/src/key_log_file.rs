@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 use core::fmt::{Debug, Formatter};
 use std::env::var_os;
 use std::ffi::OsString;
@@ -10,7 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Mutex;
 
 use crate::KeyLog;
-use crate::log::warn;
+use log::warn;
 
 // Internal mutable state for KeyLogFile
 struct KeyLogFileInner {
@@ -34,7 +33,6 @@ impl KeyLogFileInner {
         #[cfg(unix)]
         options.mode(0o600);
 
-        #[cfg_attr(not(feature = "logging"), allow(unused_variables))]
         let file = match options.open(path) {
             Ok(f) => Some(f),
             Err(e) => {
@@ -98,7 +96,6 @@ impl KeyLogFile {
 
 impl KeyLog for KeyLogFile {
     fn log(&self, label: &str, client_random: &[u8], secret: &[u8]) {
-        #[cfg_attr(not(feature = "logging"), allow(unused_variables))]
         match self
             .0
             .lock()
@@ -126,7 +123,7 @@ impl Debug for KeyLogFile {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{SystemTime, UNIX_EPOCH};
-    use std::{env, format, fs, process};
+    use std::{env, fs, process};
 
     use super::*;
 

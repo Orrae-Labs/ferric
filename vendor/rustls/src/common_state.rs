@@ -1,5 +1,3 @@
-use alloc::boxed::Box;
-use alloc::vec::Vec;
 
 use pki_types::CertificateDer;
 
@@ -8,7 +6,7 @@ use crate::crypto::SupportedKxGroup;
 use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
-use crate::log::{debug, error, warn};
+use log::{debug, error, warn};
 use crate::msgs::alert::AlertMessagePayload;
 use crate::msgs::base::Payload;
 use crate::msgs::codec::Codec;
@@ -48,7 +46,6 @@ pub struct CommonState {
     pub(crate) has_sent_close_notify: bool,
     /// If the peer has signaled end of stream.
     pub(crate) has_received_close_notify: bool,
-    #[cfg(feature = "std")]
     pub(crate) has_seen_eof: bool,
     pub(crate) peer_certificates: Option<CertificateChain<'static>>,
     message_fragmenter: MessageFragmenter,
@@ -84,7 +81,6 @@ impl CommonState {
             write_failed: false,
             has_sent_close_notify: false,
             has_received_close_notify: false,
-            #[cfg(feature = "std")]
             has_seen_eof: false,
             peer_certificates: None,
             message_fragmenter: MessageFragmenter::default(),
@@ -364,7 +360,6 @@ impl CommonState {
         // be out by whatever the cipher+record overhead is.  That's a
         // constant and predictable amount, so it's not a terrible issue.
         let len = match limit {
-            #[cfg(feature = "std")]
             Limit::Yes => self
                 .sendable_tls
                 .apply_limit(payload.len()),
@@ -814,7 +809,6 @@ impl CommonState {
     }
 }
 
-#[cfg(feature = "std")]
 impl CommonState {
     /// Send plaintext application data, fragmenting and
     /// encrypting it as it goes out.
@@ -1007,7 +1001,6 @@ impl Protocol {
 }
 
 enum Limit {
-    #[cfg(feature = "std")]
     Yes,
     No,
 }

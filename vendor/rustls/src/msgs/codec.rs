@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 use core::fmt::Debug;
 use core::marker::PhantomData;
 
@@ -383,8 +382,6 @@ impl Drop for LengthPrefixedBuffer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::prelude::v1::*;
-    use std::vec;
 
     use super::*;
 

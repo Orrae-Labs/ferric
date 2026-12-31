@@ -1,11 +1,10 @@
-use alloc::vec::Vec;
-use alloc::{fmt, format};
+use std::fmt;
 
 use pki_types::{CertificateDer, TrustAnchor};
 use webpki::anchor_from_trusted_cert;
 
 use super::pki_error;
-use crate::log::{debug, trace};
+use log::{debug, trace};
 use crate::{DistinguishedName, Error};
 
 /// A container for root certificates able to provide a root-of-trust
@@ -37,7 +36,6 @@ impl RootCertStore {
         let mut invalid_count = 0;
 
         for der_cert in der_certs {
-            #[cfg_attr(not(feature = "logging"), allow(unused_variables))]
             match anchor_from_trusted_cert(&der_cert) {
                 Ok(anchor) => {
                     self.roots.push(anchor.to_owned());

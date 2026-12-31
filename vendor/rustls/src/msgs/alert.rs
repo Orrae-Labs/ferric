@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 
 use crate::enums::AlertDescription;
 use crate::error::InvalidMessage;

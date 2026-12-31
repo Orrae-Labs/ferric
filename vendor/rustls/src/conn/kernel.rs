@@ -53,7 +53,6 @@
 //! [`CipherSuiteCommon::confidentiality_limit`]: crate::CipherSuiteCommon::confidentiality_limit
 //! [`KernelConnection`]: crate::kernel::KernelConnection
 
-use alloc::boxed::Box;
 use core::marker::PhantomData;
 
 use crate::client::ClientConnectionData;

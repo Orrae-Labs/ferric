@@ -1,5 +1,3 @@
-use alloc::boxed::Box;
-use alloc::vec::Vec;
 use core::fmt::{self, Debug, Formatter};
 
 use aws_lc_rs::aead::{self, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
@@ -17,8 +15,7 @@ use crate::crypto::hpke::{
 use crate::crypto::tls13::{HkdfExpander, HkdfPrkExtract, HkdfUsingHmac, expand};
 use crate::msgs::enums::{HpkeAead, HpkeKdf, HpkeKem};
 use crate::msgs::handshake::HpkeSymmetricCipherSuite;
-#[cfg(feature = "std")]
-use crate::sync::Arc;
+use std::sync::Arc;
 use crate::{Error, OtherError};
 
 /// Default [RFC 9180] Hybrid Public Key Encryption (HPKE) suites supported by aws-lc-rs cryptography.
@@ -927,15 +924,8 @@ impl<const KDF_LEN: usize> Drop for KemSharedSecret<KDF_LEN> {
     }
 }
 
-fn key_rejected_err(_e: aws_lc_rs::error::KeyRejected) -> Error {
-    #[cfg(feature = "std")]
-    {
-        Error::Other(OtherError(Arc::new(_e)))
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        Error::Other(OtherError())
-    }
+fn key_rejected_err(e: aws_lc_rs::error::KeyRejected) -> Error {
+    Error::Other(OtherError(Arc::new(e)))
 }
 
 // The `cipher::chacha::KEY_LEN` const is not exported, so we copy it here:
@@ -948,7 +938,6 @@ static RING_HKDF_HMAC_SHA512: &HkdfUsingHmac<'static> = &HkdfUsingHmac(&HMAC_SHA
 
 #[cfg(test)]
 mod tests {
-    use alloc::{format, vec};
 
     use super::*;
 
@@ -1060,9 +1049,7 @@ mod tests {
 
 #[cfg(test)]
 mod rfc_tests {
-    use alloc::string::String;
     use std::fs::File;
-    use std::println;
 
     use serde::Deserialize;
 

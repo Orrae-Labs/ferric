@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 use core::mem;
 use core::ops::Range;
 
@@ -377,7 +376,6 @@ const MAX_HANDSHAKE_SIZE: usize = 0xffff;
 
 #[cfg(test)]
 mod tests {
-    use std::vec;
 
     use super::*;
     use crate::msgs::deframer::DeframerIter;
@@ -405,12 +403,12 @@ mod tests {
         add_bytes(&mut hs, &input[8..10], &input);
         assert_eq!(hs.requires_coalesce(), Some(0));
 
-        std::println!("before: {hs:?}");
+        println!("before: {hs:?}");
         hs.coalesce(&mut input).unwrap();
-        std::println!("after:  {hs:?}");
+        println!("after:  {hs:?}");
 
         let (msg, discard) = hs.iter(&input).next().unwrap();
-        std::println!("msg {msg:?} discard {discard:?}");
+        println!("msg {msg:?} discard {discard:?}");
         assert_eq!(msg.typ, ContentType::Handshake);
         assert_eq!(msg.version, ProtocolVersion::TLSv1_3);
         assert_eq!(msg.payload, &[0x21, 0x00, 0x00, 0x01, 0xff]);
@@ -431,7 +429,7 @@ mod tests {
         hs.coalesce(&mut input).unwrap();
         assert_eq!(hs.spans.len(), 1);
 
-        let (msg, discard) = std::dbg!(hs.iter(&input).next().unwrap());
+        let (msg, discard) = dbg!(hs.iter(&input).next().unwrap());
         assert_eq!(msg.typ, ContentType::Handshake);
         assert_eq!(msg.version, ProtocolVersion::TLSv1_3);
         assert_eq!(msg.payload, &[0x21, 0x00, 0x00, 0x05, 1, 2, 3, 4, 5]);
@@ -488,7 +486,7 @@ mod tests {
 
         while let Some(message) = iter.next() {
             let plain = message.unwrap().into_plain_message();
-            std::println!("message {plain:?}");
+            println!("message {plain:?}");
 
             hs.input_message(plain, &locator, iter.bytes_consumed());
         }

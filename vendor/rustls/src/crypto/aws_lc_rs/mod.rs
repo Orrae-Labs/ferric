@@ -1,4 +1,3 @@
-use alloc::vec::Vec;
 
 use pki_types::PrivateKeyDer;
 use webpki::aws_lc_rs as webpki_algs;
@@ -9,7 +8,7 @@ use crate::enums::SignatureScheme;
 use crate::rand::GetRandomFailed;
 use crate::sign::SigningKey;
 use crate::suites::SupportedCipherSuite;
-use crate::sync::Arc;
+use std::sync::Arc;
 use crate::webpki::WebPkiSupportedAlgorithms;
 use crate::{Error, OtherError};
 
@@ -24,7 +23,6 @@ pub(crate) mod hash;
 pub(crate) mod hmac;
 pub(crate) mod kx;
 pub(crate) mod quic;
-#[cfg(feature = "std")]
 pub(crate) mod ticketer;
 #[cfg(feature = "tls12")]
 pub(crate) mod tls12;
@@ -263,7 +261,6 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     kx_group::MLKEM1024,
 ];
 
-#[cfg(feature = "std")]
 pub use ticketer::Ticketer;
 
 /// Are we in FIPS mode?
@@ -271,15 +268,8 @@ pub(super) fn fips() -> bool {
     aws_lc_rs::try_fips_mode().is_ok()
 }
 
-pub(super) fn unspecified_err(_e: aws_lc_rs::error::Unspecified) -> Error {
-    #[cfg(feature = "std")]
-    {
-        Error::Other(OtherError(Arc::new(_e)))
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        Error::Other(OtherError())
-    }
+pub(super) fn unspecified_err(e: aws_lc_rs::error::Unspecified) -> Error {
+    Error::Other(OtherError(Arc::new(e)))
 }
 
 #[cfg(test)]

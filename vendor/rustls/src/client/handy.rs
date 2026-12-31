@@ -2,7 +2,7 @@ use pki_types::ServerName;
 
 use crate::enums::SignatureScheme;
 use crate::msgs::persist;
-use crate::sync::Arc;
+use std::sync::Arc;
 use crate::{NamedGroup, client, sign};
 
 /// An implementer of `ClientSessionStore` which does nothing.
@@ -31,9 +31,8 @@ impl client::ClientSessionStore for NoClientSessionStorage {
     }
 }
 
-#[cfg(any(feature = "std", feature = "hashbrown"))]
 mod cache {
-    use alloc::collections::VecDeque;
+    use std::collections::VecDeque;
     use core::fmt;
 
     use pki_types::ServerName;
@@ -85,7 +84,6 @@ mod cache {
         /// For example, `new(100)` remembers up to 13 servers. Any `size`
         /// from 1 to 8 remembers one server, and a `size` of 0 remembers
         /// none.
-        #[cfg(feature = "std")]
         pub fn new(size: usize) -> Self {
             // Round up so that any non-zero size holds at least one server.
             let max_servers = size.saturating_add(MAX_TLS13_TICKETS_PER_SERVER - 1)
@@ -95,25 +93,6 @@ mod cache {
             }
         }
 
-        /// Make a new `ClientSessionMemoryCache`.
-        ///
-        /// `size` determines the maximum number of servers to remember:
-        /// `size` divided by `MAX_TLS13_TICKETS_PER_SERVER` (8), rounded
-        /// up. Each server keeps up to 8 TLS 1.3 tickets. When the maximum
-        /// is reached, the server that was added first is evicted.
-        ///
-        /// For example, `new(100)` remembers up to 13 servers. Any `size`
-        /// from 1 to 8 remembers one server, and a `size` of 0 remembers
-        /// none.
-        #[cfg(not(feature = "std"))]
-        pub fn new<M: crate::lock::MakeMutex>(size: usize) -> Self {
-            // Round up so that any non-zero size holds at least one server.
-            let max_servers = size.saturating_add(MAX_TLS13_TICKETS_PER_SERVER - 1)
-                / MAX_TLS13_TICKETS_PER_SERVER;
-            Self {
-                servers: Mutex::new::<M>(limited_cache::LimitedCache::new(max_servers)),
-            }
-        }
     }
 
     impl super::client::ClientSessionStore for ClientSessionMemoryCache {
@@ -207,7 +186,6 @@ mod cache {
     }
 }
 
-#[cfg(any(feature = "std", feature = "hashbrown"))]
 pub use cache::ClientSessionMemoryCache;
 
 #[derive(Debug)]
@@ -266,12 +244,9 @@ impl client::ResolvesClientCert for AlwaysResolvesClientRawPublicKeys {
 mod tests {
     use crate::crypto::aws_lc_rs as provider;
     use core::time::Duration;
-    use std::prelude::v1::*;
-    use std::{format, vec};
 
     use pki_types::{ServerName, UnixTime};
 
-    #[cfg(feature = "std")]
     use super::ClientSessionMemoryCache;
     use super::NoClientSessionStorage;
     use provider::cipher_suite;
@@ -285,7 +260,7 @@ mod tests {
     use crate::msgs::persist::Tls13ClientSessionValue;
     use crate::pki_types::CertificateDer;
     use crate::suites::SupportedCipherSuite;
-    use crate::sync::Arc;
+    use std::sync::Arc;
     use crate::{DigitallySignedStruct, Error, SignatureScheme, sign};
 
     #[test]
@@ -405,7 +380,6 @@ mod tests {
 
     /// For each `size` from 1 to 8, the cache keeps one server's key
     /// exchange hint and TLS 1.3 ticket.
-    #[cfg(feature = "std")]
     #[test]
     fn test_clientsessionmemorycache_small_sizes_retain_server() {
         for size in 1..=8 {
@@ -422,7 +396,6 @@ mod tests {
 
     /// A cache of size 9 remembers two servers: after three servers are
     /// added, the first is evicted and the other two remain.
-    #[cfg(feature = "std")]
     #[test]
     fn test_clientsessionmemorycache_evicts_oldest_server() {
         let c = ClientSessionMemoryCache::new(9);
@@ -442,7 +415,6 @@ mod tests {
     /// Test helper: builds a placeholder TLS 1.3 ticket. Its contents are
     /// empty or dummy values; the tests only check whether the cache
     /// keeps it.
-    #[cfg(feature = "std")]
     fn tls13_session(now: UnixTime) -> Tls13ClientSessionValue {
         let SupportedCipherSuite::Tls13(tls13_suite) = cipher_suite::TLS13_AES_256_GCM_SHA384
         else {

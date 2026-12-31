@@ -32,18 +32,15 @@
 //! [cc_cd]: crate::ClientConfig::cert_decompressors
 //! [sc_cd]: crate::ServerConfig::cert_decompressors
 
-#[cfg(feature = "std")]
-use alloc::collections::VecDeque;
-use alloc::vec::Vec;
+use std::collections::VecDeque;
 use core::fmt::Debug;
-#[cfg(feature = "std")]
 use std::sync::Mutex;
 
 use crate::enums::CertificateCompressionAlgorithm;
 use crate::msgs::base::{Payload, PayloadU24};
 use crate::msgs::codec::Codec;
 use crate::msgs::handshake::{CertificatePayloadTls13, CompressedCertificatePayload};
-use crate::sync::Arc;
+use std::sync::Arc;
 
 /// Returns the supported `CertDecompressor` implementations enabled
 /// by crate features.
@@ -170,7 +167,7 @@ mod feat_zlib_rs {
             input: Vec<u8>,
             level: CompressionLevel,
         ) -> Result<Vec<u8>, CompressionFailed> {
-            let mut output = alloc::vec![0u8; compress_bound(input.len())];
+            let mut output = vec![0u8; compress_bound(input.len())];
             let config = match level {
                 CompressionLevel::Interactive => DeflateConfig::default(),
                 CompressionLevel::Amortized => DeflateConfig::best_compression(),
@@ -302,14 +299,12 @@ pub enum CompressionCache {
     Disabled,
 
     /// Compressions are stored in an LRU cache.
-    #[cfg(feature = "std")]
     Enabled(CompressionCacheInner),
 }
 
 /// Innards of an enabled CompressionCache.
 ///
 /// You cannot make one of these directly. Use [`CompressionCache::new`].
-#[cfg(feature = "std")]
 #[derive(Debug)]
 pub struct CompressionCacheInner {
     /// Maximum size of underlying storage.
@@ -324,7 +319,6 @@ pub struct CompressionCacheInner {
 impl CompressionCache {
     /// Make a `CompressionCache` that stores up to `size` compressed
     /// certificate messages.
-    #[cfg(feature = "std")]
     pub fn new(size: usize) -> Self {
         if size == 0 {
             return Self::Disabled;
@@ -349,12 +343,10 @@ impl CompressionCache {
         match self {
             Self::Disabled => Self::uncached_compression(compressor, original),
 
-            #[cfg(feature = "std")]
             Self::Enabled(_) => self.compression_for_impl(compressor, original),
         }
     }
 
-    #[cfg(feature = "std")]
     fn compression_for_impl(
         &self,
         compressor: &dyn CertCompressor,
@@ -438,20 +430,11 @@ impl CompressionCache {
 
 impl Default for CompressionCache {
     fn default() -> Self {
-        #[cfg(feature = "std")]
-        {
-            // 4 entries allows 2 certificate chains times 2 compression algorithms
-            Self::new(4)
-        }
-
-        #[cfg(not(feature = "std"))]
-        {
-            Self::Disabled
-        }
+        // 4 entries allows 2 certificate chains times 2 compression algorithms
+        Self::new(4)
     }
 }
 
-#[cfg_attr(not(feature = "std"), allow(dead_code))]
 #[derive(Debug)]
 pub(crate) struct CompressionCacheEntry {
     // cache key is algorithm + original:
@@ -470,7 +453,6 @@ impl CompressionCacheEntry {
 
 #[cfg(all(test, any(feature = "brotli", feature = "zlib")))]
 mod tests {
-    use std::{println, vec};
 
     use super::*;
 
