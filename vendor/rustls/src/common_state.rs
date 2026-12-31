@@ -516,6 +516,10 @@ impl CommonState {
         desc: AlertDescription,
         err: impl Into<Error>,
     ) -> Error {
+        // RFC 8446 section 6.1: nothing follows a `close_notify`, also not another alert.
+        if self.has_sent_close_notify {
+            return err.into();
+        }
         debug_assert!(!self.sent_fatal_alert);
         let m = Message::build_alert(AlertLevel::Fatal, desc);
         self.send_msg(m, self.record_layer.is_encrypting());

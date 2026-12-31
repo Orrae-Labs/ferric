@@ -179,6 +179,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **A TLS client with early data does not use a nonce twice**: after a retry request and a resumed session, a client that closed the connection during the handshake encrypted two records with the same key and nonce. Ferric does not send early data, so its own connections were not affected.
 - **Clear error for a certificate revocation list with the wrong kind of key**: the TLS library reported an unspecified error when the signature algorithm of a list did not match the key of its issuer.
+- **No TLS alert after a connection was closed**: after Ferric closed a connection, a broken record from the peer made it send one more alert, which RFC 8446 does not allow.
 - **TLS exporters refuse labels that are too long**: a label of 250 bytes or more gave wrong keying material without an error.
 - **HPKE contexts stop before they use a nonce again**: the limit on the number of messages of one context, about 4 billion, was never applied. Encrypted Client Hello uses HPKE.
 - **Copies of TLS secrets are wiped from memory**: some temporary copies of traffic secrets and of the key for session tickets stayed in memory after use.

@@ -36,8 +36,8 @@ mod tests {
     use crate::tls13::key_schedule::{derive_traffic_iv, derive_traffic_key};
     use crate::verify::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use crate::{
-        ConnectionCommon, DigitallySignedStruct, DistinguishedName, HandshakeKind, KeyLog,
-        ServerConfig, ServerConnection, SideData, version,
+        CommonState, ConnectionCommon, DigitallySignedStruct, DistinguishedName, HandshakeKind,
+        KeyLog, ServerConfig, ServerConnection, Side, SideData, version,
     };
 
     /// The answer of a TLS 1.3 server to the record `client_hello`.
@@ -317,6 +317,24 @@ mod tests {
             .map(|(a, b)| a ^ b)
             .collect();
         assert_ne!(difference, [0x15, 0x00, 0x15]);
+    }
+
+    #[test]
+    fn no_fatal_alert_follows_a_close_notify() {
+        let mut common = CommonState::new(Side::Client);
+        common.send_close_notify();
+        let error = common.send_fatal_alert(AlertDescription::DecodeError, Error::DecryptError);
+        assert_eq!(error, Error::DecryptError);
+
+        let mut sent = Vec::new();
+        while common.wants_write() {
+            common.sendable_tls.write_to(&mut sent).unwrap();
+        }
+        assert_eq!(
+            sent,
+            [21, 3, 3, 0, 2, 1, 0],
+            "a close_notify and nothing else"
+        );
     }
 
     fn sent_by<D: SideData>(conn: &mut ConnectionCommon<D>) -> Vec<u8> {
