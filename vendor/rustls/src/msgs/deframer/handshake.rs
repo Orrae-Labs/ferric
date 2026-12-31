@@ -507,6 +507,6 @@ mod tests {
         drop(iter);
 
         input.drain(0..discard);
-        assert!(input.is_empty());
+        assert_eq!(input, [0u8; 0]);
     }
 }

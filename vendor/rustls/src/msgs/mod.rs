@@ -65,7 +65,7 @@ mod tests {
             let m = OutboundOpaqueMessage::read(&mut r).unwrap();
 
             let out = m.clone().encode();
-            assert!(!out.is_empty());
+            assert_ne!(out, [0u8; 0]);
 
             Message::try_from(m.into_plain_message()).unwrap();
         }

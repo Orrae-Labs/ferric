@@ -2469,7 +2469,7 @@ impl Codec<'_> for HpkeKeyConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EchConfigContents {
     pub key_config: HpkeKeyConfig,
     pub maximum_name_length: u8,
@@ -2520,7 +2520,7 @@ impl Codec<'_> for EchConfigContents {
 }
 
 /// An encrypted client hello (ECH) config.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EchConfigPayload {
     /// A recognized V18 ECH configuration.
     V18(EchConfigContents),

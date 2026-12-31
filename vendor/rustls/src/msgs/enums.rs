@@ -452,7 +452,7 @@ pub(crate) mod tests {
         let first_v = get8(&first);
         let last_v = get8(&last);
 
-        for val in first_v..last_v + 1 {
+        for val in first_v..=last_v {
             let mut buf = Vec::new();
             val.encode(&mut buf);
             assert_eq!(buf.len(), 1);
@@ -466,7 +466,7 @@ pub(crate) mod tests {
         let first_v = get16(&first);
         let last_v = get16(&last);
 
-        for val in first_v..last_v + 1 {
+        for val in first_v..=last_v {
             let mut buf = Vec::new();
             val.encode(&mut buf);
             assert_eq!(buf.len(), 2);
