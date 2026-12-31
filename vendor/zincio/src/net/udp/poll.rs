@@ -517,4 +517,5 @@ impl PollUdpSocket {
 }
 
 impl_poll_handle_traits!(PollUdpSocket, socket);
+impl_poll_unbuffered_traits!(PollUdpSocket, socket);
 impl_poll_handle_windows_traits!(PollUdpSocket, socket);

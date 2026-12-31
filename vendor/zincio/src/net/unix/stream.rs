@@ -326,27 +326,6 @@ impl PollUnixStream {
         })
     }
 
-    /// Converts this poll stream into an adaptive `UnixStream`.
-    #[inline]
-    pub fn into_adaptive(self) -> UnixStream {
-        self.stream
-    }
-
-    /// Converts this poll stream into a completion-based `UnixStream`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the underlying I/O operation fails.
-    #[inline]
-    pub fn into_completion(self) -> Result<UnixStream, io::Error> {
-        let mut stream = self.stream;
-        stream.handle.rebind_mode(RegistrationMode::Completion)?;
-        stream
-            .inner
-            .set_nonblocking(!stream.handle.uses_completion())?;
-        Ok(stream)
-    }
-
     /// Returns the local address of this connection.
     ///
     /// # Errors

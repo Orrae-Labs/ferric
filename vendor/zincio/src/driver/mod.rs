@@ -283,21 +283,6 @@ impl AnyDriver {
 
     #[cfg(target_os = "linux")]
     #[inline]
-    pub(crate) fn new_uring_custom(builder: &io_uring::Builder) -> Result<Self, io::Error> {
-        Self::new_uring_custom_with_entries(4096, builder)
-    }
-
-    #[cfg(target_os = "linux")]
-    #[inline]
-    pub(crate) fn new_uring_custom_with_entries(
-        entries: u32,
-        builder: &io_uring::Builder,
-    ) -> Result<Self, io::Error> {
-        Ok(Self::IoUring(UringDriver::new(entries, builder)?))
-    }
-
-    #[cfg(target_os = "linux")]
-    #[inline]
     pub(crate) fn new_uring() -> Result<Self, io::Error> {
         Self::new_uring_with_entries(4096)
     }
@@ -305,18 +290,7 @@ impl AnyDriver {
     #[cfg(target_os = "linux")]
     #[inline]
     pub(crate) fn new_uring_with_entries(entries: u32) -> Result<Self, io::Error> {
-        let mut builder = io_uring::IoUring::builder();
-        builder
-            .setup_single_issuer()
-            .setup_coop_taskrun()
-            .setup_taskrun_flag()
-            .setup_submit_all();
-        if let Ok(driver) = Self::new_uring_custom_with_entries(entries, &builder) {
-            return Ok(driver);
-        }
-
-        // Fallback for older kernels: retry without the newer flags
-        Self::new_uring_custom_with_entries(entries, &io_uring::IoUring::builder())
+        Ok(Self::IoUring(UringDriver::new(entries)?))
     }
 
     #[inline]
@@ -451,6 +425,22 @@ impl AnyDriver {
         }
     }
 
+    /// Reads from a stream socket that is registered for readiness, if the driver has a way of its
+    /// own for that. Then all reads of the socket have to go through this.
+    #[cfg(target_os = "linux")]
+    #[inline]
+    pub(crate) fn poll_receive(
+        &self,
+        handle: &InnerRawHandle,
+        cx: &std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Option<Poll<io::Result<()>>> {
+        match self {
+            Self::IoUring(driver) => Some(driver.poll_receive(handle, cx, buf)),
+            Self::Mio(_) | Self::Mock(_) => None,
+        }
+    }
+
     #[inline]
     pub(crate) fn poll_completion(&self, token: usize, waker: &Waker) -> Poll<CompletionCode> {
         match self {
@@ -532,7 +522,7 @@ mod tests {
     /// A ring waiting with a request in flight (here the interrupt eventfd's read) is
     /// idle, not waiting on I/O: on kernels with `IORING_FEAT_NO_IOWAIT` the wait must
     /// not show as I/O pressure.
-    #[cfg(io_uring_no_iowait)]
+    #[cfg(io_uring_0_7)]
     #[cfg_attr(miri, ignore)]
     #[test]
     fn test_uring_driver_idle_wait_is_not_io_wait() {

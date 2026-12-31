@@ -1,18 +1,24 @@
+mod buffers;
+
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use io_uring::types::{SubmitArgs, Timespec};
-use io_uring::{opcode, squeue, types, IoUring};
+use io_uring::{cqueue, opcode, squeue, types, IoUring};
 use mio::{Interest, Token};
 use slab::Slab;
 use smallvec::SmallVec;
+use tokio::io::ReadBuf;
 
+use self::buffers::{ReceiveBuffers, Received};
 use crate::driver::{replace_waker, Interruptor, LateResult};
+use crate::sys::syscall_result;
 use crate::{
     driver::{Driver, RegistrationMode},
     fd_inner::InnerRawHandle,
@@ -25,11 +31,11 @@ const KEY_KIND_MASK: u64 = (1u64 << KEY_KIND_BITS) - 1;
 const POLL_READ_KEY_KIND: u64 = 0;
 const COMPLETION_KEY_KIND: u64 = 1;
 const POLL_WRITE_KEY_KIND: u64 = 2;
+const RECEIVE_KEY_KIND: u64 = 3;
 
 // No token is this large.
 const INTERRUPT_KEY: u64 = u64::MAX;
-const TIMEOUT_KEY: u64 = u64::MAX - 1;
-const CANCEL_KEY: u64 = u64::MAX - 2;
+const CANCEL_KEY: u64 = u64::MAX - 1;
 
 /// The size of the counter that an event descriptor gives.
 const INTERRUPT_LEN: u32 = u64::BITS / 8;
@@ -37,6 +43,28 @@ const INTERRUPT_LEN: u32 = u64::BITS / 8;
 /// How long a driver that goes waits for the operations that it has canceled. They end at once,
 /// except for access to a file that has begun already.
 const TEARDOWN_LIMIT: Duration = Duration::from_secs(1);
+
+/// Sets up a ring that one thread uses.
+///
+/// This needs Linux 6.1. Completions wait there until this thread asks for them, all at once, and
+/// do not interrupt it. Without that, epoll is faster.
+pub(super) fn build_ring(entries: u32) -> io::Result<IoUring> {
+    let mut linux_6_1 = IoUring::builder();
+    linux_6_1
+        .setup_single_issuer()
+        .setup_defer_taskrun()
+        .setup_taskrun_flag()
+        .setup_submit_all();
+    #[cfg(io_uring_0_7)]
+    {
+        let mut linux_6_6 = linux_6_1.clone();
+        linux_6_6.setup_no_sqarray();
+        if let Ok(ring) = linux_6_6.build(entries) {
+            return Ok(ring);
+        }
+    }
+    linux_6_1.build(entries)
+}
 
 /// Holds the event descriptor open, because another thread can use it while the runtime goes.
 #[expect(
@@ -73,10 +101,25 @@ enum PollSide {
     Armed(Waker),
 }
 
+/// What the last read of a socket has left. See [`UringDriver::poll_receive`].
+enum Receive {
+    Idle {
+        /// Whether a read is likely to find data at once.
+        has_more: bool,
+    },
+    /// The kernel waits for data, and wakes this when it has some.
+    Waiting(Waker),
+    /// There is data that the task has not read yet.
+    Data { received: Received, has_more: bool },
+    /// The peer sends nothing more (zero), or the read failed (a negated error code).
+    Ended(i32),
+}
+
 struct PollRegistration {
     fd: RawFd,
     read: PollSide,
     write: PollSide,
+    receive: Receive,
 }
 
 impl PollRegistration {
@@ -98,6 +141,25 @@ enum HandleRegistration {
     Closing(usize),
 }
 
+/// A completion, copied out of the queue.
+#[derive(Clone, Copy)]
+struct Outcome {
+    key: u64,
+    result: i32,
+    flags: u32,
+}
+
+impl Outcome {
+    #[inline]
+    fn new(cqe: &cqueue::Entry) -> Self {
+        Self {
+            key: cqe.user_data(),
+            result: cqe.result(),
+            flags: cqe.flags(),
+        }
+    }
+}
+
 /// An operation that the kernel has accepted.
 ///
 /// The kernel uses the memory of the operation until its completion arrives. If the operation is
@@ -114,6 +176,10 @@ enum Completion {
 struct DriverState {
     registrations: Slab<HandleRegistration>,
     completions: Slab<Completion>,
+    /// Shared only to keep them if the kernel still needs them after the driver is gone.
+    buffers: Rc<ReceiveBuffers>,
+    /// How many reads can get one of the buffers.
+    receiving: usize,
 }
 
 /// What a batch of completions leaves to do once the driver is free for other calls: a waker or an
@@ -146,26 +212,23 @@ impl Finished {
 pub(crate) struct UringDriver {
     ring: RefCell<IoUring>,
     state: RefCell<DriverState>,
-    /// Completions, as key and result, that had to make room in the completion queue before
-    /// their turn.
-    early: RefCell<Vec<(u64, i32)>>,
+    /// Completions that had to make room in the completion queue before their turn.
+    early: RefCell<Vec<Outcome>>,
     interrupt_eventfd: Arc<OwnedFd>,
     interrupt_buffer: RefCell<Box<[u8; INTERRUPT_LEN as usize]>>,
     /// Whether the kernel can write to `interrupt_buffer`.
     is_interrupt_armed: Cell<bool>,
     /// Whether the driver is being dropped.
     is_closing: Cell<bool>,
-    ext_arg: bool,
-    #[cfg(io_uring_no_iowait)]
+    #[cfg(io_uring_0_7)]
     no_iowait: bool,
-    timespec: RefCell<Box<Timespec>>,
 }
 
 impl Drop for UringDriver {
     /// Waits until the kernel uses none of the memory that the driver owns.
     ///
-    /// Each operation and each handle holds the driver, so only abandoned operations and canceled
-    /// polls are left.
+    /// Each operation and each handle holds the driver, so only abandoned operations, and canceled
+    /// polls and reads, are left.
     fn drop(&mut self) {
         self.is_closing.set(true);
         let deadline = Instant::now() + TEARDOWN_LIMIT;
@@ -179,20 +242,22 @@ impl Drop for UringDriver {
                 };
         }
         if !self.is_unused() {
-            let completions = std::mem::take(&mut self.state.get_mut().completions);
+            let state = self.state.get_mut();
+            let completions = std::mem::take(&mut state.completions);
+            let buffers = Rc::clone(&state.buffers);
             let interrupt_buffer = std::mem::take(self.interrupt_buffer.get_mut());
             #[expect(
                 clippy::mem_forget,
                 reason = "the kernel can still write to this memory"
             )]
-            std::mem::forget((completions, interrupt_buffer));
+            std::mem::forget((completions, buffers, interrupt_buffer));
         }
     }
 }
 
 impl UringDriver {
     #[inline]
-    pub(crate) fn new(entries: u32, builder: &io_uring::Builder) -> Result<Self, io::Error> {
+    pub(crate) fn new(entries: u32) -> Result<Self, io::Error> {
         #[expect(
             unsafe_code,
             reason = "system call through libc, which has no safe wrapper"
@@ -210,32 +275,32 @@ impl UringDriver {
         // knows it.
         let eventfd = unsafe { OwnedFd::from_raw_fd(eventfd) };
 
-        let ring = builder.build(entries)?;
-        if !ring.params().is_feature_nodrop() {
-            return Err(io::Error::new(
-                ErrorKind::Unsupported,
-                "io_uring loses completions on this kernel (older than Linux 5.5)",
-            ));
-        }
-        let ext_arg = ring.params().is_feature_ext_arg();
-        // Linux 6.15+; under SQPOLL the kernel thread submits, and waits are not entered.
-        #[cfg(io_uring_no_iowait)]
-        let no_iowait = ring.params().is_feature_no_iowait() && !ring.params().is_setup_sqpoll();
+        let ring = build_ring(entries)?;
+        // Linux 6.15+
+        #[cfg(io_uring_0_7)]
+        let no_iowait = ring.params().is_feature_no_iowait();
+        #[expect(
+            unsafe_code,
+            reason = "the kernel writes to the buffers for as long as it needs them"
+        )]
+        // SAFETY: the state that has the buffers is declared after the ring, so the ring is closed
+        // first. `drop` leaks the buffers if a read is still in flight.
+        let buffers = unsafe { ReceiveBuffers::register(&ring) }?;
         let driver = Self {
             ring: RefCell::new(ring),
             state: RefCell::new(DriverState {
                 registrations: Slab::with_capacity(entries as usize),
                 completions: Slab::with_capacity(entries as usize),
+                buffers: Rc::new(buffers),
+                receiving: 0,
             }),
             early: RefCell::default(),
             interrupt_eventfd: Arc::new(eventfd),
             interrupt_buffer: RefCell::new(Box::new([0; INTERRUPT_LEN as usize])),
             is_interrupt_armed: Cell::new(false),
             is_closing: Cell::new(false),
-            ext_arg,
-            #[cfg(io_uring_no_iowait)]
+            #[cfg(io_uring_0_7)]
             no_iowait,
-            timespec: RefCell::new(Box::new(Timespec::new())),
         };
 
         driver.submit_interrupt();
@@ -245,7 +310,8 @@ impl UringDriver {
 
     /// Whether the kernel uses no memory of the driver.
     fn is_unused(&self) -> bool {
-        self.state.borrow().completions.is_empty() && !self.is_interrupt_armed.get()
+        let state = self.state.borrow();
+        state.completions.is_empty() && state.receiving == 0 && !self.is_interrupt_armed.get()
     }
 
     #[inline]
@@ -261,6 +327,11 @@ impl UringDriver {
             POLL_READ_KEY_KIND
         };
         ((token.0 as u64) << KEY_KIND_BITS) | kind
+    }
+
+    #[inline]
+    const fn encode_receive_key(token: Token) -> u64 {
+        ((token.0 as u64) << KEY_KIND_BITS) | RECEIVE_KEY_KIND
     }
 
     #[inline]
@@ -296,7 +367,7 @@ impl UringDriver {
                     // The kernel lacks memory or room for completions.
                     Some(libc::EBUSY | libc::EAGAIN) => {
                         let mut early = self.early.borrow_mut();
-                        early.extend(ring.completion().map(|cqe| (cqe.user_data(), cqe.result())));
+                        early.extend(ring.completion().map(|cqe| Outcome::new(&cqe)));
                         // Memory does not come back sooner if this thread keeps a CPU busy.
                         std::thread::sleep(Duration::from_millis(1));
                     }
@@ -338,9 +409,9 @@ impl UringDriver {
 
     /// Submits what is queued, and waits for a completion for at most `timeout`.
     fn submit_and_wait(&self, timeout: Option<Duration>) -> Result<(), io::Error> {
-        let mut ring = self.ring.borrow_mut();
+        let ring = self.ring.borrow();
         let result = match timeout {
-            #[cfg(io_uring_no_iowait)]
+            #[cfg(io_uring_0_7)]
             _ if self.no_iowait => {
                 let timeout = timeout.map(Timespec::from);
                 let mut args = SubmitArgs::new();
@@ -354,21 +425,9 @@ impl UringDriver {
                 )
             }
             None => ring.submit_and_wait(1),
-            // Linux 5.11+
-            Some(timeout) if self.ext_arg => ring
+            Some(timeout) => ring
                 .submitter()
                 .submit_with_args(1, &SubmitArgs::new().timespec(&timeout.into())),
-            Some(timeout) => {
-                drop(ring);
-                let mut timespec = self.timespec.borrow_mut();
-                **timespec = timeout.into();
-                let entry = opcode::Timeout::new(&raw const **timespec)
-                    .build()
-                    .user_data(TIMEOUT_KEY);
-                self.push_entry(&entry)?;
-                ring = self.ring.borrow_mut();
-                ring.submit_and_wait(1)
-            }
         };
         match result {
             Ok(_) => Ok(()),
@@ -413,11 +472,11 @@ impl UringDriver {
         let mut finished = Finished::default();
         {
             let mut state = self.state.borrow_mut();
-            for (key, result) in self.early.borrow_mut().drain(..) {
-                state.finish(key, result, &mut finished);
+            for outcome in self.early.borrow_mut().drain(..) {
+                state.finish(outcome, &mut finished);
             }
             for cqe in self.ring.borrow_mut().completion() {
-                state.finish(cqe.user_data(), cqe.result(), &mut finished);
+                state.finish(Outcome::new(&cqe), &mut finished);
             }
         }
         if finished.is_interrupted {
@@ -454,20 +513,25 @@ impl UringDriver {
 }
 
 impl DriverState {
-    /// Records the completion with `key`.
+    /// Records a completion.
     #[inline]
-    fn finish(&mut self, key: u64, result: i32, finished: &mut Finished) {
+    fn finish(&mut self, outcome: Outcome, finished: &mut Finished) {
+        let Outcome { key, result, .. } = outcome;
         match key {
             INTERRUPT_KEY => {
                 finished.is_interrupted = true;
                 return;
             }
-            TIMEOUT_KEY | CANCEL_KEY => return,
+            CANCEL_KEY => return,
             _ => {}
         }
 
         let token = UringDriver::decode_token(key);
         let kind = key & KEY_KIND_MASK;
+        if kind == RECEIVE_KEY_KIND {
+            self.finish_receive(token, outcome, finished);
+            return;
+        }
         if kind != COMPLETION_KEY_KIND {
             // Wake the side whose poll this was: the registration's other
             // poll, if armed, is still in flight.
@@ -499,6 +563,185 @@ impl DriverState {
             }
         }
     }
+}
+
+impl DriverState {
+    /// Records the completion of a read of the handle with `token`.
+    fn finish_receive(&mut self, token: usize, outcome: Outcome, finished: &mut Finished) {
+        let Outcome { result, flags, .. } = outcome;
+        self.receiving -= 1;
+        let received = cqueue::buffer_select(flags).map(|buffer| {
+            let len = usize::try_from(result).unwrap_or(0);
+            #[expect(
+                unsafe_code,
+                reason = "only this knows that the numbers come from the kernel"
+            )]
+            // SAFETY: the kernel gives the buffer and the length of this completion, which is
+            // recorded once.
+            unsafe {
+                ReceiveBuffers::received(buffer, len)
+            }
+        });
+        let outcome = match received {
+            Some(received) if result > 0 => Receive::Data {
+                received,
+                has_more: cqueue::sock_nonempty(flags),
+            },
+            unused => {
+                if let Some(received) = unused {
+                    self.buffers.give_back(received);
+                }
+                Receive::Ended(result)
+            }
+        };
+        let unread = match self.registrations.get_mut(token) {
+            Some(HandleRegistration::Poll(registration)) => {
+                let waiting = std::mem::replace(&mut registration.receive, outcome);
+                if let Receive::Waiting(waker) = waiting {
+                    finished.wakers.push(waker);
+                }
+                return;
+            }
+            Some(HandleRegistration::Closing(polls @ 2..)) => {
+                *polls -= 1;
+                outcome
+            }
+            Some(HandleRegistration::Closing(_)) => {
+                self.registrations.remove(token);
+                outcome
+            }
+            Some(HandleRegistration::Completion) | None => outcome,
+        };
+        self.discard(unread);
+    }
+
+    /// Drops what a handle has not read.
+    fn discard(&self, receive: Receive) {
+        if let Receive::Data { received, .. } = receive {
+            self.buffers.give_back(received);
+        }
+    }
+}
+
+impl UringDriver {
+    /// Reads from a socket that is registered for readiness.
+    ///
+    /// If a read would have to wait, the kernel puts the data into one of the shared buffers when
+    /// it comes. That needs one system call for all sockets, where a poll needs another one for
+    /// each read. There is never more than one read in flight, so a peer cannot send more than the
+    /// task reads. While there is more data than one read takes, reads go to the socket directly,
+    /// which saves the copy.
+    pub(crate) fn poll_receive(
+        &self,
+        handle: &InnerRawHandle,
+        cx: &Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let token = handle.token;
+        loop {
+            let mut state = self.state.borrow_mut();
+            let DriverState {
+                registrations,
+                buffers,
+                ..
+            } = &mut *state;
+            let Some(HandleRegistration::Poll(registration)) = registrations.get_mut(token.0)
+            else {
+                return Poll::Ready(Err(unregistered(token)));
+            };
+            let fd = registration.fd;
+            match &mut registration.receive {
+                Receive::Waiting(waiting) => {
+                    let replaced = replace_waker(waiting, cx.waker());
+                    drop(state);
+                    drop(replaced);
+                    return Poll::Pending;
+                }
+                Receive::Data { received, has_more } => {
+                    buf.put_slice(buffers.take(received, buf.remaining()));
+                    if received.is_empty() {
+                        let idle = Receive::Idle {
+                            has_more: *has_more,
+                        };
+                        let empty = std::mem::replace(&mut registration.receive, idle);
+                        state.discard(empty);
+                    }
+                    return Poll::Ready(Ok(()));
+                }
+                Receive::Ended(result) => {
+                    let result = *result;
+                    // A later read gets the same from the socket.
+                    registration.receive = Receive::Idle { has_more: true };
+                    match -result {
+                        0 => return Poll::Ready(Ok(())),
+                        // All buffers are in use, so this waits for readiness instead.
+                        libc::ENOBUFS => {
+                            drop(state);
+                            self.submit_poll(handle, cx.waker().clone(), Interest::READABLE)?;
+                            return Poll::Pending;
+                        }
+                        libc::EINTR | libc::EAGAIN => {}
+                        code => return Poll::Ready(Err(io::Error::from_raw_os_error(code))),
+                    }
+                }
+                Receive::Idle { has_more: true } => {
+                    let room = buf.remaining();
+                    match receive_now(fd, buf) {
+                        Ok(read) => {
+                            registration.receive = Receive::Idle {
+                                // The end of the data is there for every later read.
+                                has_more: read == room || read == 0,
+                            };
+                            return Poll::Ready(Ok(()));
+                        }
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                            registration.receive = Receive::Idle { has_more: false };
+                        }
+                        Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                        Err(error) => return Poll::Ready(Err(error)),
+                    }
+                }
+                Receive::Idle { has_more: false } => {
+                    drop(state);
+                    self.submit_receive(token, fd, cx.waker())?;
+                    return Poll::Pending;
+                }
+            }
+        }
+    }
+
+    /// Has the kernel wait for data on a socket.
+    fn submit_receive(&self, token: Token, fd: RawFd, waker: &Waker) -> io::Result<()> {
+        let entry = opcode::Recv::new(types::Fd(fd), std::ptr::null_mut(), 0)
+            .buf_group(ReceiveBuffers::GROUP)
+            .build()
+            .flags(squeue::Flags::BUFFER_SELECT)
+            .user_data(Self::encode_receive_key(token));
+        self.push_entry(&entry)?;
+        let mut state = self.state.borrow_mut();
+        state.receiving += 1;
+        if let Some(HandleRegistration::Poll(registration)) = state.registrations.get_mut(token.0) {
+            registration.receive = Receive::Waiting(waker.clone());
+        }
+        Ok(())
+    }
+}
+
+/// Reads what a socket that does not block has.
+#[expect(
+    unsafe_code,
+    reason = "the system works on a raw descriptor, and writes to memory that is not initialized yet"
+)]
+fn receive_now(fd: RawFd, buf: &mut ReadBuf<'_>) -> io::Result<usize> {
+    // SAFETY: only the system writes to the free part, and it writes initialized bytes.
+    let free = unsafe { buf.unfilled_mut() };
+    // SAFETY: `free` is valid for writes of its length.
+    let read = unsafe { libc::recv(fd, free.as_mut_ptr().cast(), free.len(), 0) };
+    let read = syscall_result(read)?;
+    // SAFETY: the system has written this many bytes to the start of the free part.
+    unsafe { buf.assume_init(read) };
+    buf.advance(read);
+    Ok(read)
 }
 
 impl Driver for UringDriver {
@@ -558,6 +801,7 @@ impl Driver for UringDriver {
                     fd: handle.handle,
                     read: PollSide::Idle,
                     write: PollSide::Idle,
+                    receive: Receive::Idle { has_more: false },
                 }));
             }
         }
@@ -574,10 +818,19 @@ impl Driver for UringDriver {
                 return Err(unregistered(token));
             };
             let armed = match registration {
-                HandleRegistration::Poll(registration) => [&registration.read, &registration.write]
-                    .into_iter()
-                    .filter(|side| matches!(side, PollSide::Armed(_)))
-                    .count(),
+                HandleRegistration::Poll(PollRegistration {
+                    read,
+                    write,
+                    receive,
+                    ..
+                }) => [
+                    matches!(read, PollSide::Armed(_)),
+                    matches!(write, PollSide::Armed(_)),
+                    matches!(receive, Receive::Waiting(_)),
+                ]
+                .into_iter()
+                .filter(|is_armed| *is_armed)
+                .count(),
                 // Every operation holds the handle, so they have all ended or are abandoned.
                 HandleRegistration::Completion | HandleRegistration::Closing(_) => 0,
             };
@@ -589,8 +842,19 @@ impl Driver for UringDriver {
         };
 
         let mut result = Ok(());
-        // A poll holds the file, and with it the connection, open.
-        if let HandleRegistration::Poll(PollRegistration { read, write, .. }) = removed {
+        // A poll or read holds the file, and with it the connection, open.
+        if let HandleRegistration::Poll(PollRegistration {
+            read,
+            write,
+            receive,
+            ..
+        }) = removed
+        {
+            if let Receive::Waiting(_waker) = receive {
+                result = self.cancel(Self::encode_receive_key(token));
+            } else {
+                self.state.borrow().discard(receive);
+            }
             for (side, is_write) in [(read, false), (write, true)] {
                 if let PollSide::Armed(_waker) = side {
                     // The other poll has to end also if this fails.
@@ -631,6 +895,22 @@ impl Driver for UringDriver {
                 }
                 Some(HandleRegistration::Closing(_)) | None => return Err(unregistered(token)),
             };
+            if !is_write {
+                match &mut registration.receive {
+                    Receive::Idle { .. } => {}
+                    Receive::Waiting(waiting) => {
+                        let replaced = replace_waker(waiting, &waker);
+                        drop(state);
+                        drop(replaced);
+                        return Ok(());
+                    }
+                    Receive::Data { .. } | Receive::Ended(_) => {
+                        drop(state);
+                        waker.wake();
+                        return Ok(());
+                    }
+                }
+            }
             if let PollSide::Armed(armed) = registration.side(is_write) {
                 let replaced = replace_waker(armed, &waker);
                 drop(state);

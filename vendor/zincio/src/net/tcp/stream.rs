@@ -330,27 +330,6 @@ impl PollTcpStream {
         })
     }
 
-    /// Converts this poll stream into an adaptive `TcpStream`.
-    #[inline]
-    pub fn into_adaptive(self) -> TcpStream {
-        self.stream
-    }
-
-    /// Converts this poll stream into a completion-based `TcpStream`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the underlying I/O operation fails.
-    #[inline]
-    pub fn into_completion(self) -> Result<TcpStream, io::Error> {
-        let mut stream = self.stream;
-        stream.handle.rebind_mode(RegistrationMode::Completion)?;
-        stream
-            .inner
-            .set_nonblocking(!stream.handle.uses_completion())?;
-        Ok(stream)
-    }
-
     /// Returns the local address of this connection.
     ///
     /// # Errors
@@ -399,23 +378,6 @@ impl PollTcpStream {
     #[inline]
     pub fn shutdown(&self, how: Shutdown) -> Result<(), io::Error> {
         self.stream.shutdown(how)
-    }
-
-    /// Peeks at data from the socket without removing it from the buffer.
-    ///
-    /// This method uses readiness-based I/O and is compatible with `tokio::io`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the underlying I/O operation fails.
-    #[inline]
-    #[expect(
-        clippy::future_not_send,
-        reason = "the runtime polls each future on the thread that spawned it, so it never moves between threads"
-    )]
-    pub async fn peek(&self, buf: &mut [u8]) -> Result<usize, io::Error> {
-        let handle = &self.stream.handle;
-        poll_fn(|cx| handle.poll_read_into(cx, buf, RecvOp::new_peek)).await
     }
 }
 

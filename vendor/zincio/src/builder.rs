@@ -15,21 +15,12 @@ pub enum DriverKind {
     Iocp,
     /// Uses the mock driver for testing purposes.
     Mock,
-    /// Uses the `io_uring` driver (Linux only).
+    /// Uses the `io_uring` driver (Linux 6.1 and later).
     #[cfg(target_os = "linux")]
     IoUring,
-    /// Uses the `io_uring` driver with custom entry count (Linux only).
+    /// Uses the `io_uring` driver with custom entry count (Linux 6.1 and later).
     #[cfg(target_os = "linux")]
     IoUringEntries(u32),
-    /// Uses a custom `io_uring` driver (Linux only).
-    ///
-    /// A builder with `setup_coop_taskrun` or `setup_defer_taskrun` needs `setup_taskrun_flag` too.
-    /// Without it, the runtime does not see finished I/O while a task is always ready.
-    #[cfg(target_os = "linux")]
-    IoUringCustom(io_uring::Builder),
-    /// Uses a custom `io_uring` driver with custom entry count (Linux only).
-    #[cfg(target_os = "linux")]
-    IoUringCustomEntries(u32, io_uring::Builder),
 }
 
 impl DriverKind {
@@ -45,13 +36,7 @@ impl DriverKind {
             #[cfg(target_os = "linux")]
             Self::IoUring => AnyDriver::new_uring(),
             #[cfg(target_os = "linux")]
-            Self::IoUringCustom(builder) => AnyDriver::new_uring_custom(&builder),
-            #[cfg(target_os = "linux")]
             Self::IoUringEntries(entries) => AnyDriver::new_uring_with_entries(entries),
-            #[cfg(target_os = "linux")]
-            Self::IoUringCustomEntries(entries, builder) => {
-                AnyDriver::new_uring_custom_with_entries(entries, &builder)
-            }
         }
     }
 }
@@ -136,44 +121,6 @@ impl RuntimeBuilder {
     #[must_use]
     pub const fn batch_size(mut self, batch_size: usize) -> Self {
         self.batch_size = batch_size;
-        self
-    }
-
-    /// Configure the underlying `io_uring` builder.
-    ///
-    /// Only used when the `io_uring` driver is selected (Linux). Allows
-    /// tuning flags such as `setup_sqpoll`, `setup_coop_taskrun`,
-    /// `setup_submit_all`, etc. with automatic fallback for older kernels.
-    ///
-    /// # Example
-    /// ```
-    /// # #[cfg(target_os = "linux")]
-    /// # {
-    /// use zincio::RuntimeBuilder;
-    /// let rt = RuntimeBuilder::new()
-    ///     .uring(|b| { b.setup_sqpoll(2000); })
-    ///     .build()
-    ///     .unwrap();
-    /// # }
-    /// ```
-    #[cfg(target_os = "linux")]
-    #[must_use]
-    pub fn uring<F>(mut self, f: F) -> Self
-    where
-        F: FnOnce(&mut io_uring::Builder),
-    {
-        let (entries, mut builder) = match self.driver_kind.take() {
-            Some(DriverKind::IoUringCustom(b)) => (None, b),
-            Some(DriverKind::IoUringCustomEntries(e, b)) => (Some(e), b),
-            Some(DriverKind::IoUringEntries(e)) => (Some(e), io_uring::IoUring::builder()),
-            _ => (None, io_uring::IoUring::builder()),
-        };
-        f(&mut builder);
-        if let Some(entries) = entries {
-            self.driver_kind = Some(DriverKind::IoUringCustomEntries(entries, builder));
-        } else {
-            self.driver_kind = Some(DriverKind::IoUringCustom(builder));
-        }
         self
     }
 

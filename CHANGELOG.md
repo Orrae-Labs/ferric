@@ -113,6 +113,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 #### HTTP server
 
+- **Less work for each read with `io_uring`**: the kernel now puts data that a connection waits for into a shared buffer, and reports what has finished in batches. On Linux 6.18 with 2 CPUs, the reverse proxy answered 12% more requests per second than with `epoll` for 64 connections, and 28% more for 1,000.
 - **Files in memory are read directly with `io_uring`**: the size of a file and content that the system has in memory no longer go through a thread of the kernel. Small static files are now as fast as with `epoll`. Before, they were up to 37% slower over HTTP/2.
 - **No more HTTP/3 draft 29**: Ferric offers HTTP/3 (`h3`) with version 1 of QUIC only. It no longer offers `h3-29`, in TLS or in `Alt-Svc`, nor accepts the draft versions of QUIC.
 - **Timeouts have a status that fits**: when `timeout` was over, the response was always `408 Request Timeout`, after which clients may repeat the request. It is now `504 Gateway Timeout` if Ferric waited for a backend (of the reverse proxy, `auth_to`, CGI, FastCGI or SCGI), `408` if the client did not send the whole request body, and `503 Service Unavailable` otherwise. Check retry rules and alerts that name `408`.

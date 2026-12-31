@@ -236,6 +236,26 @@ impl InnerRawHandle {
         self.poll_op_poll(cx, &mut make_op(self, buf))
     }
 
+    /// Polls a read of a stream socket into the free part of `buf`.
+    ///
+    /// All reads of the socket have to go through this, because the driver can have data that no
+    /// read has taken yet.
+    #[inline]
+    pub(crate) fn poll_receive_buf(
+        &self,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(polled) = self.driver.poll_receive(self, cx, buf) {
+            return polled;
+        }
+        self.poll_read_buf(cx, buf)
+    }
+
     /// Polls a read into the free part of `buf`.
     #[expect(
         unsafe_code,

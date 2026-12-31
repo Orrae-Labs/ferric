@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use tokio::io::{AsyncRead as _, AsyncReadExt};
 use zincio::io::{AsyncRead, AsyncReadPoll, AsyncWrite, AsyncWritePoll, IoBuf, IoBufMut};
 use zincio::net::{PollUnixStream, TcpListener, TcpStream};
 use zincio::time::{sleep, timeout};
@@ -420,6 +421,131 @@ fn a_large_file_is_sent_whole() {
     }
 }
 
+/// Connections, more than the runtime has buffers for received data.
+const MORE_THAN_BUFFERS: usize = 300;
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test without its fixture cannot run, and every caller is a test"
+)]
+fn poll_connection() -> (PollUnixStream, std::os::unix::net::UnixStream) {
+    let (server, client) = std::os::unix::net::UnixStream::pair().unwrap();
+    server.set_nonblocking(true).unwrap();
+    (PollUnixStream::from_std(server).unwrap(), client)
+}
+
+// Requirement: a reader gets every byte once and in order, however large the pieces are that the
+// peer writes and that it reads, and then the end.
+#[test]
+fn a_poll_stream_reads_all_in_order() {
+    let Some(runtime) = runtime() else { return };
+    runtime.block_on(async {
+        for (written, read) in [
+            (1, 7),
+            (100, 3),
+            (4096, 4096),
+            (5000, 1000),
+            (100_000, 70_000),
+        ] {
+            let (mut server, mut client) = poll_connection();
+            let sent: Vec<u8> = (0..200_000_usize)
+                .map(|at| u8::try_from(at % 251).unwrap())
+                .collect();
+            let sent = sent[..(written * 50).min(sent.len())].to_vec();
+            let expected = sent.clone();
+            let writer = std::thread::spawn(move || {
+                for piece in sent.chunks(written) {
+                    client.write_all(piece).unwrap();
+                }
+            });
+            let mut received = Vec::new();
+            let mut buf = vec![0; read];
+            loop {
+                let len = AsyncReadExt::read(&mut server, &mut buf).await.unwrap();
+                if len == 0 {
+                    break;
+                }
+                received.extend_from_slice(&buf[..len]);
+            }
+            writer.join().unwrap();
+            assert!(received == expected, "{written} written, {read} read");
+        }
+    });
+}
+
+// Requirement: streams whose data nobody reads yet do not keep the others from theirs.
+#[test]
+fn unread_data_leaves_other_streams_working() {
+    let Some(runtime) = runtime() else { return };
+    runtime.block_on(async {
+        let mut unread = Vec::new();
+        for _ in 0..MORE_THAN_BUFFERS {
+            let (mut server, mut client) = poll_connection();
+            begin(&mut Box::pin(AsyncReadExt::read_u8(&mut server))).await;
+            client.write_all(b"text").unwrap();
+            unread.push((server, client));
+        }
+        sleep(SOON).await;
+        let (mut server, mut client) = poll_connection();
+        let read = zincio::spawn(async move {
+            let mut buf = [0; 5];
+            AsyncReadExt::read_exact(&mut server, &mut buf)
+                .await
+                .unwrap();
+            buf
+        });
+        sleep(SOON).await;
+        client.write_all(b"other").unwrap();
+        assert_eq!(&read.await, b"other");
+        for (server, _client) in &mut unread {
+            let mut buf = [0; 4];
+            AsyncReadExt::read_exact(server, &mut buf).await.unwrap();
+            assert_eq!(&buf, b"text");
+        }
+    });
+}
+
+// Requirement: a closed stream gives its buffer back, also if data came for it.
+#[test]
+fn closed_streams_leave_no_buffer_in_use() {
+    let Some(runtime) = runtime() else { return };
+    runtime.block_on(async {
+        for _ in 0..MORE_THAN_BUFFERS {
+            for is_early in [true, false] {
+                let (mut server, mut client) = poll_connection();
+                begin(&mut Box::pin(AsyncReadExt::read_u8(&mut server))).await;
+                client.write_all(b"text").unwrap();
+                if is_early {
+                    sleep(Duration::from_micros(100)).await;
+                }
+                drop(server);
+            }
+        }
+        let (mut server, mut client) = poll_connection();
+        client.write_all(b"text").unwrap();
+        let mut buf = [0; 4];
+        AsyncReadExt::read_exact(&mut server, &mut buf)
+            .await
+            .unwrap();
+        assert_eq!(&buf, b"text");
+    });
+}
+
+// Requirement: a task that asks whether a stream is readable learns of data that has already left
+// the socket.
+#[test]
+fn received_data_makes_a_stream_readable() {
+    let Some(runtime) = runtime() else { return };
+    runtime.block_on(async {
+        let (mut server, mut client) = poll_connection();
+        begin(&mut Box::pin(AsyncReadExt::read_u8(&mut server))).await;
+        client.write_all(b"t").unwrap();
+        sleep(SOON).await;
+        timeout(TOO_LONG, server.readable()).await.unwrap().unwrap();
+        assert_eq!(AsyncReadExt::read_u8(&mut server).await.unwrap(), b't');
+    });
+}
+
 // Requirement: reads at an offset return what the file has there, also at and behind its end,
 // whether the system has the data in memory or not.
 #[test]
@@ -443,6 +569,38 @@ fn a_file_is_read_at_any_offset() {
                 }
             }
             assert_eq!(read, expected, "from {offset}");
+        }
+    });
+}
+
+// Requirement: a read after the end of the data finds the end at once. A client of HTTP/1.1 uses a
+// connection again if it does not see that the peer has closed it.
+#[test]
+fn the_end_of_a_poll_stream_stays_known() {
+    let Some(runtime) = runtime() else { return };
+    runtime.block_on(async {
+        // The last piece fills the buffer of the reader or not, and is in a buffer of the kernel
+        // or not.
+        for len in [0, 10, 1000, 4096, 9_000, 9_096] {
+            let (mut stream, mut peer) = poll_connection();
+            peer.write_all(&vec![1; len]).unwrap();
+            drop(peer);
+            let mut total = 0;
+            loop {
+                match stream.read(&mut [0; 1000]).await.unwrap() {
+                    0 => break,
+                    read => total += read,
+                }
+            }
+            assert_eq!(total, len);
+            for _ in 0..2 {
+                let mut buf = [0; 10];
+                let mut buf = tokio::io::ReadBuf::new(&mut buf);
+                let again =
+                    poll_fn(|cx| Poll::Ready(Pin::new(&mut stream).poll_read(cx, &mut buf))).await;
+                assert!(matches!(again, Poll::Ready(Ok(()))), "after {len} bytes");
+                assert_eq!(buf.filled(), []);
+            }
         }
     });
 }

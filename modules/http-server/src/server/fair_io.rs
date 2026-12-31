@@ -43,15 +43,15 @@ macro_rules! impl_socket {
     ($socket:ty) => {
         impl Socket for $socket {
             fn watch(&self, cx: &mut Context<'_>, direction: Direction) {
-                let not_ready = || Err::<(), _>(io::ErrorKind::WouldBlock.into());
                 // The first call makes the socket forget that it was ready. The
                 // caller wakes its task itself, so the results do not matter.
                 match direction {
                     Direction::Read => {
-                        let _forgotten = self.try_io_readable(not_ready);
+                        self.forget_readable();
                         let _watched = self.poll_readable(cx);
                     }
                     Direction::Write => {
+                        let not_ready = || Err::<(), _>(io::ErrorKind::WouldBlock.into());
                         let _forgotten = self.try_io_writable(not_ready);
                         let _watched = self.poll_writable(cx);
                     }
