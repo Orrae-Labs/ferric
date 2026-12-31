@@ -401,13 +401,6 @@ pub enum CertificateError {
     BadSignature,
 
     /// A signature inside a certificate or on a handshake was made with an unsupported algorithm.
-    #[deprecated(
-        since = "0.23.29",
-        note = "use `UnsupportedSignatureAlgorithmContext` instead"
-    )]
-    UnsupportedSignatureAlgorithm,
-
-    /// A signature inside a certificate or on a handshake was made with an unsupported algorithm.
     UnsupportedSignatureAlgorithmContext {
         /// The signature algorithm OID that was unsupported.
         signature_algorithm_id: Vec<u8>,
@@ -491,8 +484,8 @@ impl PartialEq<Self> for CertificateError {
             ExpiredRevocationList, ExpiredRevocationListContext, InvalidOcspResponse,
             InvalidPurpose, InvalidPurposeContext, NotValidForName, NotValidForNameContext,
             NotValidYet, NotValidYetContext, Revoked, UnhandledCriticalExtension, UnknownIssuer,
-            UnknownRevocationStatus, UnsupportedSignatureAlgorithm,
-            UnsupportedSignatureAlgorithmContext, UnsupportedSignatureAlgorithmForPublicKeyContext,
+            UnknownRevocationStatus, UnsupportedSignatureAlgorithmContext,
+            UnsupportedSignatureAlgorithmForPublicKeyContext,
         };
         #[allow(clippy::match_like_matches_macro)]
         match (self, other) {
@@ -516,7 +509,6 @@ impl PartialEq<Self> for CertificateError {
                     not_before: right_not_before,
                 },
             ) => (left_time, left_not_before) == (right_time, right_not_before),
-            #[allow(deprecated)]
             (
                 UnsupportedSignatureAlgorithmContext {
                     signature_algorithm_id: left_signature_algorithm_id,
@@ -570,7 +562,6 @@ impl PartialEq<Self> for CertificateError {
             | (UnhandledCriticalExtension, UnhandledCriticalExtension)
             | (UnknownIssuer, UnknownIssuer)
             | (BadSignature, BadSignature)
-            | (UnsupportedSignatureAlgorithm, UnsupportedSignatureAlgorithm)
             | (NotValidForName, NotValidForName)
             | (InvalidPurpose, InvalidPurpose)
             | (InvalidOcspResponse, InvalidOcspResponse)
@@ -602,8 +593,8 @@ impl From<CertificateError> for AlertDescription {
             ExpiredRevocationList, ExpiredRevocationListContext, InvalidOcspResponse,
             InvalidPurpose, InvalidPurposeContext, NotValidForName, NotValidForNameContext,
             NotValidYet, NotValidYetContext, Other, Revoked, UnhandledCriticalExtension,
-            UnknownIssuer, UnknownRevocationStatus, UnsupportedSignatureAlgorithm,
-            UnsupportedSignatureAlgorithmContext, UnsupportedSignatureAlgorithmForPublicKeyContext,
+            UnknownIssuer, UnknownRevocationStatus, UnsupportedSignatureAlgorithmContext,
+            UnsupportedSignatureAlgorithmForPublicKeyContext,
         };
         match e {
             BadEncoding
@@ -624,9 +615,7 @@ impl From<CertificateError> for AlertDescription {
             | ExpiredRevocationList
             | ExpiredRevocationListContext { .. } => Self::UnknownCA,
             InvalidOcspResponse => Self::BadCertificateStatusResponse,
-            #[allow(deprecated)]
             BadSignature
-            | UnsupportedSignatureAlgorithm
             | UnsupportedSignatureAlgorithmContext { .. }
             | UnsupportedSignatureAlgorithmForPublicKeyContext { .. } => Self::DecryptError,
             InvalidPurpose | InvalidPurposeContext { .. } => Self::UnsupportedCertificate,
@@ -789,13 +778,6 @@ pub enum CertRevocationListError {
     /// The CRL had a bad signature from its issuer.
     BadSignature,
 
-    /// The CRL had an unsupported signature from its issuer.
-    #[deprecated(
-        since = "0.23.29",
-        note = "use `UnsupportedSignatureAlgorithmContext` instead"
-    )]
-    UnsupportedSignatureAlgorithm,
-
     /// A signature inside a certificate or on a handshake was made with an unsupported algorithm.
     UnsupportedSignatureAlgorithmContext {
         /// The signature algorithm OID that was unsupported.
@@ -854,12 +836,11 @@ impl PartialEq<Self> for CertRevocationListError {
         use CertRevocationListError::{
             BadSignature, InvalidCrlNumber, InvalidRevokedCertSerialNumber, IssuerInvalidForCrl,
             ParseError, UnsupportedCriticalExtension, UnsupportedCrlVersion, UnsupportedDeltaCrl,
-            UnsupportedIndirectCrl, UnsupportedRevocationReason, UnsupportedSignatureAlgorithm,
+            UnsupportedIndirectCrl, UnsupportedRevocationReason,
             UnsupportedSignatureAlgorithmContext, UnsupportedSignatureAlgorithmForPublicKeyContext,
         };
         #[allow(clippy::match_like_matches_macro)]
         match (self, other) {
-            #[allow(deprecated)]
             (
                 UnsupportedSignatureAlgorithmContext {
                     signature_algorithm_id: left_signature_algorithm_id,
@@ -887,7 +868,6 @@ impl PartialEq<Self> for CertRevocationListError {
                     == (right_signature_algorithm_id, right_public_key_algorithm_id)
             }
             (BadSignature, BadSignature)
-            | (UnsupportedSignatureAlgorithm, UnsupportedSignatureAlgorithm)
             | (InvalidCrlNumber, InvalidCrlNumber)
             | (InvalidRevokedCertSerialNumber, InvalidRevokedCertSerialNumber)
             | (IssuerInvalidForCrl, IssuerInvalidForCrl)
@@ -1131,10 +1111,6 @@ mod tests {
             }
         );
         assert_eq!(BadSignature, BadSignature);
-        #[allow(deprecated)]
-        {
-            assert_eq!(UnsupportedSignatureAlgorithm, UnsupportedSignatureAlgorithm);
-        }
         assert_eq!(
             UnsupportedSignatureAlgorithmContext {
                 signature_algorithm_id: vec![1, 2, 3],
@@ -1190,10 +1166,6 @@ mod tests {
     fn crl_error_equality() {
         use super::CertRevocationListError::*;
         assert_eq!(BadSignature, BadSignature);
-        #[allow(deprecated)]
-        {
-            assert_eq!(UnsupportedSignatureAlgorithm, UnsupportedSignatureAlgorithm);
-        }
         assert_eq!(
             UnsupportedSignatureAlgorithmContext {
                 signature_algorithm_id: vec![1, 2, 3],

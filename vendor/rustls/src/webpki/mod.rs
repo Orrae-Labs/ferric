@@ -54,6 +54,7 @@ impl fmt::Display for VerifierBuilderError {
 impl std::error::Error for VerifierBuilderError {}
 
 fn pki_error(error: webpki::Error) -> Error {
+    #[expect(deprecated, reason = "the `webpki` dependency can still return these")]
     use webpki::Error::{
         BadDer, BadDerTime, CertExpired, CertNotValidForName, CertNotValidYet, CertRevoked,
         CrlExpired, InvalidCertValidity, InvalidCrlSignatureForPublicKey,
@@ -91,9 +92,21 @@ fn pki_error(error: webpki::Error) -> Error {
         IssuerNotCrlSigner => CertRevocationListError::IssuerInvalidForCrl.into(),
 
         InvalidSignatureForPublicKey => CertificateError::BadSignature.into(),
-        #[allow(deprecated)]
-        UnsupportedSignatureAlgorithm | UnsupportedSignatureAlgorithmForPublicKey => {
-            CertificateError::UnsupportedSignatureAlgorithm.into()
+        // `webpki` still has these variants without context, so map them to the
+        // rustls variants with empty context.
+        #[expect(deprecated, reason = "the `webpki` dependency can still return it")]
+        UnsupportedSignatureAlgorithm => CertificateError::UnsupportedSignatureAlgorithmContext {
+            signature_algorithm_id: Vec::new(),
+            supported_algorithms: Vec::new(),
+        }
+        .into(),
+        #[expect(deprecated, reason = "the `webpki` dependency can still return it")]
+        UnsupportedSignatureAlgorithmForPublicKey => {
+            CertificateError::UnsupportedSignatureAlgorithmForPublicKeyContext {
+                signature_algorithm_id: Vec::new(),
+                public_key_algorithm_id: Vec::new(),
+            }
+            .into()
         }
         UnsupportedSignatureAlgorithmContext(cx) => {
             CertificateError::UnsupportedSignatureAlgorithmContext {
@@ -111,9 +124,21 @@ fn pki_error(error: webpki::Error) -> Error {
         }
 
         InvalidCrlSignatureForPublicKey => CertRevocationListError::BadSignature.into(),
-        #[allow(deprecated)]
-        UnsupportedCrlSignatureAlgorithm | UnsupportedCrlSignatureAlgorithmForPublicKey => {
-            CertRevocationListError::UnsupportedSignatureAlgorithm.into()
+        #[expect(deprecated, reason = "the `webpki` dependency can still return it")]
+        UnsupportedCrlSignatureAlgorithm => {
+            CertRevocationListError::UnsupportedSignatureAlgorithmContext {
+                signature_algorithm_id: Vec::new(),
+                supported_algorithms: Vec::new(),
+            }
+            .into()
+        }
+        #[expect(deprecated, reason = "the `webpki` dependency can still return it")]
+        UnsupportedCrlSignatureAlgorithmForPublicKey => {
+            CertRevocationListError::UnsupportedSignatureAlgorithmForPublicKeyContext {
+                signature_algorithm_id: Vec::new(),
+                public_key_algorithm_id: Vec::new(),
+            }
+            .into()
         }
         UnsupportedCrlSignatureAlgorithmContext(cx) => {
             CertRevocationListError::UnsupportedSignatureAlgorithmContext {
@@ -130,7 +155,7 @@ fn pki_error(error: webpki::Error) -> Error {
             .into()
         }
 
-        #[allow(deprecated)]
+        #[expect(deprecated, reason = "the `webpki` dependency can still return it")]
         RequiredEkuNotFound => CertificateError::InvalidPurpose.into(),
         RequiredEkuNotFoundContext(webpki::RequiredEkuNotFoundContext { required, present }) => {
             CertificateError::InvalidPurposeContext {
@@ -148,6 +173,7 @@ fn pki_error(error: webpki::Error) -> Error {
 }
 
 fn crl_error(e: webpki::Error) -> CertRevocationListError {
+    #[expect(deprecated, reason = "the `webpki` dependency can still return these")]
     use webpki::Error::{
         BadDer, BadDerTime, InvalidCrlNumber, InvalidCrlSignatureForPublicKey, InvalidSerialNumber,
         IssuerNotCrlSigner, MalformedExtensions, UnsupportedCriticalExtension,
@@ -158,9 +184,19 @@ fn crl_error(e: webpki::Error) -> CertRevocationListError {
     };
     match e {
         InvalidCrlSignatureForPublicKey => CertRevocationListError::BadSignature,
-        #[allow(deprecated)]
-        UnsupportedCrlSignatureAlgorithm | UnsupportedCrlSignatureAlgorithmForPublicKey => {
-            CertRevocationListError::UnsupportedSignatureAlgorithm
+        #[expect(deprecated, reason = "the `webpki` dependency can still return it")]
+        UnsupportedCrlSignatureAlgorithm => {
+            CertRevocationListError::UnsupportedSignatureAlgorithmContext {
+                signature_algorithm_id: Vec::new(),
+                supported_algorithms: Vec::new(),
+            }
+        }
+        #[expect(deprecated, reason = "the `webpki` dependency can still return it")]
+        UnsupportedCrlSignatureAlgorithmForPublicKey => {
+            CertRevocationListError::UnsupportedSignatureAlgorithmForPublicKeyContext {
+                signature_algorithm_id: Vec::new(),
+                public_key_algorithm_id: Vec::new(),
+            }
         }
         UnsupportedCrlSignatureAlgorithmContext(cx) => {
             CertRevocationListError::UnsupportedSignatureAlgorithmContext {
@@ -210,18 +246,24 @@ mod tests {
             Error::InvalidCertRevocationList(CertRevocationListError::BadSignature),
         );
 
-        #[allow(deprecated)]
+        #[expect(deprecated, reason = "the `webpki` dependency can still return these")]
         {
             assert_eq!(
                 pki_error(webpki::Error::UnsupportedCrlSignatureAlgorithm),
                 Error::InvalidCertRevocationList(
-                    CertRevocationListError::UnsupportedSignatureAlgorithm
+                    CertRevocationListError::UnsupportedSignatureAlgorithmContext {
+                        signature_algorithm_id: vec![],
+                        supported_algorithms: vec![],
+                    }
                 ),
             );
             assert_eq!(
                 pki_error(webpki::Error::UnsupportedCrlSignatureAlgorithmForPublicKey),
                 Error::InvalidCertRevocationList(
-                    CertRevocationListError::UnsupportedSignatureAlgorithm
+                    CertRevocationListError::UnsupportedSignatureAlgorithmForPublicKeyContext {
+                        signature_algorithm_id: vec![],
+                        public_key_algorithm_id: vec![],
+                    }
                 ),
             );
         }
@@ -273,16 +315,22 @@ mod tests {
     #[test]
     fn crl_error_from_webpki() {
         use CertRevocationListError::*;
-        #[allow(deprecated)]
+        #[expect(deprecated, reason = "the `webpki` dependency can still return these")]
         let testcases = &[
             (webpki::Error::InvalidCrlSignatureForPublicKey, BadSignature),
             (
                 webpki::Error::UnsupportedCrlSignatureAlgorithm,
-                UnsupportedSignatureAlgorithm,
+                UnsupportedSignatureAlgorithmContext {
+                    signature_algorithm_id: vec![],
+                    supported_algorithms: vec![],
+                },
             ),
             (
                 webpki::Error::UnsupportedCrlSignatureAlgorithmForPublicKey,
-                UnsupportedSignatureAlgorithm,
+                UnsupportedSignatureAlgorithmForPublicKeyContext {
+                    signature_algorithm_id: vec![],
+                    public_key_algorithm_id: vec![],
+                },
             ),
             (webpki::Error::InvalidCrlNumber, InvalidCrlNumber),
             (

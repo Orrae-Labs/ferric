@@ -177,7 +177,10 @@ pub fn verify_tls12_signature(
         }
     }
 
-    #[allow(deprecated)] // The `unwrap_or()` should be statically unreachable
+    #[expect(
+        deprecated,
+        reason = "`webpki` only offers this unit variant without algorithm identifiers; it is used when the mapping names no algorithm"
+    )]
     Err(pki_error(error.unwrap_or(
         webpki::Error::UnsupportedSignatureAlgorithmForPublicKey,
     )))
