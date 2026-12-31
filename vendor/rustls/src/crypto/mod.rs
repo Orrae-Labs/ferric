@@ -55,7 +55,7 @@ pub use crate::suites::CipherSuiteCommon;
 /// There is the concept of an implicit default provider, configured at run-time once in
 /// a given process.
 ///
-/// It is used for functions like [`ClientConfig::builder()`] and [`ServerConfig::builder()`].
+/// It is used for [`ClientConfig::builder()`].
 ///
 /// The intention is that an application can specify the [`CryptoProvider`] they wish to use
 /// once, and have that apply to the variety of places where their application does TLS
@@ -64,8 +64,7 @@ pub use crate::suites::CipherSuiteCommon;
 ///
 /// To achieve this goal:
 ///
-/// - _libraries_ should use [`ClientConfig::builder()`]/[`ServerConfig::builder()`]
-///   or otherwise rely on the [`CryptoProvider::get_default()`] provider.
+/// - _libraries_ should rely on the [`CryptoProvider::get_default()`] provider.
 /// - _applications_ should call [`CryptoProvider::install_default()`] early
 ///   in their `fn main()`.
 ///
@@ -174,7 +173,7 @@ impl CryptoProvider {
     ///
     /// Call this early in your process to configure which provider is used for
     /// the provider.  The configuration should happen before any use of
-    /// [`ClientConfig::builder()`] or [`ServerConfig::builder()`].
+    /// [`ClientConfig::builder()`].
     ///
     /// # Errors
     ///

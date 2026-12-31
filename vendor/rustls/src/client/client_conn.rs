@@ -23,7 +23,7 @@ use crate::time_provider::DefaultTimeProvider;
 use crate::time_provider::TimeProvider;
 #[cfg(doc)]
 use crate::{DistinguishedName, crypto};
-use crate::{KeyLog, WantsVersions, compress, quic, sign, verify, versions};
+use crate::{KeyLog, WantsVersions, compress, quic, sign, verify};
 
 /// A trait for the ability to store client session data, so that sessions
 /// can be resumed in future connections.
@@ -267,41 +267,20 @@ impl ClientConfig {
     /// and safe protocol version defaults.
     ///
     /// For more information, see the [`ConfigBuilder`] documentation.
-    #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
-    #[must_use]
-    pub fn builder() -> ConfigBuilder<Self, WantsVerifier> {
-        #[expect(deprecated, reason = "one deprecated constructor builds on the other")]
-        Self::builder_with_protocol_versions(versions::DEFAULT_VERSIONS)
-    }
-
-    /// Create a builder for a client configuration with
-    /// [the process-default `CryptoProvider`][CryptoProvider#using-the-per-process-default-cryptoprovider]
-    /// and the provided protocol versions.
     ///
     /// # Panics
     ///
-    /// Panics if
-    /// - the supported versions are not compatible with the provider (eg.
-    ///   the combination of ciphersuites supported by the provider and supported
-    ///   versions lead to zero cipher suites being usable),
-    /// - if a `CryptoProvider` cannot be resolved using a combination of
-    ///   the crate features and process default.
-    ///
-    /// For more information, see the [`ConfigBuilder`] documentation.
+    /// Panics if the process-default provider has no cipher suite for the default versions.
+    // `hyper-rustls` calls this method. Our own code names its provider.
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
     #[must_use]
     #[expect(
         clippy::unwrap_used,
         reason = "the panic is documented, and the choice depends only on the caller's setup"
     )]
-    pub fn builder_with_protocol_versions(
-        versions: &[&'static versions::SupportedProtocolVersion],
-    ) -> ConfigBuilder<Self, WantsVerifier> {
-        // Safety assumptions:
-        // 1. that the provider has been installed (explicitly or implicitly)
-        // 2. that the process-level default provider is usable with the supplied protocol versions.
+    pub fn builder() -> ConfigBuilder<Self, WantsVerifier> {
         Self::builder_with_provider(CryptoProvider::get_default_or_install().clone())
-            .with_protocol_versions(versions)
+            .with_safe_default_protocol_versions()
             .unwrap()
     }
 

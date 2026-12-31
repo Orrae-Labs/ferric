@@ -77,27 +77,6 @@ mod connection {
             }
         }
 
-        /// Consume unencrypted TLS handshake data.
-        ///
-        /// Handshake data obtained from separate encryption levels should be supplied in separate calls.
-        ///
-        /// # Errors
-        /// Returns the error that ended the handshake.
-        #[deprecated(
-            since = "0.23.47",
-            note = "replaced by `read_hs_in_space()` which checks handshake message alignment"
-        )]
-        pub fn read_hs(&mut self, plaintext: &[u8]) -> Result<(), Error> {
-            #[expect(
-                deprecated,
-                reason = "forwards to the deprecated method of the same name"
-            )]
-            match self {
-                Self::Client(conn) => conn.read_hs(plaintext),
-                Self::Server(conn) => conn.read_hs(plaintext),
-            }
-        }
-
         /// Emit unencrypted TLS handshake data.
         ///
         /// When this returns `Some(_)`, the new keys must be used for future handshake data.
@@ -110,7 +89,7 @@ mod connection {
 
         /// Emit the TLS description code of a fatal alert, if one has arisen.
         ///
-        /// Check after `read_hs` returns `Err(_)`.
+        /// Check after `read_hs_in_space` returns `Err(_)`.
         #[must_use]
         pub fn alert(&self) -> Option<AlertDescription> {
             match self {
@@ -434,24 +413,11 @@ mod connection {
                 self.space = space;
             }
 
-            #[expect(
-                deprecated,
-                reason = "`read_hs` does the reading once the space is checked"
-            )]
             self.read_hs(plaintext)
         }
 
-        /// Consume unencrypted TLS handshake data.
-        ///
-        /// Handshake data obtained from separate encryption levels should be supplied in separate calls.
-        ///
-        /// # Errors
-        /// Returns the error that ended the handshake.
-        #[deprecated(
-            since = "0.23.47",
-            note = "replaced by `read_hs_in_space()` which checks handshake message alignment"
-        )]
-        pub fn read_hs(&mut self, plaintext: &[u8]) -> Result<(), Error> {
+        /// Consume unencrypted TLS handshake data, once the space is checked.
+        fn read_hs(&mut self, plaintext: &[u8]) -> Result<(), Error> {
             let range = self.deframer_buffer.extend(plaintext);
             let Some(payload) = self.deframer_buffer.filled().get(range.clone()) else {
                 return Err(Error::General(
@@ -488,7 +454,7 @@ mod connection {
 
         /// Emit the TLS description code of a fatal alert, if one has arisen.
         ///
-        /// Check after `read_hs` returns `Err(_)`.
+        /// Check after `read_hs_in_space` returns `Err(_)`.
         pub const fn alert(&self) -> Option<AlertDescription> {
             self.core.common_state.quic.alert
         }

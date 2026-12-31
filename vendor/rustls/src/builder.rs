@@ -12,7 +12,8 @@ use crate::{ClientConfig, ServerConfig};
 
 /// A [builder] for [`ServerConfig`] or [`ClientConfig`] values.
 ///
-/// To get one of these, call [`ServerConfig::builder()`] or [`ClientConfig::builder()`].
+/// To get one of these, call [`ServerConfig::builder_with_provider()`] or
+/// [`ClientConfig::builder_with_provider()`].
 ///
 /// To build a config, you must make at least two decisions (in order):
 ///
@@ -21,26 +22,20 @@ use crate::{ClientConfig, ServerConfig};
 ///
 /// For settings besides these, see the fields of [`ServerConfig`] and [`ClientConfig`].
 ///
-/// The usual choice for protocol primitives is to call
-/// [`ClientConfig::builder`]/[`ServerConfig::builder`]
-/// which will use rustls' default cryptographic provider and safe defaults for ciphersuites and
-/// supported protocol versions.
+/// Choose the cryptographic provider with [`ClientConfig::builder_with_provider()`] or
+/// [`ServerConfig::builder_with_provider()`], and then the protocol versions:
 ///
 /// ```
-/// # rustls::crypto::aws_lc_rs::default_provider().install_default();
-/// use rustls::{ClientConfig, ServerConfig};
-/// ClientConfig::builder()
-/// //  ...
-/// # ;
-///
-/// ServerConfig::builder()
+/// # let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+/// use rustls::ServerConfig;
+/// ServerConfig::builder_with_provider(provider)
+///     .with_safe_default_protocol_versions()
 /// //  ...
 /// # ;
 /// ```
 ///
-/// Overriding the default cryptographic provider introduces a `Result` that must be unwrapped,
-/// because the config builder checks for consistency of the choices made. For instance, it's an error to
-/// configure no cipher suites.
+/// The versions return a `Result`, because the config builder checks for consistency of the
+/// choices made. For instance, it's an error to configure no cipher suites.
 ///
 /// After choosing protocol primitives, you must choose (a) how to verify certificates and (b) what certificates
 /// (if any) to send to the peer. The methods to do this are specific to whether you're building a `ClientConfig`
@@ -83,13 +78,15 @@ use crate::{ClientConfig, ServerConfig};
 /// For example:
 ///
 /// ```no_run
-/// # rustls::crypto::aws_lc_rs::default_provider().install_default();
+/// # let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 /// # use rustls::ServerConfig;
 /// # let certs = vec![];
 /// # let private_key = pki_types::PrivateKeyDer::from(
 /// #    pki_types::PrivatePkcs8KeyDer::from(vec![])
 /// # );
-/// ServerConfig::builder()
+/// ServerConfig::builder_with_provider(provider)
+///     .with_safe_default_protocol_versions()
+///     .expect("no cipher suites")
 ///     .with_no_client_auth()
 ///     .with_single_cert(certs, private_key)
 ///     .expect("bad certificate/key");
@@ -107,8 +104,8 @@ use crate::{ClientConfig, ServerConfig};
 /// - [`WantsServerCert`]
 ///
 /// The other type parameter is `Side`, which is either `ServerConfig` or `ClientConfig`
-/// depending on whether the `ConfigBuilder` was built with [`ServerConfig::builder()`] or
-/// [`ClientConfig::builder()`].
+/// depending on whether the `ConfigBuilder` was built with
+/// [`ServerConfig::builder_with_provider()`] or [`ClientConfig::builder_with_provider()`].
 ///
 /// You won't need to write out either of these type parameters explicitly. If you write a
 /// correct chain of configuration calls they will be used automatically. If you write an
@@ -123,10 +120,7 @@ use crate::{ClientConfig, ServerConfig};
 /// [builder]: https://rust-unofficial.github.io/patterns/patterns/creational/builder.html
 /// [typestate]: http://cliffle.com/blog/rust-typestate/
 /// [`ServerConfig`]: crate::ServerConfig
-/// [`ServerConfig::builder`]: crate::ServerConfig::builder
 /// [`ClientConfig`]: crate::ClientConfig
-/// [`ClientConfig::builder()`]: crate::ClientConfig::builder()
-/// [`ServerConfig::builder()`]: crate::ServerConfig::builder()
 /// [`ClientConfig::builder_with_provider()`]: crate::ClientConfig::builder_with_provider()
 /// [`ServerConfig::builder_with_provider()`]: crate::ServerConfig::builder_with_provider()
 /// [`ConfigBuilder<ClientConfig, WantsVerifier>`]: struct.ConfigBuilder.html#impl-3

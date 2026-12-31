@@ -63,8 +63,7 @@ impl ConfigBuilder<ClientConfig, WantsVerifier> {
 
     /// Choose how to verify server certificates using a webpki verifier.
     ///
-    /// See [`webpki::WebPkiServerVerifier::builder`] and
-    /// [`webpki::WebPkiServerVerifier::builder_with_provider`] for more information.
+    /// See [`webpki::WebPkiServerVerifier::builder_with_provider`] for more information.
     #[must_use]
     pub fn with_webpki_verifier(
         self,

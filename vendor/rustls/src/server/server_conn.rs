@@ -8,7 +8,6 @@ use log::trace;
 use pki_types::{DnsName, UnixTime};
 
 use super::hs;
-use crate::WantsVerifier;
 use crate::builder::ConfigBuilder;
 use crate::common_state::State;
 use crate::common_state::{CommonState, Side};
@@ -27,9 +26,7 @@ use crate::msgs::message::{Message, MessagePayload};
 use crate::time_provider::DefaultTimeProvider;
 use crate::time_provider::TimeProvider;
 use crate::vecbuf::ChunkVecBuffer;
-use crate::{
-    DistinguishedName, KeyLog, NamedGroup, WantsVersions, compress, quic, sign, verify, versions,
-};
+use crate::{DistinguishedName, KeyLog, NamedGroup, WantsVersions, compress, quic, sign, verify};
 
 /// A trait for the ability to store server session data.
 ///
@@ -293,8 +290,7 @@ impl<'a> ClientHello<'a> {
 /// from the operating system to add to the [`RootCertStore`] passed to a `ClientCertVerifier`
 /// builder may take on the order of a few hundred milliseconds.
 ///
-/// These must be created via the [`ServerConfig::builder()`] or [`ServerConfig::builder_with_provider()`]
-/// function.
+/// These must be created via the [`ServerConfig::builder_with_provider()`] function.
 ///
 /// # Defaults
 ///
@@ -471,52 +467,6 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
-    /// Create a builder for a server configuration with
-    /// [the process-default `CryptoProvider`][CryptoProvider#using-the-per-process-default-cryptoprovider]
-    /// and safe protocol version defaults.
-    ///
-    /// For more information, see the [`ConfigBuilder`] documentation.
-    #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
-    #[must_use]
-    pub fn builder() -> ConfigBuilder<Self, WantsVerifier> {
-        #[expect(
-            deprecated,
-            reason = "both deprecated constructors use the process-default provider"
-        )]
-        Self::builder_with_protocol_versions(versions::DEFAULT_VERSIONS)
-    }
-
-    /// Create a builder for a server configuration with
-    /// [the process-default `CryptoProvider`][CryptoProvider#using-the-per-process-default-cryptoprovider]
-    /// and the provided protocol versions.
-    ///
-    /// # Panics
-    ///
-    /// Panics if
-    /// - the supported versions are not compatible with the provider (eg.
-    ///   the combination of ciphersuites supported by the provider and supported
-    ///   versions lead to zero cipher suites being usable),
-    /// - if a `CryptoProvider` cannot be resolved using a combination of
-    ///   the crate features and process default.
-    ///
-    /// For more information, see the [`ConfigBuilder`] documentation.
-    #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
-    #[must_use]
-    pub fn builder_with_protocol_versions(
-        versions: &[&'static versions::SupportedProtocolVersion],
-    ) -> ConfigBuilder<Self, WantsVerifier> {
-        // Safety assumptions:
-        // 1. that the provider has been installed (explicitly or implicitly)
-        // 2. that the process-level default provider is usable with the supplied protocol versions.
-        #[expect(
-            clippy::unwrap_used,
-            reason = "the documented panic of this constructor"
-        )]
-        Self::builder_with_provider(CryptoProvider::get_default_or_install().clone())
-            .with_protocol_versions(versions)
-            .unwrap()
-    }
-
     /// Create a builder for a server configuration with a specific [`CryptoProvider`].
     ///
     /// This will use the provider's configured ciphersuites. You must additionally choose
@@ -559,17 +509,6 @@ impl ServerConfig {
             time_provider,
             side: PhantomData,
         }
-    }
-
-    /// Check that this configuration can be used for QUIC connections.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the provider has no QUIC-compatible `TLS13_AES_128_GCM_SHA256`,
-    /// or if `max_early_data_size` is neither 0 nor 2^32-1.
-    #[deprecated(since = "0.23.48", note = "Use `quic_initial_suite()` instead")]
-    pub fn check_quic(&self) -> Result<(), Error> {
-        self.quic_initial_suite().map(|_| ())
     }
 
     /// Check that this configuration can be used for QUIC connections.
