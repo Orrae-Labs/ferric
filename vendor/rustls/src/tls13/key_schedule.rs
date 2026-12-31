@@ -757,6 +757,11 @@ impl KeyScheduleSuite {
         label: &[u8],
         context: Option<&[u8]>,
     ) -> Result<(), Error> {
+        // RFC 8446 section 7.1: the length of the label with its prefix is one byte.
+        if LABEL_PREFIX.len() + label.len() > usize::from(u8::MAX) {
+            return Err(Error::General("exporter label is too long".to_string()));
+        }
+
         let secret = {
             let h_empty = self.suite.common.hash_provider.hash(&[]);
 
@@ -871,6 +876,8 @@ pub(crate) fn server_ech_hrr_confirmation_secret(
     )
 }
 
+const LABEL_PREFIX: &[u8] = b"tls13 ";
+
 fn hkdf_expand_label_inner<F, T>(
     expander: &dyn HkdfExpander,
     label: &[u8],
@@ -881,14 +888,9 @@ fn hkdf_expand_label_inner<F, T>(
 where
     F: FnOnce(&dyn HkdfExpander, &[&[u8]]) -> T,
 {
-    const LABEL_PREFIX: &[u8] = b"tls13 ";
-
-    // HKDF-Expand refuses any `n` above 255 * HashLen, and a context is empty, a hash or a
-    // ticket nonce of at most 255 bytes.
-    // FIXME: an exporter label longer than 249 bytes gets a truncated length byte.
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "see above; the label case is a known bug"
+        reason = "HKDF-Expand refuses any `n` above 255 * HashLen, `export_keying_material` checks its label, the other labels are short constants, and a context is empty, a hash or a ticket nonce of at most 255 bytes"
     )]
     let (output_len, label_len, context_len) = (
         u16::to_be_bytes(n as u16),
@@ -981,12 +983,28 @@ mod tests {
 
     use aws_lc_rs::aead;
 
-    use super::{KeySchedule, SecretKind, derive_traffic_iv, derive_traffic_key};
+    use super::{
+        KeySchedule, KeyScheduleSuite, OkmBlock, SecretKind, derive_traffic_iv, derive_traffic_key,
+    };
     use crate::KeyLog;
     use crate::msgs::enums::HashAlgorithm;
     use provider::tls13::{
         TLS13_AES_128_GCM_SHA256_INTERNAL, TLS13_CHACHA20_POLY1305_SHA256_INTERNAL,
     };
+
+    #[test]
+    fn exporter_labels_fit_their_length_byte() {
+        let suite = KeyScheduleSuite::from(TLS13_AES_128_GCM_SHA256_INTERNAL);
+        let secret = OkmBlock::new(&[1; 32]);
+        let export = |label: &[u8]| {
+            let mut out = [0; 32];
+            suite
+                .export_keying_material(&secret, &mut out, label, None)
+                .map(|()| out)
+        };
+        assert!(export(&[b'a'; 249]).is_ok());
+        assert!(export(&[b'a'; 250]).is_err());
+    }
 
     #[test]
     fn empty_hash() {
