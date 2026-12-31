@@ -1,5 +1,3 @@
-#![allow(non_camel_case_types)]
-#![allow(missing_docs)]
 use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::enums::HashAlgorithm;
 
@@ -8,6 +6,7 @@ enum_builder! {
     /// from the various RFCs covering TLS, and are listed by IANA.
     /// The `Unknown` item is used when processing unrecognised ordinals.
     #[repr(u8)]
+    #[expect(missing_docs, reason = "the variant names are the documentation")]
     pub enum AlertDescription {
         CloseNotify => 0x00,
         UnexpectedMessage => 0x0a,
@@ -52,6 +51,7 @@ enum_builder! {
     /// from the various RFCs covering TLS, and are listed by IANA.
     /// The `Unknown` item is used when processing unrecognised ordinals.
     #[repr(u8)]
+    #[expect(missing_docs, reason = "the variant names are the documentation")]
     pub enum HandshakeType {
         HelloRequest => 0x00,
         ClientHello => 0x01,
@@ -81,6 +81,7 @@ enum_builder! {
     /// from the various RFCs covering TLS, and are listed by IANA.
     /// The `Unknown` item is used when processing unrecognised ordinals.
     #[repr(u8)]
+    #[expect(missing_docs, reason = "the variant names are the documentation")]
     pub enum ContentType {
         ChangeCipherSpec => 0x14,
         Alert => 0x15,
@@ -95,6 +96,7 @@ enum_builder! {
     /// from the various RFCs covering TLS, and are listed by IANA.
     /// The `Unknown` item is used when processing unrecognised ordinals.
     #[repr(u16)]
+    #[expect(missing_docs, reason = "the variant names are the documentation")]
     pub enum ProtocolVersion {
         SSLv2 => 0x0002,
         SSLv3 => 0x0300,
@@ -113,6 +115,8 @@ enum_builder! {
     /// from the various RFCs covering TLS, and are listed by IANA.
     /// The `Unknown` item is used when processing unrecognised ordinals.
     #[repr(u16)]
+    #[expect(non_camel_case_types, reason = "the variants carry the names of the registry")]
+    #[expect(missing_docs, reason = "the variant names are the documentation")]
     pub enum CipherSuite {
         TLS_NULL_WITH_NULL_NULL => 0x0000,
         TLS_PSK_WITH_AES_128_GCM_SHA256 => 0x00a8,
@@ -500,6 +504,8 @@ enum_builder! {
     /// from the various RFCs covering TLS, and are listed by IANA.
     /// The `Unknown` item is used when processing unrecognised ordinals.
     #[repr(u16)]
+    #[expect(non_camel_case_types, reason = "the variants carry the names of the registry")]
+    #[expect(missing_docs, reason = "the variant names are the documentation")]
     pub enum SignatureScheme {
         RSA_PKCS1_SHA1 => 0x0201,
         ECDSA_SHA1_Legacy => 0x0203,
@@ -588,6 +594,7 @@ enum_builder! {
     /// from the various RFCs covering TLS, and are listed by IANA.
     /// The `Unknown` item is used when processing unrecognised ordinals.
     #[repr(u8)]
+    #[expect(missing_docs, reason = "the variant names are the documentation")]
     pub enum SignatureAlgorithm {
         Anonymous => 0x00,
         RSA => 0x01,
@@ -604,6 +611,7 @@ enum_builder! {
     ///
     /// [RFC8879]: https://www.rfc-editor.org/rfc/rfc8879.html#section-7.3
     #[repr(u16)]
+    #[expect(missing_docs, reason = "the variant names are the documentation")]
     pub enum CertificateCompressionAlgorithm {
         Zlib => 1,
         Brotli => 2,
@@ -619,6 +627,7 @@ enum_builder! {
     /// [RFC 7250 Section 7]: <https://datatracker.ietf.org/doc/html/rfc7250#section-7>
     #[repr(u8)]
     #[derive(Default)]
+    #[expect(missing_docs, reason = "the variant names are the documentation")]
     pub enum CertificateType {
         #[default]
         X509 => 0x00,
