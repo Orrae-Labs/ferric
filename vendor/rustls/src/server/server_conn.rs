@@ -827,13 +827,15 @@ mod connection {
         ///
         /// [`Connection::read_tls()`]: crate::Connection::read_tls
         pub fn read_tls(&mut self, rd: &mut dyn io::Read) -> Result<usize, io::Error> {
-            match &mut self.inner {
-                Some(conn) => conn.read_tls(rd),
-                None => Err(io::Error::new(
-                    io::ErrorKind::Other,
-                    "acceptor cannot read after successful acceptance",
-                )),
-            }
+            self.inner.as_mut().map_or_else(
+                || {
+                    Err(io::Error::new(
+                        io::ErrorKind::Other,
+                        "acceptor cannot read after successful acceptance",
+                    ))
+                },
+                |conn| conn.read_tls(rd),
+            )
         }
 
         /// Check if a `ClientHello` message has been received.

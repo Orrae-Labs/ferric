@@ -59,12 +59,10 @@ impl ChunkVecBuffer {
     /// bytes should we actually append to adhere to the
     /// currently set `limit`?
     pub(crate) fn apply_limit(&self, len: usize) -> usize {
-        if let Some(limit) = self.limit {
+        self.limit.map_or(len, |limit| {
             let space = limit.saturating_sub(self.len());
             cmp::min(len, space)
-        } else {
-            len
-        }
+        })
     }
 
     /// Take and append the given `bytes`.

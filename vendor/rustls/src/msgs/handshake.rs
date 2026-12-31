@@ -1322,11 +1322,11 @@ impl ClientHelloPayload {
     }
 
     pub(crate) fn has_certificate_compression_extension_with_duplicates(&self) -> bool {
-        if let Some(algs) = &self.certificate_compression_algorithms {
-            has_duplicates::<_, _, u16>(algs.iter().cloned())
-        } else {
-            false
-        }
+        self.certificate_compression_algorithms
+            .as_ref()
+            .map_or(false, |algs| {
+                has_duplicates::<_, _, u16>(algs.iter().cloned())
+            })
     }
 }
 
@@ -2349,14 +2349,13 @@ impl<'a> HandshakeMessagePayload<'a> {
 
     pub(crate) fn total_binder_length(&self) -> usize {
         match &self.0 {
-            HandshakePayload::ClientHello(ch) => match &ch.preshared_key_offer {
-                Some(offer) => {
+            HandshakePayload::ClientHello(ch) => {
+                ch.preshared_key_offer.as_ref().map_or(0, |offer| {
                     let mut binders_encoding = Vec::new();
                     offer.binders.encode(&mut binders_encoding);
                     binders_encoding.len()
-                }
-                _ => 0,
-            },
+                })
+            }
             _ => 0,
         }
     }

@@ -30,10 +30,10 @@ impl<'a> Reader<'a> {
     /// readers bytes by taking a slice of the provided `length`
     /// will return None if there is not enough bytes
     pub fn sub(&mut self, length: usize) -> Result<Self, InvalidMessage> {
-        match self.take(length) {
-            Some(bytes) => Ok(Reader::init(bytes)),
-            None => Err(InvalidMessage::MessageTooShort),
-        }
+        self.take(length)
+            .map_or(Err(InvalidMessage::MessageTooShort), |bytes| {
+                Ok(Reader::init(bytes))
+            })
     }
 
     /// Borrows a slice of all the remaining bytes

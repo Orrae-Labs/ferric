@@ -68,10 +68,7 @@ impl Hkdf for HkdfUsingHmac<'_> {
 impl HkdfPrkExtract for HkdfUsingHmac<'_> {
     fn extract_prk_from_secret(&self, salt: Option<&[u8]>, secret: &[u8]) -> Vec<u8> {
         let zeroes = [0u8; hmac::Tag::MAX_LEN];
-        let salt = match salt {
-            Some(salt) => salt,
-            None => &zeroes[..self.0.hash_output_len()],
-        };
+        let salt = salt.map_or_else(|| &zeroes[..self.0.hash_output_len()], |salt| salt);
         self.0.with_key(salt).sign(&[secret]).as_ref().to_vec()
     }
 }

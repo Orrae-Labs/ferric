@@ -324,10 +324,7 @@ struct AwsLcHkdf(hkdf::Algorithm, hmac::Algorithm);
 impl Hkdf for AwsLcHkdf {
     fn extract_from_zero_ikm(&self, salt: Option<&[u8]>) -> Box<dyn HkdfExpander> {
         let zeroes = [0u8; OkmBlock::MAX_LEN];
-        let salt = match salt {
-            Some(salt) => salt,
-            None => &zeroes[..self.0.len()],
-        };
+        let salt = salt.map_or_else(|| &zeroes[..self.0.len()], |salt| salt);
         Box::new(AwsLcHkdfExpander {
             alg: self.0,
             prk: hkdf::Salt::new(self.0, salt).extract(&zeroes[..self.0.len()]),
@@ -336,10 +333,7 @@ impl Hkdf for AwsLcHkdf {
 
     fn extract_from_secret(&self, salt: Option<&[u8]>, secret: &[u8]) -> Box<dyn HkdfExpander> {
         let zeroes = [0u8; OkmBlock::MAX_LEN];
-        let salt = match salt {
-            Some(salt) => salt,
-            None => &zeroes[..self.0.len()],
-        };
+        let salt = salt.map_or_else(|| &zeroes[..self.0.len()], |salt| salt);
         Box::new(AwsLcHkdfExpander {
             alg: self.0,
             prk: hkdf::Salt::new(self.0, salt).extract(secret),

@@ -241,12 +241,9 @@ mod sni_resolver {
 
     impl server::ResolvesServerCert for ResolvesServerCertUsingSni {
         fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<sign::CertifiedKey>> {
-            if let Some(name) = client_hello.server_name() {
-                self.by_name.get(name).cloned()
-            } else {
-                // This kind of resolver requires SNI
-                None
-            }
+            client_hello
+                .server_name()
+                .map_or_else(|| None, |name| self.by_name.get(name).cloned())
         }
     }
 

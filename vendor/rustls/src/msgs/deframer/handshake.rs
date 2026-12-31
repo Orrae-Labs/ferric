@@ -75,10 +75,7 @@ impl HandshakeDeframer {
 
     /// Do we have a message ready? ie, would `iter().next()` return `Some`?
     pub(crate) fn has_message_ready(&self) -> bool {
-        match self.spans.first() {
-            Some(span) => span.is_complete(),
-            None => false,
-        }
+        self.spans.first().map_or(false, |span| span.is_complete())
     }
 
     /// Do we have any message data, partial or otherwise?
@@ -354,10 +351,8 @@ impl FragmentSpan {
     /// A `FragmentSpan` is "complete" if its size is known, and its
     /// bounds exactly encompasses one handshake message.
     fn is_complete(&self) -> bool {
-        match self.size {
-            Some(sz) => sz + HANDSHAKE_HEADER_LEN == self.bounds.len(),
-            None => false,
-        }
+        self.size
+            .map_or(false, |sz| sz + HANDSHAKE_HEADER_LEN == self.bounds.len())
     }
 }
 
