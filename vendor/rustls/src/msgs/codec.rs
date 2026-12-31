@@ -10,63 +10,65 @@ use crate::error::InvalidMessage;
 /// using the `sub` function or a section of a certain length can
 /// be obtained using the `take` function
 pub struct Reader<'a> {
-    /// The underlying buffer storing the readers content
+    /// The bytes that have not been read yet.
     buffer: &'a [u8],
-    /// Stores the current reading position for the buffer
-    cursor: usize,
+    /// The number of bytes read so far.
+    used: usize,
 }
 
 impl<'a> Reader<'a> {
     /// Creates a new Reader of the provided `bytes` slice with
-    /// the initial cursor position of zero.
+    /// nothing read yet.
     #[must_use]
     pub const fn init(bytes: &'a [u8]) -> Self {
         Reader {
             buffer: bytes,
-            cursor: 0,
+            used: 0,
         }
     }
 
-    /// Attempts to create a new Reader on a sub section of this
-    /// readers bytes by taking a slice of the provided `length`
-    /// will return None if there is not enough bytes
+    /// Takes the next `length` bytes as a new Reader of their own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidMessage::MessageTooShort`] if fewer than `length` bytes are left.
     pub fn sub(&mut self, length: usize) -> Result<Self, InvalidMessage> {
         self.take(length)
-            .map_or(Err(InvalidMessage::MessageTooShort), |bytes| {
-                Ok(Reader::init(bytes))
-            })
+            .map(Reader::init)
+            .ok_or(InvalidMessage::MessageTooShort)
     }
 
-    /// Borrows a slice of all the remaining bytes
-    /// that appear after the cursor position.
-    ///
-    /// Moves the cursor to the end of the buffer length.
-    pub fn rest(&mut self) -> &'a [u8] {
-        let rest = &self.buffer[self.cursor..];
-        self.cursor = self.buffer.len();
+    /// Borrows all the remaining bytes and marks them as read.
+    pub const fn rest(&mut self) -> &'a [u8] {
+        let rest = self.buffer;
+        self.used += rest.len();
+        self.buffer = &[];
         rest
     }
 
-    /// Attempts to borrow a slice of bytes from the current
-    /// cursor position of `length` if there is not enough
-    /// bytes remaining after the cursor to take the length
-    /// then None is returned instead.
-    pub fn take(&mut self, length: usize) -> Option<&'a [u8]> {
-        if self.left() < length {
+    /// Borrows the next `length` bytes.
+    ///
+    /// Returns `None`, and reads nothing, if fewer than `length` bytes are left.
+    pub const fn take(&mut self, length: usize) -> Option<&'a [u8]> {
+        let Some((taken, rest)) = self.buffer.split_at_checked(length) else {
             return None;
-        }
-        let current = self.cursor;
-        self.cursor += length;
-        Some(&self.buffer[current..current + length])
+        };
+        self.buffer = rest;
+        self.used += length;
+        Some(taken)
     }
 
-    /// Used to check whether the reader has any content left
-    /// after the cursor (cursor has not reached end of buffer)
+    /// Whether there are bytes left to read.
     #[must_use]
     pub const fn any_left(&self) -> bool {
-        self.cursor < self.buffer.len()
+        !self.buffer.is_empty()
     }
 
+    /// Checks that everything has been read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidMessage::TrailingData`] with `name` if bytes are left.
     pub const fn expect_empty(&self, name: &'static str) -> Result<(), InvalidMessage> {
         if self.any_left() {
             Err(InvalidMessage::TrailingData(name))
@@ -75,18 +77,17 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Returns the cursor position which is also the number
-    /// of bytes that have been read from the buffer.
+    /// Returns the number of bytes that have been read.
     #[must_use]
     pub const fn used(&self) -> usize {
-        self.cursor
+        self.used
     }
 
     /// Returns the number of bytes that are still able to be
     /// read (The number of remaining takes)
     #[must_use]
     pub const fn left(&self) -> usize {
-        self.buffer.len() - self.cursor
+        self.buffer.len()
     }
 }
 
@@ -97,9 +98,11 @@ pub trait Codec<'a>: Debug + Sized {
     /// the provided vec of bytes.
     fn encode(&self, bytes: &mut Vec<u8>);
 
-    /// Function for decoding itself from the provided reader
-    /// will return Some if the decoding was successful or
-    /// None if it was not.
+    /// Decodes a value from the start of the reader.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidMessage`] if the bytes are not a valid encoding of `Self`.
     fn read(_: &mut Reader<'a>) -> Result<Self, InvalidMessage>;
 
     /// Convenience function for encoding the implementation
@@ -113,8 +116,10 @@ pub trait Codec<'a>: Debug + Sized {
     /// Function for wrapping a call to the read function in
     /// a Reader for the slice of bytes provided
     ///
-    /// Returns `Err(InvalidMessage::ExcessData(_))` if
-    /// `Self::read` does not read the entirety of `bytes`.
+    /// # Errors
+    ///
+    /// Returns the error of [`Self::read`], or [`InvalidMessage::TrailingData`]
+    /// if `Self::read` does not read the entirety of `bytes`.
     fn read_bytes(bytes: &'a [u8]) -> Result<Self, InvalidMessage> {
         let mut reader = Reader::init(bytes);
         Self::read(&mut reader).and_then(|r| {
@@ -137,16 +142,9 @@ impl Codec<'_> for u8 {
     }
 }
 
-pub(super) fn put_u16(v: u16, out: &mut [u8]) {
-    let out: &mut [u8; 2] = (&mut out[..2]).try_into().unwrap();
-    *out = u16::to_be_bytes(v);
-}
-
 impl Codec<'_> for u16 {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        let mut b16 = [0u8; 2];
-        put_u16(*self, &mut b16);
-        bytes.extend_from_slice(&b16);
+        bytes.extend_from_slice(&self.to_be_bytes());
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
@@ -190,30 +188,36 @@ impl Codec<'_> for u32 {
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        match r.take(4) {
-            Some(&[a, b, c, d]) => Ok(Self::from_be_bytes([a, b, c, d])),
-            _ => Err(InvalidMessage::MissingData("u32")),
-        }
+        r.take(4)
+            .and_then(<[u8]>::first_chunk)
+            .map(|bytes| Self::from_be_bytes(*bytes))
+            .ok_or(InvalidMessage::MissingData("u32"))
     }
 }
 
+/// Writes `v`, big-endian, to the first 8 bytes of `bytes`.
+///
+/// # Panics
+///
+/// Panics if `bytes` is shorter than 8 bytes.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "both callers pass the last 8 bytes of a 12 byte nonce"
+)]
 pub(crate) fn put_u64(v: u64, bytes: &mut [u8]) {
-    let bytes: &mut [u8; 8] = (&mut bytes[..8]).try_into().unwrap();
-    *bytes = u64::to_be_bytes(v);
+    bytes[..8].copy_from_slice(&v.to_be_bytes());
 }
 
 impl Codec<'_> for u64 {
     fn encode(&self, bytes: &mut Vec<u8>) {
-        let mut b64 = [0u8; 8];
-        put_u64(*self, &mut b64);
-        bytes.extend_from_slice(&b64);
+        bytes.extend_from_slice(&self.to_be_bytes());
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        match r.take(8) {
-            Some(&[a, b, c, d, e, f, g, h]) => Ok(Self::from_be_bytes([a, b, c, d, e, f, g, h])),
-            _ => Err(InvalidMessage::MissingData("u64")),
-        }
+        r.take(8)
+            .and_then(<[u8]>::first_chunk)
+            .map(|bytes| Self::from_be_bytes(*bytes))
+            .ok_or(InvalidMessage::MissingData("u64"))
     }
 }
 
@@ -358,6 +362,14 @@ impl<'a> LengthPrefixedBuffer<'a> {
 
 impl Drop for LengthPrefixedBuffer<'_> {
     /// Goes back and corrects the length previously inserted at the start of the structure.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`new` wrote the placeholder at `len_offset`, and the body is only appended"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "`drop` cannot fail; the caller keeps the body within the length prefix"
+    )]
     fn drop(&mut self) {
         match self.size_len {
             ListLength::NonZeroU8 { .. } => {
@@ -368,19 +380,14 @@ impl Drop for LengthPrefixedBuffer<'_> {
             ListLength::U16 | ListLength::NonZeroU16 { .. } => {
                 let len = self.buf.len() - self.len_offset - 2;
                 debug_assert!(len <= 0xffff);
-                let out: &mut [u8; 2] = (&mut self.buf[self.len_offset..self.len_offset + 2])
-                    .try_into()
-                    .unwrap();
-                *out = u16::to_be_bytes(len as u16);
+                self.buf[self.len_offset..self.len_offset + 2]
+                    .copy_from_slice(&u16::to_be_bytes(len as u16));
             }
             ListLength::U24 { .. } => {
                 let len = self.buf.len() - self.len_offset - 3;
                 debug_assert!(len <= 0xff_ffff);
                 let len_bytes = u32::to_be_bytes(len as u32);
-                let out: &mut [u8; 3] = (&mut self.buf[self.len_offset..self.len_offset + 3])
-                    .try_into()
-                    .unwrap();
-                out.copy_from_slice(&len_bytes[1..]);
+                self.buf[self.len_offset..self.len_offset + 3].copy_from_slice(&len_bytes[1..]);
             }
         }
     }

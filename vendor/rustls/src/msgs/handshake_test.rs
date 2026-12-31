@@ -3,7 +3,7 @@ use std::sync::Arc;
 use pki_types::{CertificateDer, DnsName};
 
 use super::base::{Payload, PayloadU8, PayloadU16, PayloadU24};
-use super::codec::{Codec, Reader, put_u16};
+use super::codec::{Codec, Reader};
 use super::enums::{Compression, ExtensionType, KeyUpdateRequest, NamedGroup};
 use super::handshake::{
     CertificateEntry, CertificateExtensions, CertificatePayloadTls13, CertificateRequestExtensions,
@@ -608,6 +608,10 @@ fn can_detect_truncation_of_all_tls13_handshake_payloads() {
             );
         }
     }
+}
+
+fn put_u16(u: u16, b: &mut [u8]) {
+    b[..2].copy_from_slice(&u.to_be_bytes());
 }
 
 fn put_u24(u: u32, b: &mut [u8]) {
