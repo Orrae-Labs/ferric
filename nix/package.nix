@@ -27,13 +27,6 @@ let
     rev = "0e66a7c05a693204fa5e9660659e224017f431c5";
     hash = "sha256-d2KMYZP19WpFAbcr/+WdESq1sTJejU4Z8fRTHglvq2U=";
   };
-  # Needed by modules/http-basicauth/build.rs (argon2 C sources).
-  argon2 = fetchFromGitHub {
-    owner = "P-H-C";
-    repo = "phc-winner-argon2";
-    rev = "f57e61e19229e23c4445b85494dbf7c07de721cb";
-    hash = "sha256-AK7ENx1zChILb9wACxKcPHXmo4Hosytj2OBGppYW4W4=";
-  };
 in
 rustPlatform.buildRustPackage {
   pname = "ferric";
@@ -53,8 +46,6 @@ rustPlatform.buildRustPackage {
       chmod -R u+w $out
       rm -rf $out/modules/observability-otlp/opentelemetry-proto
       cp -r ${otlp-proto} $out/modules/observability-otlp/opentelemetry-proto
-      rm -rf $out/modules/http-basicauth/phc-winner-argon2
-      cp -r ${argon2} $out/modules/http-basicauth/phc-winner-argon2
       chmod -R u+w $out
     '';
   };

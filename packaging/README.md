@@ -23,4 +23,4 @@ cargo xtask package archive
 Nix packaging lives outside this directory, next to the root `flake.nix`. See the [NixOS installation guide](../docs/installation/linux/nixos.md) for usage.
 
 - `nix build .#default` builds the package.
-- `nix/update-pins.sh` sets the revisions of the Git submodules in `nix/package.nix`.
+- `cargo xtask nix-pins` sets the revisions of the Git submodules in `nix/package.nix`.

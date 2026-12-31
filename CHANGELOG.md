@@ -166,6 +166,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 ### Fixed
 
+- **Nix package without the Argon2 sources**: the Nix package no longer downloads the C sources of Argon2, which Ferric does not use any more. The command that sets the pins of the Git submodules works again. It is now `cargo xtask nix-pins`.
 #### Installation
 
 - **The Linux installer can uninstall and update what it installed**: it did not record its installations, so it offered only an update, and `FERRIC_INSTALL_MODE=uninstall` ended with an error. It also asked for the version with an option that does not exist. The uninstallation keeps the websites in `/var/www/ferric`, and removes the configuration, the logs and the state.

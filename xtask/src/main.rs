@@ -7,6 +7,7 @@
 )]
 
 mod installer;
+mod nix;
 mod package;
 mod process;
 mod steps;
@@ -44,6 +45,8 @@ enum Command {
     Package(package::Options),
     /// Build the installer for Linux, `dist/install.sh`
     Installer,
+    /// Set the pins of the Git submodules in `nix/package.nix`. Needs Nix.
+    NixPins,
 }
 
 fn main() -> ExitCode {
@@ -65,6 +68,7 @@ fn execute(command: Command) -> anyhow::Result<()> {
         Command::E2e { args } => steps::run_e2e(root, &args),
         Command::Package(options) => package::package(root, options),
         Command::Installer => installer::build(root),
+        Command::NixPins => nix::update_pins(root),
     }
 }
 
