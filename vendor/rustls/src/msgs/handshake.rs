@@ -1321,9 +1321,7 @@ impl ClientHelloPayload {
     pub(crate) fn has_certificate_compression_extension_with_duplicates(&self) -> bool {
         self.certificate_compression_algorithms
             .as_ref()
-            .map_or(false, |algs| {
-                has_duplicates::<_, _, u16>(algs.iter().copied())
-            })
+            .is_some_and(|algs| has_duplicates::<_, _, u16>(algs.iter().copied()))
     }
 }
 
