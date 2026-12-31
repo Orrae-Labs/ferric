@@ -148,14 +148,14 @@ mod feat_zlib_rs {
             // `Inflate` rather than `decompress_slice()`, because the latter does not
             // report how much of `input` the stream used: see `total_in()` below.
             let mut state = Inflate::new(true, ZLIB_WINDOW_BITS);
-            match state.decompress(input, output, InflateFlush::Finish) {
-                Ok(Status::StreamEnd)
-                    if state.total_in() == input.len() as u64
-                        && state.total_out() == output.len() as u64 =>
-                {
-                    Ok(())
-                }
-                _ => Err(DecompressionFailed),
+            let result = state.decompress(input, output, InflateFlush::Finish);
+            if matches!(result, Ok(Status::StreamEnd))
+                && state.total_in() == input.len() as u64
+                && state.total_out() == output.len() as u64
+            {
+                Ok(())
+            } else {
+                Err(DecompressionFailed)
             }
         }
 
@@ -238,7 +238,10 @@ mod feat_brotli {
                 &mut state,
             ) {
                 BrotliResult::ResultSuccess if available_out == 0 && available_in == 0 => Ok(()),
-                _ => Err(DecompressionFailed),
+                BrotliResult::ResultSuccess
+                | BrotliResult::NeedsMoreInput
+                | BrotliResult::NeedsMoreOutput
+                | BrotliResult::ResultFailure => Err(DecompressionFailed),
             }
         }
 

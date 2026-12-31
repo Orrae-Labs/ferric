@@ -522,6 +522,10 @@ enum_builder! {
 }
 
 impl SignatureScheme {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the other schemes, and unknown values, name no signature algorithm here"
+    )]
     pub(crate) const fn algorithm(&self) -> Option<SignatureAlgorithm> {
         match *self {
             Self::RSA_PKCS1_SHA1
@@ -558,12 +562,11 @@ impl SignatureScheme {
         // old hash functions.  See the section beginning "Legacy algorithms:"
         // and item starting "In TLS 1.2, the extension contained hash/signature
         // pairs" in RFC8446 section 4.2.3.
-        match HashAlgorithm::from(hash) {
-            HashAlgorithm::NONE
-            | HashAlgorithm::MD5
-            | HashAlgorithm::SHA1
-            | HashAlgorithm::SHA224 => return false,
-            _ => (),
+        if matches!(
+            HashAlgorithm::from(hash),
+            HashAlgorithm::NONE | HashAlgorithm::MD5 | HashAlgorithm::SHA1 | HashAlgorithm::SHA224
+        ) {
+            return false;
         }
 
         // RSA-PKCS1 is also disallowed for TLS1.3, see the section beginning

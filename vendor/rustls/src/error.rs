@@ -211,7 +211,28 @@ impl From<InvalidMessage> for AlertDescription {
             InvalidMessage::PreSharedKeyIsNotFinalExtension
             | InvalidMessage::DuplicateExtension(_) => Self::IllegalParameter,
             InvalidMessage::UnknownHelloRetryRequestExtension => Self::UnsupportedExtension,
-            _ => Self::DecodeError,
+            InvalidMessage::CertificatePayloadTooLarge
+            | InvalidMessage::HandshakePayloadTooLarge
+            | InvalidMessage::InvalidCcs
+            | InvalidMessage::InvalidContentType
+            | InvalidMessage::InvalidCertificateStatusType
+            | InvalidMessage::InvalidCertRequest
+            | InvalidMessage::InvalidEmptyPayload
+            | InvalidMessage::InvalidKeyUpdate
+            | InvalidMessage::InvalidServerName
+            | InvalidMessage::InvalidTrustAnchorId
+            | InvalidMessage::MessageTooLarge
+            | InvalidMessage::MessageTooShort
+            | InvalidMessage::MissingData(_)
+            | InvalidMessage::NoSignatureSchemes
+            | InvalidMessage::TrailingData(_)
+            | InvalidMessage::UnexpectedMessage(_)
+            | InvalidMessage::UnknownProtocolVersion
+            | InvalidMessage::UnsupportedCompression
+            | InvalidMessage::EmptyTicketValue
+            | InvalidMessage::IllegalEmptyList(_)
+            | InvalidMessage::IllegalEmptyValue
+            | InvalidMessage::UnknownCertificateExtension => Self::DecodeError,
         }
     }
 }
@@ -705,7 +726,22 @@ impl fmt::Display for CertificateError {
                 Ok(())
             }
 
-            other => write!(f, "{other:?}"),
+            other @ (Self::BadEncoding
+            | Self::Expired
+            | Self::NotValidYet
+            | Self::Revoked
+            | Self::UnhandledCriticalExtension
+            | Self::UnknownIssuer
+            | Self::UnknownRevocationStatus
+            | Self::ExpiredRevocationList
+            | Self::BadSignature
+            | Self::UnsupportedSignatureAlgorithmContext { .. }
+            | Self::UnsupportedSignatureAlgorithmForPublicKeyContext { .. }
+            | Self::NotValidForName
+            | Self::InvalidPurpose
+            | Self::InvalidOcspResponse
+            | Self::ApplicationVerificationFailure
+            | Self::Other(_)) => write!(f, "{other:?}"),
         }
     }
 }

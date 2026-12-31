@@ -64,6 +64,10 @@ fn pki_error(error: webpki::Error) -> Error {
         UnsupportedSignatureAlgorithmContext, UnsupportedSignatureAlgorithmForPublicKey,
         UnsupportedSignatureAlgorithmForPublicKeyContext,
     };
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`webpki::Error` is large and non-exhaustive, and the rest is reported as `Other`"
+    )]
     match error {
         BadDer | BadDerTime | TrailingData(_) => CertificateError::BadEncoding.into(),
         CertNotValidYet { time, not_before } => {
@@ -180,6 +184,10 @@ fn crl_error(e: webpki::Error) -> CertRevocationListError {
         UnsupportedIndirectCrl, UnsupportedRevocationReason,
         UnsupportedSignatureAlgorithmForPublicKeyContext,
     };
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`webpki::Error` is large and non-exhaustive, and the rest is reported as `Other`"
+    )]
     match e {
         InvalidCrlSignatureForPublicKey => CertRevocationListError::BadSignature,
         #[expect(deprecated, reason = "the `webpki` dependency can still return it")]
