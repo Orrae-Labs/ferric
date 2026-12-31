@@ -7,7 +7,7 @@
 
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -145,12 +145,21 @@ impl Ca {
 #[expect(clippy::unwrap_used, reason = "a failed step must fail the test")]
 pub fn free_port() -> u16 {
     static USED: AtomicU16 = AtomicU16::new(0);
-    let offset = u16::try_from(std::process::id() % 100).unwrap() * 100;
+    // No two tests that run at the same time have the same slot in nextest. Without
+    // nextest, they share this process and `USED`.
+    let slot = std::env::var("NEXTEST_TEST_GLOBAL_SLOT")
+        .ok()
+        .and_then(|slot| slot.parse::<u16>().ok())
+        .unwrap_or(0);
+    let first = 20_000 + slot % 25 * 500;
+    let start = u16::try_from(std::process::id() % 500).unwrap();
     loop {
-        let port = 20_000 + offset + USED.fetch_add(1, Ordering::Relaxed) % 2_000;
-        // A listener would do too, but a process that another test starts at that
+        let port = first + (start + USED.fetch_add(1, Ordering::Relaxed)) % 500;
+        // A TCP listener would do too, but a process that another test starts at that
         // moment inherits it, and then the port looks ready before it is.
-        if TcpStream::connect(("127.0.0.1", port)).is_err() {
+        if TcpStream::connect(("127.0.0.1", port)).is_err()
+            && UdpSocket::bind(("0.0.0.0", port)).is_ok()
+        {
             return port;
         }
     }
