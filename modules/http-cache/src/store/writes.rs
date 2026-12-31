@@ -6,9 +6,11 @@ use ahash::RandomState;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
-/// How many URLs are remembered, so that writes to many URLs can't fill the
+use crate::search::split_query;
+
+/// How many URLs and paths are remembered, so that writes to many URLs can't fill the
 /// memory.
-const MAX_URLS: usize = 4096;
+const MAX_URLS: usize = 8192;
 
 /// The recent writes, so that the answer to an earlier request is not stored
 /// after the write removed the entries of its URL.
@@ -18,9 +20,13 @@ pub(super) struct RecentWrites {
     times: Mutex<WriteTimes>,
 }
 
+/// Tells the key of a path from that of a URL without a query.
+#[derive(Hash)]
+struct AnyQuery;
+
 #[derive(Default)]
 struct WriteTimes {
-    /// By the hash of host and URL. Two URLs with the same hash only make a
+    /// By the hash of host and URL, and of host and path. Two URLs with the same hash only make a
     /// response go unstored once.
     by_url: FxHashMap<u64, Instant>,
     /// A write that `by_url` no longer has was at this time at the latest.
@@ -29,7 +35,11 @@ struct WriteTimes {
 
 impl RecentWrites {
     pub(super) fn record(&self, host: &str, url: &str) {
-        let key = self.hasher.hash_one((host, url));
+        self.record_key(self.hasher.hash_one((host, url)));
+        self.record_key(self.hasher.hash_one((host, split_query(url).0, AnyQuery)));
+    }
+
+    fn record_key(&self, key: u64) {
         let mut times = self.times.lock();
         // Under the lock, so that the times of one URL never go back.
         let now = Instant::now();
@@ -42,7 +52,16 @@ impl RecentWrites {
 
     /// Whether the URL was, or may have been, written to at `time` or later.
     pub(super) fn any_since(&self, host: &str, url: &str, time: Instant) -> bool {
-        let key = self.hasher.hash_one((host, url));
+        self.has_key_since(self.hasher.hash_one((host, url)), time)
+    }
+
+    /// Like [`Self::any_since`] for any query with the path of the URL.
+    pub(super) fn any_to_path_since(&self, host: &str, url: &str, time: Instant) -> bool {
+        let key = self.hasher.hash_one((host, split_query(url).0, AnyQuery));
+        self.has_key_since(key, time)
+    }
+
+    fn has_key_since(&self, key: u64, time: Instant) -> bool {
         let times = self.times.lock();
         times.by_url.get(&key).copied().max(times.forgotten) >= Some(time)
     }

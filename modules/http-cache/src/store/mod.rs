@@ -31,6 +31,7 @@ use crate::lscache::{LiteSpeedCacheControl, PurgeMode, PurgeOperation};
 use crate::policy::{
     CacheScope, RevalidatedReuse, reuse_after_revalidation, strip_no_cache_fields, upstream_age,
 };
+use crate::search::SearchVariation;
 use crate::store::persist::writer::ZonePersistState;
 
 use self::index::KeyIndex;
@@ -40,7 +41,7 @@ use self::index::KeyIndex;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use self::key::{PART_END, key_text, normalize_key_value, origin_of};
-use self::key::{build_entry_key, requested_url};
+use self::key::{build_entry_key, requested_url, simplified_base_key};
 #[expect(
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
@@ -122,6 +123,19 @@ fn build_candidate_keys(
         ));
     }
     candidate_keys
+}
+
+/// What a lookup looks for.
+#[derive(Default)]
+struct Candidates {
+    /// The keys of the entries that can answer the request. One that is stored for another
+    /// URL can do so only if it has the search variation.
+    keys: Vec<(String, Option<Arc<SearchVariation>>)>,
+    /// Whether there is any entry for the URL.
+    is_known: bool,
+    has_private: bool,
+    /// The base key that a response will probably be stored under.
+    expected_base_key: Option<String>,
 }
 
 /// Whether the entry must not answer the request because of its `Authorization`.
@@ -490,35 +504,24 @@ impl CacheStore {
             ..Default::default()
         };
 
-        let Some(variants) = self.index.variants(base_key) else {
+        let candidates = self.find_candidates(base_key, headers, cookies, private_key, variables);
+        if !candidates.is_known {
             return LookupOutcome {
                 entry: Err(LookupMiss::UnknownBaseKey),
                 stats,
                 items: self.cached_len.load(Ordering::Relaxed),
             };
-        };
-
-        let candidate_keys = build_candidate_keys(
-            base_key,
-            private_key,
-            headers,
-            cookies,
-            variables,
-            &variants,
-        );
+        }
 
         let now = Instant::now();
-        let mut miss = if variants
-            .iter()
-            .any(|variant| variant.scope == CacheScope::Private)
-        {
+        let mut miss = if candidates.has_private {
             LookupMiss::NoMatchingEntry
         } else {
             LookupMiss::NoMatchingVariant
         };
         let mut best: Option<(Rank, (LookupEntry, String, LookupHit))> = None;
-        for key in candidate_keys {
-            let Some(entry) = self.entries.get(&key) else {
+        for (key, variation) in candidates.keys {
+            let Some(entry) = self.candidate(&key, variation.as_deref()) else {
                 continue;
             };
             if is_refused_for(headers, &entry) {
@@ -559,28 +562,20 @@ impl CacheStore {
         private_key: Option<&str>,
         variables: &FxHashMap<String, String>,
     ) -> Vec<(String, LookupEntry)> {
-        let Some(variants) = self.index.variants(base_key) else {
-            return Vec::new();
-        };
-        let mut ranked: Vec<_> = build_candidate_keys(
-            base_key,
-            private_key,
-            headers,
-            cookies,
-            variables,
-            &variants,
-        )
-        .into_iter()
-        .filter_map(|key| {
-            let entry = self.entries.get(&key)?;
-            if is_refused_for(headers, &entry) {
-                return None;
-            }
-            let age = entry.created_at.elapsed();
-            let rank = Rank::of(&entry, age);
-            Some((rank, key, LookupEntry::from_stored(entry, age)))
-        })
-        .collect();
+        let candidates = self.find_candidates(base_key, headers, cookies, private_key, variables);
+        let mut ranked: Vec<_> = candidates
+            .keys
+            .into_iter()
+            .filter_map(|(key, variation)| {
+                let entry = self.candidate(&key, variation.as_deref())?;
+                if is_refused_for(headers, &entry) {
+                    return None;
+                }
+                let age = entry.created_at.elapsed();
+                let rank = Rank::of(&entry, age);
+                Some((rank, key, LookupEntry::from_stored(entry, age)))
+            })
+            .collect();
         ranked.sort_by(|(left, ..), (right, ..)| right.cmp(left));
         ranked
             .into_iter()
@@ -588,11 +583,64 @@ impl CacheStore {
             .collect()
     }
 
+    /// The keys that a request can find its response under: those for its URL, and then
+    /// those for URLs that are the same by the search variation of their responses.
+    fn find_candidates(
+        &self,
+        base_key: &str,
+        headers: &HeaderMap,
+        cookies: &AHashMap<String, String>,
+        private_key: Option<&str>,
+        variables: &FxHashMap<String, String>,
+    ) -> Candidates {
+        let equivalents = self.index.equivalents(base_key);
+        let mut candidates = Candidates {
+            expected_base_key: equivalents.first().map(|(base_key, _)| base_key.clone()),
+            ..Candidates::default()
+        };
+        let own = (base_key.to_owned(), None);
+        let equivalents = equivalents
+            .into_iter()
+            .filter(|(equivalent, _)| equivalent != base_key)
+            .map(|(base_key, variation)| (base_key, Some(variation)));
+        for (base_key, variation) in std::iter::once(own).chain(equivalents) {
+            let Some(variants) = self.index.variants(&base_key) else {
+                continue;
+            };
+            candidates.is_known = true;
+            candidates.has_private |= variants
+                .iter()
+                .any(|variant| variant.scope == CacheScope::Private);
+            let keys = build_candidate_keys(
+                &base_key,
+                private_key,
+                headers,
+                cookies,
+                variables,
+                &variants,
+            );
+            candidates
+                .keys
+                .extend(keys.into_iter().map(|key| (key, variation.clone())));
+        }
+        candidates
+    }
+
+    /// The entry, if it has the search variation that it was looked up by.
+    fn candidate(&self, key: &str, variation: Option<&SearchVariation>) -> Option<StoredEntry> {
+        let entry = self.entries.get(key)?;
+        let is_match = variation.is_none_or(|variation| {
+            SearchVariation::of(&entry.headers).as_ref() == Some(variation)
+        });
+        is_match.then_some(entry)
+    }
+
     /// Return the first candidate entry key for `base_key` under this
     /// request's scope/vary/private context, matching `lookup`'s candidate
     /// ordering (private variants before public ones). Singleflight coalescing
     /// keys on this so that distinct vary variants of the same URL do not
-    /// share an in-flight upstream fetch.
+    /// share an in-flight upstream fetch, and URLs that are the same by
+    /// `No-Vary-Search` do.
     #[inline]
     pub(crate) fn primary_candidate_key(
         &self,
@@ -602,17 +650,13 @@ impl CacheStore {
         private_key: Option<&str>,
         variables: &FxHashMap<String, String>,
     ) -> Option<String> {
-        let variants = self.index.variants(base_key)?;
-        build_candidate_keys(
-            base_key,
-            private_key,
-            headers,
-            cookies,
-            variables,
-            &variants,
-        )
-        .into_iter()
-        .next()
+        let candidates = self.find_candidates(base_key, headers, cookies, private_key, variables);
+        candidates
+            .keys
+            .into_iter()
+            .next()
+            .map(|(key, _)| key)
+            .or(candidates.expected_base_key)
     }
 
     /// Stores a response, unless the store has no capacity, or its URL was written to or its entry was purged
@@ -634,6 +678,9 @@ impl CacheStore {
         }
         if entry.scope == CacheScope::Private {
             entry.private_key = request.private_key.map(str::to_owned);
+        }
+        if let Some(variation) = SearchVariation::of(&entry.headers) {
+            entry.base_key = simplified_base_key(&entry.base_key, &variation);
         }
         if let Some(not_stored) = self.overtaken(&entry, request.time, request.own_purge) {
             return StoreOutcome {
@@ -721,10 +768,14 @@ impl CacheStore {
         time: Instant,
         own_purge: Option<PurgeId>,
     ) -> Option<NotStored> {
-        if self
-            .writes
-            .any_since(&entry.purge_host, requested_url(&entry.base_key), time)
-        {
+        let url = requested_url(&entry.base_key);
+        // The URL of the request is not known any more when others share its entry.
+        let is_written = if SearchVariation::of(&entry.headers).is_some() {
+            self.writes.any_to_path_since(&entry.purge_host, url, time)
+        } else {
+            self.writes.any_since(&entry.purge_host, url, time)
+        };
+        if is_written {
             Some(NotStored::WrittenMeanwhile)
         } else if self.purges.any_since(entry, time, own_purge) {
             Some(NotStored::PurgedMeanwhile)
@@ -871,8 +922,9 @@ impl CacheStore {
 
     /// Update headers on an existing cache entry without replacing the body,
     /// or drop the entry when the new headers no longer allow storing it. An
-    /// entry whose own vary rule does not cover the new one is dropped too: its
-    /// key could match requests that need another response.
+    /// entry whose own vary rule does not cover the new one, or whose
+    /// `No-Vary-Search` changes, is dropped too: its key could match requests that
+    /// need another response.
     ///
     /// Returns the merged headers in both cases: the revalidated response
     /// still answers the request that asked for it. Returns `None` when the
@@ -998,8 +1050,11 @@ fn apply_header_update(
     entry.last_modified = entry.headers.get(header::LAST_MODIFIED).cloned();
 
     let merged_headers = Arc::clone(&entry.headers);
+    // The key of the entry is for the URLs of its old search variation.
+    let has_same_urls =
+        SearchVariation::of(&stored.headers) == SearchVariation::of(&merged_headers);
     let reuse = vary
-        .filter(|vary| entry.vary.covers(vary))
+        .filter(|vary| has_same_urls && entry.vary.covers(vary))
         .and_then(|_covered| {
             reuse_after_revalidation(
                 entry.scope,

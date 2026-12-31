@@ -6,6 +6,7 @@ mod config;
 mod groups;
 mod lscache;
 mod policy;
+mod search;
 mod stage;
 mod store;
 mod structured;

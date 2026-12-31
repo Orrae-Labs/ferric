@@ -1,4 +1,4 @@
-//! Responses that belong together: cache groups.
+//! Responses that belong together: cache groups and `No-Vary-Search`.
 
 use super::*;
 
@@ -60,4 +60,24 @@ fn a_write_removes_the_groups_that_its_answer_names() {
             assert!(is_stored(&stage, upper_case()).await, "another group");
         });
     }
+}
+
+#[test]
+fn a_page_is_shared_by_the_urls_that_no_vary_search_names() {
+    block_on(async {
+        let stage = test_stage();
+        let headers = [PUBLIC, ("no-vary-search", "key-order, params=(\"utm\")")];
+        let page = upstream_response(http::StatusCode::OK, &headers, "page");
+        exchange(&stage, &mut cached_context("/p?utm=1&b=1&a=1", &[]), page).await;
+
+        for url in ["/p?a=1&b=1", "/p?utm=2&a=1&b=1"] {
+            assert!(is_stored(&stage, cached_context(url, &[])).await, "{url}");
+        }
+        assert!(!is_stored(&stage, cached_context("/p?a=1", &[])).await);
+
+        let mut write = method_context(http::Method::POST, "/p?b=1&a=1&utm=3", &[]);
+        let done = upstream_response(http::StatusCode::NO_CONTENT, &[], "");
+        exchange(&stage, &mut write, done).await;
+        assert!(!is_stored(&stage, cached_context("/p?a=1&b=1", &[])).await);
+    });
 }

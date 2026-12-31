@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::hash::BuildHasher;
 
 use crate::policy::CacheScope;
+use crate::search::SearchVariation;
 
 use super::types::VaryRule;
 
@@ -49,6 +50,14 @@ pub(crate) fn origin_of(base_key: &str) -> Option<String> {
         (port, _) => port,
     };
     Some(format!("{scheme}://{}:{port}", host.trim_end_matches('.')))
+}
+
+/// The base key that the responses for a URL share when their query counts as
+/// `variation` says.
+pub(super) fn simplified_base_key(base_key: &str, variation: &SearchVariation) -> String {
+    let url = requested_url(base_key);
+    let start = base_key.strip_suffix(url).unwrap_or_default();
+    format!("{start}{}", variation.simplify(url))
 }
 
 /// Maximum length of a resolved vary value admitted into a cache key.

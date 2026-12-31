@@ -17,6 +17,7 @@ mod basic;
 mod coalesce;
 mod consistency;
 mod persist;
+mod search;
 mod update;
 
 fn follow(store: &CacheStore, cache_key: &str) -> OwnedNotified {

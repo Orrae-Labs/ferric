@@ -176,6 +176,23 @@ A response without `Date` gets the time when Ferric received it.
 
 When Ferric answers a conditional request from the cache, `If-None-Match` follows RFC 9110 section 13.1.2. Entity tags may contain commas, every header line counts, and comparison is weak. An `If-None-Match` that is not a valid list of entity tags never produces a `304`, and `*` counts only on its own. `If-Modified-Since` counts only for `GET` and `HEAD`, only without `If-None-Match`, and only when it holds a single valid date. It is compared with the stored `Last-Modified`, or with the time that the response was made when there is none. Both apply to every answer from the cache, also to a stale one and to one that the upstream has just confirmed. They count only for a stored `2xx` response: a stored `404` or redirect is sent as it is.
 
+### URLs that share a response
+
+Every byte of the query is part of the cache key, so `/page?utm_source=a` and `/page?utm_source=b` are two entries. With the response header `No-Vary-Search`, the upstream says which differences don't count. Ferric follows [draft-ietf-httpbis-no-vary-search-05](https://datatracker.ietf.org/doc/draft-ietf-httpbis-no-vary-search/05/), which browsers use for their own cache too:
+
+| Header                                              | URLs that share the response                          |
+| --------------------------------------------------- | ----------------------------------------------------- |
+| `No-Vary-Search: params=("utm_source" "utm_medium")` | Those that differ only in these parameters.           |
+| `No-Vary-Search: except=("id")`                     | Those with the same `id`, whatever else they have.    |
+| `No-Vary-Search: key-order`                         | Those with the same parameters in another order.      |
+
+- `key-order` can be combined with `params` or `except`. An invalid value has no effect.
+- The header applies to the response that has it. The first request for a path always goes to the upstream, and requests at the same time wait for one fetch only once Ferric knows the header of the path.
+- A write request or a `url=` purge for one of the URLs removes the shared entry.
+- A `304 Not Modified` that changes the header removes the entry.
+- When responses for one path have different values, Ferric tries the four latest ones.
+- Only list parameters that the upstream doesn't put into the page. Otherwise a visitor can get a page with the parameters of another.
+
 ### Cache groups
 
 With `Cache-Groups` and `Cache-Group-Invalidation` (RFC 9875), a write can remove other pages than its own. Both headers are lists of quoted strings:

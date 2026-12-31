@@ -3,6 +3,7 @@ use http::{HeaderMap, header};
 use crate::groups::groups_of;
 use crate::lscache::{PurgeMode, PurgeOperation, PurgeSelector};
 use crate::policy::CacheScope;
+use crate::search::SearchVariation;
 
 use super::key::{origin_of, requested_url};
 use super::types::StoredEntry;
@@ -71,9 +72,16 @@ fn entry_matches_purge(
     // `location` and `rewrite` can give the upstream another URL than the one
     // that the client requested. Either of them names the entry.
     let urls = [entry.purge_url.as_str(), requested_url(&entry.base_key)];
+    let is_for = |url: &str| {
+        urls.contains(&url)
+            || SearchVariation::of(&entry.headers).is_some_and(|variation| {
+                let url = variation.simplify(url);
+                urls.iter().any(|other| variation.simplify(other) == url)
+            })
+    };
     operation.selectors.iter().any(|selector| match selector {
         PurgeSelector::All => is_own_scope,
-        PurgeSelector::Url(url) => is_own_scope && urls.contains(&url.as_str()),
+        PurgeSelector::Url(url) => is_own_scope && is_for(url),
         PurgeSelector::UrlPath(path) => {
             is_own_scope
                 && urls
