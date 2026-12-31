@@ -409,7 +409,7 @@ impl PqdsaKeyKind {
         [Self::MlDsa44, Self::MlDsa65, Self::MlDsa87].into_iter()
     }
 
-    fn to_alg(self) -> &'static PqdsaSigningAlgorithm {
+    const fn to_alg(self) -> &'static PqdsaSigningAlgorithm {
         match self {
             Self::MlDsa44 => &signature::ML_DSA_44_SIGNING,
             Self::MlDsa65 => &signature::ML_DSA_65_SIGNING,
@@ -417,7 +417,7 @@ impl PqdsaKeyKind {
         }
     }
 
-    fn scheme(&self) -> SignatureScheme {
+    const fn scheme(&self) -> SignatureScheme {
         match self {
             Self::MlDsa44 => SignatureScheme::ML_DSA_44,
             Self::MlDsa65 => SignatureScheme::ML_DSA_65,
@@ -425,7 +425,7 @@ impl PqdsaKeyKind {
         }
     }
 
-    fn alg_id(&self) -> AlgorithmIdentifier {
+    const fn alg_id(&self) -> AlgorithmIdentifier {
         match self {
             Self::MlDsa44 => alg_id::ML_DSA_44,
             Self::MlDsa65 => alg_id::ML_DSA_65,

@@ -18,7 +18,7 @@ impl<'a> InboundOpaqueMessage<'a> {
     /// Construct a new `InboundOpaqueMessage` from constituent fields.
     ///
     /// `payload` is borrowed.
-    pub fn new(typ: ContentType, version: ProtocolVersion, payload: &'a mut [u8]) -> Self {
+    pub const fn new(typ: ContentType, version: ProtocolVersion, payload: &'a mut [u8]) -> Self {
         Self {
             typ,
             version,
@@ -30,7 +30,7 @@ impl<'a> InboundOpaqueMessage<'a> {
     ///
     /// This should only be used for messages that are known to be in plaintext. Otherwise, the
     /// `InboundOpaqueMessage` should be decrypted into a `PlainMessage` using a `MessageDecrypter`.
-    pub fn into_plain_message(self) -> InboundPlainMessage<'a> {
+    pub const fn into_plain_message(self) -> InboundPlainMessage<'a> {
         InboundPlainMessage {
             typ: self.typ,
             version: self.version,
@@ -112,7 +112,7 @@ impl<'a> BorrowedPayload<'a> {
         self.0 = core::mem::take(&mut self.0).split_at_mut(len).0;
     }
 
-    pub(crate) fn into_inner(self) -> &'a mut [u8] {
+    pub(crate) const fn into_inner(self) -> &'a mut [u8] {
         self.0
     }
 

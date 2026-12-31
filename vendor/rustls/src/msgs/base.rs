@@ -54,7 +54,7 @@ impl Payload<'static> {
         Self::Owned(bytes.into())
     }
 
-    pub fn empty() -> Self {
+    pub const fn empty() -> Self {
         Self::Borrowed(&[])
     }
 }
@@ -192,7 +192,7 @@ impl<C: Cardinality> PayloadU8<C> {
 }
 
 impl PayloadU8<MaybeEmpty> {
-    pub(crate) fn empty() -> Self {
+    pub(crate) const fn empty() -> Self {
         Self(Vec::new(), PhantomData)
     }
 }

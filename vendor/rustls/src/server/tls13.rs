@@ -69,7 +69,7 @@ mod client_hello {
         pub(in crate::server) extra_exts: ServerExtensionsInput<'static>,
     }
 
-    fn max_early_data_size(configured: u32) -> usize {
+    const fn max_early_data_size(configured: u32) -> usize {
         if configured != 0 {
             configured as usize
         } else {

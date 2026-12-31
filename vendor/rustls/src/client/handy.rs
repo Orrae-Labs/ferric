@@ -156,7 +156,7 @@ impl client::ResolvesClientCert for FailResolveClientCert {
 pub struct AlwaysResolvesClientRawPublicKeys(Arc<sign::CertifiedKey>);
 impl AlwaysResolvesClientRawPublicKeys {
     /// Create a new `AlwaysResolvesClientRawPublicKeys` instance.
-    pub fn new(certified_key: Arc<sign::CertifiedKey>) -> Self {
+    pub const fn new(certified_key: Arc<sign::CertifiedKey>) -> Self {
         Self(certified_key)
     }
 }

@@ -179,11 +179,11 @@ impl RecordLayer {
         self.trial_decryption_len = Some(max_length);
     }
 
-    pub(crate) fn finish_trial_decryption(&mut self) {
+    pub(crate) const fn finish_trial_decryption(&mut self) {
         self.trial_decryption_len = None;
     }
 
-    pub(crate) fn next_pre_encrypt_action(&self) -> PreEncryptAction {
+    pub(crate) const fn next_pre_encrypt_action(&self) -> PreEncryptAction {
         self.pre_encrypt_action(0)
     }
 
@@ -191,7 +191,7 @@ impl RecordLayer {
     ///
     /// `add` is added to the current sequence number.  `add` as `0` means
     /// "the next message processed by `encrypt_outgoing`"
-    pub(crate) fn pre_encrypt_action(&self, add: u64) -> PreEncryptAction {
+    pub(crate) const fn pre_encrypt_action(&self, add: u64) -> PreEncryptAction {
         match self.write_seq.saturating_add(add) {
             SEQ_HARD_LIMIT.. => PreEncryptAction::Refuse,
             v if v >= self.write_seq_max => PreEncryptAction::RefreshOrClose,
@@ -205,11 +205,11 @@ impl RecordLayer {
 
     /// Return true if we have ever decrypted a message. This is used in place
     /// of checking the `read_seq` since that will be reset on key updates.
-    pub(crate) fn has_decrypted(&self) -> bool {
+    pub(crate) const fn has_decrypted(&self) -> bool {
         self.has_decrypted
     }
 
-    pub(crate) fn write_seq(&self) -> u64 {
+    pub(crate) const fn write_seq(&self) -> u64 {
         self.write_seq
     }
 

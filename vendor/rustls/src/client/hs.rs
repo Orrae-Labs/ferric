@@ -510,7 +510,7 @@ pub(super) fn process_client_cert_type_extension(
 }
 
 /// Why a server that selected `version`, which is not TLS 1.3, is refused.
-fn refused_version(version: ProtocolVersion) -> PeerIncompatible {
+const fn refused_version(version: ProtocolVersion) -> PeerIncompatible {
     match version {
         ProtocolVersion::TLSv1_2 => PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
         _ => PeerIncompatible::ServerDoesNotSupportTls12Or13,

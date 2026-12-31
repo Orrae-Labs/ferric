@@ -212,7 +212,7 @@ mod connection {
         /// If you sent early data and this returns false at the end of the
         /// handshake then the server will not process the data.  This
         /// is not an error, but you may wish to resend the data.
-        pub fn is_early_data_accepted(&self) -> bool {
+        pub const fn is_early_data_accepted(&self) -> bool {
             self.inner.core.is_early_data_accepted()
         }
 
@@ -441,7 +441,7 @@ mod connection {
         /// Emit the TLS description code of a fatal alert, if one has arisen.
         ///
         /// Check after `read_hs` returns `Err(_)`.
-        pub fn alert(&self) -> Option<AlertDescription> {
+        pub const fn alert(&self) -> Option<AlertDescription> {
             self.core.common_state.quic.alert
         }
     }
@@ -581,7 +581,7 @@ impl Secrets {
         );
     }
 
-    fn local_remote(&self) -> (&OkmBlock, &OkmBlock) {
+    const fn local_remote(&self) -> (&OkmBlock, &OkmBlock) {
         match self.side {
             Side::Client => (&self.client, &self.server),
             Side::Server => (&self.server, &self.client),
@@ -988,7 +988,7 @@ pub enum Version {
 }
 
 impl Version {
-    fn initial_salt(self) -> &'static [u8; 20] {
+    const fn initial_salt(self) -> &'static [u8; 20] {
         match self {
             Self::V1Draft => &[
                 // https://datatracker.ietf.org/doc/html/draft-ietf-quic-tls-32#section-5.2
@@ -1009,7 +1009,7 @@ impl Version {
     }
 
     /// Key derivation label for packet keys.
-    pub(crate) fn packet_key_label(&self) -> &'static [u8] {
+    pub(crate) const fn packet_key_label(&self) -> &'static [u8] {
         match self {
             Self::V1Draft | Self::V1 => b"quic key",
             Self::V2 => b"quicv2 key",
@@ -1017,7 +1017,7 @@ impl Version {
     }
 
     /// Key derivation label for packet "IV"s.
-    pub(crate) fn packet_iv_label(&self) -> &'static [u8] {
+    pub(crate) const fn packet_iv_label(&self) -> &'static [u8] {
         match self {
             Self::V1Draft | Self::V1 => b"quic iv",
             Self::V2 => b"quicv2 iv",
@@ -1025,14 +1025,14 @@ impl Version {
     }
 
     /// Key derivation for header keys.
-    pub(crate) fn header_key_label(&self) -> &'static [u8] {
+    pub(crate) const fn header_key_label(&self) -> &'static [u8] {
         match self {
             Self::V1Draft | Self::V1 => b"quic hp",
             Self::V2 => b"quicv2 hp",
         }
     }
 
-    fn key_update_label(&self) -> &'static [u8] {
+    const fn key_update_label(&self) -> &'static [u8] {
         match self {
             Self::V1Draft | Self::V1 => b"quic ku",
             Self::V2 => b"quicv2 ku",

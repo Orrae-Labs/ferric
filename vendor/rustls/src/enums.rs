@@ -522,7 +522,7 @@ enum_builder! {
 }
 
 impl SignatureScheme {
-    pub(crate) fn algorithm(&self) -> Option<SignatureAlgorithm> {
+    pub(crate) const fn algorithm(&self) -> Option<SignatureAlgorithm> {
         match *self {
             Self::RSA_PKCS1_SHA1
             | Self::RSA_PKCS1_SHA256

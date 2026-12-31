@@ -78,7 +78,7 @@ impl ConfigBuilder<ClientConfig, WantsVerifier> {
 
     /// Access configuration options whose use is dangerous and requires
     /// extra care.
-    pub fn dangerous(self) -> danger::DangerousClientConfigBuilder {
+    pub const fn dangerous(self) -> danger::DangerousClientConfigBuilder {
         danger::DangerousClientConfigBuilder { cfg: self }
     }
 }

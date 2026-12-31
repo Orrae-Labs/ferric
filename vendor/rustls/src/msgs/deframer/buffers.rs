@@ -13,7 +13,7 @@ pub(crate) struct Locator {
 
 impl Locator {
     #[inline]
-    pub(crate) fn new(slice: &[u8]) -> Self {
+    pub(crate) const fn new(slice: &[u8]) -> Self {
         Self {
             bounds: slice.as_ptr_range(),
         }
@@ -45,7 +45,7 @@ pub(crate) struct Delocator<'b> {
 
 impl<'b> Delocator<'b> {
     #[inline]
-    pub(crate) fn new(slice: &'b [u8]) -> Self {
+    pub(crate) const fn new(slice: &'b [u8]) -> Self {
         Self { slice }
     }
 
@@ -57,7 +57,7 @@ impl<'b> Delocator<'b> {
     }
 
     #[inline]
-    pub(crate) fn locator(self) -> Locator {
+    pub(crate) const fn locator(self) -> Locator {
         Locator::new(self.slice)
     }
 }
@@ -69,7 +69,7 @@ pub(crate) struct Coalescer<'b> {
 
 impl<'b> Coalescer<'b> {
     #[inline]
-    pub(crate) fn new(slice: &'b mut [u8]) -> Self {
+    pub(crate) const fn new(slice: &'b mut [u8]) -> Self {
         Self { slice }
     }
 
@@ -82,7 +82,7 @@ impl<'b> Coalescer<'b> {
     }
 
     #[inline]
-    pub(crate) fn delocator(self) -> Delocator<'b> {
+    pub(crate) const fn delocator(self) -> Delocator<'b> {
         Delocator::new(self.slice)
     }
 }
@@ -110,7 +110,7 @@ pub(crate) struct BufferProgress {
 }
 
 impl BufferProgress {
-    pub(super) fn new(processed: usize) -> Self {
+    pub(super) const fn new(processed: usize) -> Self {
         Self {
             processed,
             discard: 0,
@@ -118,12 +118,12 @@ impl BufferProgress {
     }
 
     #[inline]
-    pub(crate) fn add_discard(&mut self, discard: usize) {
+    pub(crate) const fn add_discard(&mut self, discard: usize) {
         self.discard += discard;
     }
 
     #[inline]
-    pub(crate) fn add_processed(&mut self, processed: usize) {
+    pub(crate) const fn add_processed(&mut self, processed: usize) {
         self.processed += processed;
     }
 
@@ -137,7 +137,7 @@ impl BufferProgress {
     }
 
     #[inline]
-    pub(crate) fn processed(&self) -> usize {
+    pub(crate) const fn processed(&self) -> usize {
         self.processed
     }
 }

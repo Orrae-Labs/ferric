@@ -31,13 +31,13 @@ pub(crate) struct DeframerIter<'a> {
 
 impl<'a> DeframerIter<'a> {
     /// Make a new `DeframerIter`
-    pub(crate) fn new(buf: &'a mut [u8]) -> Self {
+    pub(crate) const fn new(buf: &'a mut [u8]) -> Self {
         Self { buf, consumed: 0 }
     }
 
     /// How many bytes were processed successfully from the front
     /// of the buffer passed to `new()`?
-    pub(crate) fn bytes_consumed(&self) -> usize {
+    pub(crate) const fn bytes_consumed(&self) -> usize {
         self.consumed
     }
 }

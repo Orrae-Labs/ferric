@@ -164,7 +164,7 @@ pub struct AlwaysResolvesServerRawPublicKeys(Arc<sign::CertifiedKey>);
 
 impl AlwaysResolvesServerRawPublicKeys {
     /// Create a new `AlwaysResolvesServerRawPublicKeys` instance.
-    pub fn new(certified_key: Arc<sign::CertifiedKey>) -> Self {
+    pub const fn new(certified_key: Arc<sign::CertifiedKey>) -> Self {
         Self(certified_key)
     }
 }

@@ -22,11 +22,11 @@ impl ActiveCertifiedKey<'_> {
         }
     }
 
-    pub(super) fn matches_trust_anchor(&self) -> bool {
+    pub(super) const fn matches_trust_anchor(&self) -> bool {
         self.matches_trust_anchor
     }
 
-    pub(super) fn available_trust_anchors(&self) -> &[TrustAnchorId] {
+    pub(super) const fn available_trust_anchors(&self) -> &[TrustAnchorId] {
         self.available_trust_anchors
     }
 
@@ -43,7 +43,7 @@ impl ActiveCertifiedKey<'_> {
     }
 
     #[inline]
-    pub(super) fn get_ocsp(&self) -> Option<&[u8]> {
+    pub(super) const fn get_ocsp(&self) -> Option<&[u8]> {
         self.ocsp
     }
 }

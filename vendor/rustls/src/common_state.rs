@@ -104,7 +104,7 @@ impl CommonState {
     /// while the final handshake packets still need to be extracted from the connection's buffers.
     ///
     /// [`Connection::process_new_packets()`]: crate::Connection::process_new_packets
-    pub fn is_handshaking(&self) -> bool {
+    pub const fn is_handshaking(&self) -> bool {
         !(self.may_send_application_data && self.may_receive_application_data)
     }
 
@@ -145,7 +145,7 @@ impl CommonState {
     /// Retrieves the ciphersuite agreed with the peer.
     ///
     /// This returns None until the ciphersuite is agreed.
-    pub fn negotiated_cipher_suite(&self) -> Option<SupportedCipherSuite> {
+    pub const fn negotiated_cipher_suite(&self) -> Option<SupportedCipherSuite> {
         self.suite
     }
 
@@ -164,7 +164,7 @@ impl CommonState {
     /// Retrieves the protocol version agreed with the peer.
     ///
     /// This returns `None` until the version is agreed.
-    pub fn protocol_version(&self) -> Option<ProtocolVersion> {
+    pub const fn protocol_version(&self) -> Option<ProtocolVersion> {
         self.negotiated_version
     }
 
@@ -174,11 +174,11 @@ impl CommonState {
     ///
     /// This will return `None` before it is known which sort of
     /// handshake occurred.
-    pub fn handshake_kind(&self) -> Option<HandshakeKind> {
+    pub const fn handshake_kind(&self) -> Option<HandshakeKind> {
         self.handshake_kind
     }
 
-    pub(crate) fn is_tls13(&self) -> bool {
+    pub(crate) const fn is_tls13(&self) -> bool {
         matches!(self.negotiated_version, Some(ProtocolVersion::TLSv1_3))
     }
 
@@ -529,7 +529,7 @@ impl CommonState {
         self.send_msg(m, self.record_layer.is_encrypting());
     }
 
-    pub(crate) fn set_max_fragment_size(&mut self, new: Option<usize>) -> Result<(), Error> {
+    pub(crate) const fn set_max_fragment_size(&mut self, new: Option<usize>) -> Result<(), Error> {
         self.message_fragmenter.set_max_fragment_size(new)
     }
 
@@ -692,13 +692,13 @@ impl IoState {
     /// right now.  A non-zero value implies [`CommonState::wants_write`].
     ///
     /// [`Connection::write_tls`]: crate::Connection::write_tls
-    pub fn tls_bytes_to_write(&self) -> usize {
+    pub const fn tls_bytes_to_write(&self) -> usize {
         self.tls_bytes_to_write
     }
 
     /// How many plaintext bytes could be obtained via [`std::io::Read`]
     /// without further I/O.
-    pub fn plaintext_bytes_to_read(&self) -> usize {
+    pub const fn plaintext_bytes_to_read(&self) -> usize {
         self.plaintext_bytes_to_read
     }
 
@@ -710,7 +710,7 @@ impl IoState {
     /// This is also signalled via returning `Ok(0)` from
     /// [`std::io::Read`], after all the received bytes have been
     /// retrieved.
-    pub fn peer_has_closed(&self) -> bool {
+    pub const fn peer_has_closed(&self) -> bool {
         self.peer_has_closed
     }
 }
@@ -760,7 +760,7 @@ pub enum Side {
 }
 
 impl Side {
-    pub(crate) fn peer(&self) -> Self {
+    pub(crate) const fn peer(&self) -> Self {
         match self {
             Self::Client => Self::Server,
             Self::Server => Self::Client,
@@ -815,7 +815,7 @@ impl TemperCounters {
         }
     }
 
-    fn received_app_data(&mut self) {
+    const fn received_app_data(&mut self) {
         self.allowed_key_update_requests = Self::INITIAL_KEY_UPDATE_REQUESTS;
     }
 
@@ -865,7 +865,7 @@ pub(crate) struct HandshakeFlight<'a> {
 }
 
 impl<'a> HandshakeFlight<'a> {
-    pub(crate) fn new(transcript: &'a mut HandshakeHash) -> Self {
+    pub(crate) const fn new(transcript: &'a mut HandshakeHash) -> Self {
         Self {
             transcript,
             body: Vec::new(),

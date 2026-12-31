@@ -17,7 +17,7 @@ pub(crate) struct HandshakeHashBuffer {
 }
 
 impl HandshakeHashBuffer {
-    pub(crate) fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self { buffer: Vec::new() }
     }
 

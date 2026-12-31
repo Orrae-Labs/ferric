@@ -65,7 +65,7 @@ pub enum SupportedCipherSuite {
 
 impl SupportedCipherSuite {
     /// The cipher suite's identifier
-    pub fn suite(&self) -> CipherSuite {
+    pub const fn suite(&self) -> CipherSuite {
         self.common().suite
     }
 
@@ -74,7 +74,7 @@ impl SupportedCipherSuite {
         self.common().hash_provider
     }
 
-    pub(crate) fn common(&self) -> &CipherSuiteCommon {
+    pub(crate) const fn common(&self) -> &CipherSuiteCommon {
         match self {
             Self::Tls13(inner) => &inner.common,
         }

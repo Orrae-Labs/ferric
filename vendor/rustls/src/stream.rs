@@ -26,7 +26,7 @@ where
 {
     /// Make a new Stream using the Connection `conn` and socket-like object
     /// `sock`.  This does not fail and does no IO.
-    pub fn new(conn: &'a mut C, sock: &'a mut T) -> Self {
+    pub const fn new(conn: &'a mut C, sock: &'a mut T) -> Self {
         Self { conn, sock }
     }
 
@@ -192,17 +192,17 @@ where
     ///
     /// This is the same as `Stream::new` except `conn` and `sock` are
     /// moved into the `StreamOwned`.
-    pub fn new(conn: C, sock: T) -> Self {
+    pub const fn new(conn: C, sock: T) -> Self {
         Self { conn, sock }
     }
 
     /// Get a reference to the underlying socket
-    pub fn get_ref(&self) -> &T {
+    pub const fn get_ref(&self) -> &T {
         &self.sock
     }
 
     /// Get a mutable reference to the underlying socket
-    pub fn get_mut(&mut self) -> &mut T {
+    pub const fn get_mut(&mut self) -> &mut T {
         &mut self.sock
     }
 
@@ -218,7 +218,7 @@ where
     T: Read + Write,
     S: SideData,
 {
-    fn as_stream(&'a mut self) -> Stream<'a, C, T> {
+    const fn as_stream(&'a mut self) -> Stream<'a, C, T> {
         Stream {
             conn: &mut self.conn,
             sock: &mut self.sock,

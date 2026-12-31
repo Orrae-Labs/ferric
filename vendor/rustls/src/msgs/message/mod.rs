@@ -69,7 +69,7 @@ impl<'a> MessagePayload<'a> {
         }
     }
 
-    pub fn content_type(&self) -> ContentType {
+    pub const fn content_type(&self) -> ContentType {
         match self {
             Self::Alert(_) => ContentType::Alert,
             Self::Handshake { .. } | Self::HandshakeFlight(_) => ContentType::Handshake,
@@ -159,7 +159,7 @@ pub struct Message<'a> {
 }
 
 impl Message<'_> {
-    pub fn build_alert(level: AlertLevel, desc: AlertDescription) -> Self {
+    pub const fn build_alert(level: AlertLevel, desc: AlertDescription) -> Self {
         Self {
             version: ProtocolVersion::TLSv1_2,
             payload: MessagePayload::Alert(AlertMessagePayload {

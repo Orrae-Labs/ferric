@@ -163,7 +163,7 @@ impl SessionId {
         Ok(Self { data, len: 32 })
     }
 
-    pub(crate) fn empty() -> Self {
+    pub(crate) const fn empty() -> Self {
         Self {
             data: [0u8; 32],
             len: 0,
@@ -404,7 +404,7 @@ impl TlsListElement for ProtocolName {
 pub(crate) struct SingleProtocolName(ProtocolName);
 
 impl SingleProtocolName {
-    pub(crate) fn new(single: ProtocolName) -> Self {
+    pub(crate) const fn new(single: ProtocolName) -> Self {
         Self(single)
     }
 
@@ -2197,7 +2197,7 @@ impl HandshakePayload<'_> {
         }
     }
 
-    pub(crate) fn handshake_type(&self) -> HandshakeType {
+    pub(crate) const fn handshake_type(&self) -> HandshakeType {
         use self::HandshakePayload::{
             CertificateRequestTls13, CertificateTls13, CertificateVerify, ClientHello,
             CompressedCertificate, EncryptedExtensions, EndOfEarlyData, Finished,
@@ -2221,7 +2221,7 @@ impl HandshakePayload<'_> {
         }
     }
 
-    fn wire_handshake_type(&self) -> HandshakeType {
+    const fn wire_handshake_type(&self) -> HandshakeType {
         match self.handshake_type() {
             // A `HelloRetryRequest` appears on the wire as a `ServerHello` with a magic `random` value.
             HandshakeType::HelloRetryRequest => HandshakeType::ServerHello,
@@ -2556,7 +2556,7 @@ pub enum EchConfigExtension {
 }
 
 impl EchConfigExtension {
-    pub(crate) fn ext_type(&self) -> ExtensionType {
+    pub(crate) const fn ext_type(&self) -> ExtensionType {
         match self {
             Self::Unknown(r) => r.typ,
         }
@@ -2715,7 +2715,7 @@ fn has_duplicates<I: IntoIterator<Item = E>, E: Into<T>, T: Eq + Ord>(iter: I) -
 struct DuplicateExtensionChecker(BTreeSet<u16>);
 
 impl DuplicateExtensionChecker {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self(BTreeSet::new())
     }
 
@@ -2729,7 +2729,7 @@ impl DuplicateExtensionChecker {
     }
 }
 
-fn low_quality_integer_hash(mut x: u32) -> u32 {
+const fn low_quality_integer_hash(mut x: u32) -> u32 {
     x = x.wrapping_add(0x7ed55d16).wrapping_add(x << 12);
     x = (x ^ 0xc761c23c) ^ (x >> 19);
     x = x.wrapping_add(0x165667b1).wrapping_add(x << 5);

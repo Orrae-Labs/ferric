@@ -112,7 +112,7 @@ impl ClientCertVerifierBuilder {
     ///
     /// If no CRLs are provided then this setting has no effect. Neither the end entity certificate
     /// or any intermediates will have revocation status checked.
-    pub fn only_check_end_entity_revocation(mut self) -> Self {
+    pub const fn only_check_end_entity_revocation(mut self) -> Self {
         self.revocation_check_depth = RevocationCheckDepth::EndEntity;
         self
     }
@@ -121,7 +121,7 @@ impl ClientCertVerifierBuilder {
     ///
     /// Clients that offer a client certificate issued by a trusted root, and clients that offer no
     /// client certificate will be allowed to connect.
-    pub fn allow_unauthenticated(mut self) -> Self {
+    pub const fn allow_unauthenticated(mut self) -> Self {
         self.anon_policy = AnonymousClientPolicy::Allow;
         self
     }
@@ -134,7 +134,7 @@ impl ClientCertVerifierBuilder {
     ///
     /// If no CRLs are provided then this setting has no effect as revocation status checks
     /// are not performed.
-    pub fn allow_unknown_revocation_status(mut self) -> Self {
+    pub const fn allow_unknown_revocation_status(mut self) -> Self {
         self.unknown_revocation_policy = UnknownStatusPolicy::Allow;
         self
     }
@@ -147,7 +147,7 @@ impl ClientCertVerifierBuilder {
     ///
     /// If no CRLs are provided then this setting has no effect as revocation status checks
     /// are not performed.
-    pub fn enforce_revocation_expiration(mut self) -> Self {
+    pub const fn enforce_revocation_expiration(mut self) -> Self {
         self.revocation_expiration_policy = ExpirationPolicy::Enforce;
         self
     }
@@ -312,7 +312,7 @@ impl WebPkiClientVerifier {
     /// * `anonymous_policy` controls whether client authentication is required, or if anonymous
     ///   clients can connect.
     /// * `supported_algs` specifies which signature verification algorithms should be used.
-    pub(crate) fn new(
+    pub(crate) const fn new(
         roots: Arc<RootCertStore>,
         root_hint_subjects: Vec<DistinguishedName>,
         crls: Vec<CertRevocationList<'static>>,

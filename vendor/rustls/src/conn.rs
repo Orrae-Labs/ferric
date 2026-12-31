@@ -364,7 +364,7 @@ pub(crate) struct ConnectionRandoms {
 }
 
 impl ConnectionRandoms {
-    pub(crate) fn new(client: Random, server: Random) -> Self {
+    pub(crate) const fn new(client: Random, server: Random) -> Self {
         Self {
             client: client.0,
             server: server.0,
@@ -512,7 +512,7 @@ impl<Data> ConnectionCommon<Data> {
 
 impl<Data> ConnectionCommon<Data> {
     /// Returns an object that allows reading plaintext.
-    pub fn reader(&mut self) -> Reader<'_> {
+    pub const fn reader(&mut self) -> Reader<'_> {
         let common = &mut self.core.common_state;
         Reader {
             received_plaintext: &mut common.received_plaintext,

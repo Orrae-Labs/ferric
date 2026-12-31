@@ -14,7 +14,7 @@ pub(super) struct ServerCertDetails<'a> {
 }
 
 impl<'a> ServerCertDetails<'a> {
-    pub(super) fn new(cert_chain: CertificateChain<'a>, ocsp_response: Vec<u8>) -> Self {
+    pub(super) const fn new(cert_chain: CertificateChain<'a>, ocsp_response: Vec<u8>) -> Self {
         Self {
             cert_chain,
             ocsp_response,
@@ -42,7 +42,7 @@ pub(super) struct ClientHelloDetails {
 }
 
 impl ClientHelloDetails {
-    pub(super) fn new(alpn_protocols: Vec<ProtocolName>, extension_order_seed: u16) -> Self {
+    pub(super) const fn new(alpn_protocols: Vec<ProtocolName>, extension_order_seed: u16) -> Self {
         Self {
             alpn_protocols,
             sent_extensions: Vec::new(),

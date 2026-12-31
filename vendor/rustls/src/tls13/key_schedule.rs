@@ -899,7 +899,7 @@ enum SecretKind {
 }
 
 impl SecretKind {
-    fn to_bytes(self) -> &'static [u8] {
+    const fn to_bytes(self) -> &'static [u8] {
         use self::SecretKind::{
             ClientApplicationTrafficSecret, ClientEarlyTrafficSecret, ClientHandshakeTrafficSecret,
             DerivedSecret, ExporterMasterSecret, ResumptionMasterSecret, ResumptionPskBinderKey,
@@ -923,7 +923,7 @@ impl SecretKind {
         }
     }
 
-    fn log_label(self) -> Option<&'static str> {
+    const fn log_label(self) -> Option<&'static str> {
         use self::SecretKind::{
             ClientApplicationTrafficSecret, ClientEarlyTrafficSecret, ClientHandshakeTrafficSecret,
             ExporterMasterSecret, ServerApplicationTrafficSecret, ServerHandshakeTrafficSecret,

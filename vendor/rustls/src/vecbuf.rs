@@ -23,7 +23,7 @@ pub(crate) struct ChunkVecBuffer {
 }
 
 impl ChunkVecBuffer {
-    pub(crate) fn new(limit: Option<usize>) -> Self {
+    pub(crate) const fn new(limit: Option<usize>) -> Self {
         Self {
             prefix_used: 0,
             chunks: VecDeque::new(),
@@ -38,7 +38,7 @@ impl ChunkVecBuffer {
     /// data is not an error.
     ///
     /// A [`None`] limit is interpreted as no limit.
-    pub(crate) fn set_limit(&mut self, new_limit: Option<usize>) {
+    pub(crate) const fn set_limit(&mut self, new_limit: Option<usize>) {
         self.limit = new_limit;
     }
 

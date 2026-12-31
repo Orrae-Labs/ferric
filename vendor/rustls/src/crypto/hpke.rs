@@ -113,7 +113,7 @@ pub struct HpkePrivateKey(Vec<u8>);
 
 impl HpkePrivateKey {
     /// Return the private key bytes.
-    pub fn secret_bytes(&self) -> &[u8] {
+    pub const fn secret_bytes(&self) -> &[u8] {
         self.0.as_slice()
     }
 }

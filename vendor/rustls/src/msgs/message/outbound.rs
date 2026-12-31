@@ -60,7 +60,7 @@ impl<'a> OutboundChunks<'a> {
     }
 
     /// Create a payload with a single empty slice
-    pub fn new_empty() -> Self {
+    pub const fn new_empty() -> Self {
         Self::Single(&[])
     }
 
@@ -153,7 +153,7 @@ impl OutboundOpaqueMessage {
     /// Construct a new `OpaqueMessage` from constituent fields.
     ///
     /// `body` is moved into the `payload` field.
-    pub fn new(typ: ContentType, version: ProtocolVersion, payload: PrefixedPayload) -> Self {
+    pub const fn new(typ: ContentType, version: ProtocolVersion, payload: PrefixedPayload) -> Self {
         Self {
             typ,
             version,
@@ -223,7 +223,7 @@ impl PrefixedPayload {
         self.0.truncate(len + HEADER_SIZE);
     }
 
-    fn len(&self) -> usize {
+    const fn len(&self) -> usize {
         self.0.len() - HEADER_SIZE
     }
 }

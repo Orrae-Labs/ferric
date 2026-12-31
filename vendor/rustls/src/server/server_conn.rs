@@ -193,7 +193,7 @@ impl<'a> ClientHello<'a> {
     /// Get the compatible signature schemes.
     ///
     /// Returns standard-specified default if the client omitted this extension.
-    pub fn signature_schemes(&self) -> &[SignatureScheme] {
+    pub const fn signature_schemes(&self) -> &[SignatureScheme] {
         self.signature_schemes
     }
 
@@ -220,21 +220,21 @@ impl<'a> ClientHello<'a> {
     }
 
     /// Get cipher suites.
-    pub fn cipher_suites(&self) -> &[CipherSuite] {
+    pub const fn cipher_suites(&self) -> &[CipherSuite] {
         self.cipher_suites
     }
 
     /// Get the server certificate types offered in the `ClientHello`.
     ///
     /// Returns `None` if the client did not include a certificate type extension.
-    pub fn server_cert_types(&self) -> Option<&'a [CertificateType]> {
+    pub const fn server_cert_types(&self) -> Option<&'a [CertificateType]> {
         self.server_cert_types
     }
 
     /// Get the client certificate types offered in the `ClientHello`.
     ///
     /// Returns `None` if the client did not include a certificate type extension.
-    pub fn client_cert_types(&self) -> Option<&'a [CertificateType]> {
+    pub const fn client_cert_types(&self) -> Option<&'a [CertificateType]> {
         self.client_cert_types
     }
 
@@ -243,7 +243,7 @@ impl<'a> ClientHello<'a> {
     /// Returns `None` if the client did not send this extension.
     ///
     /// [certificate_authorities]: https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.4
-    pub fn certificate_authorities(&self) -> Option<&'a [DistinguishedName]> {
+    pub const fn certificate_authorities(&self) -> Option<&'a [DistinguishedName]> {
         self.certificate_authorities
     }
 
@@ -252,7 +252,7 @@ impl<'a> ClientHello<'a> {
     /// Returns `None` if the client did not send this extension.
     ///
     /// [trust_anchors]: https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/
-    pub fn trust_anchors(&self) -> Option<&'a [TrustAnchorId]> {
+    pub const fn trust_anchors(&self) -> Option<&'a [TrustAnchorId]> {
         self.trust_anchors
     }
 
@@ -273,7 +273,7 @@ impl<'a> ClientHello<'a> {
     /// [`elliptic_curves`]: https://datatracker.ietf.org/doc/html/rfc4492#section-5.1.1
     /// [RFC7919]: https://datatracker.ietf.org/doc/html/rfc7919#section-2
     /// [`named_groups`]:https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.7
-    pub fn named_groups(&self) -> Option<&'a [NamedGroup]> {
+    pub const fn named_groups(&self) -> Option<&'a [NamedGroup]> {
         self.named_groups
     }
 }
@@ -576,7 +576,7 @@ impl ServerConfig {
     }
 
     /// Return the crypto provider used to construct this client configuration.
-    pub fn crypto_provider(&self) -> &Arc<CryptoProvider> {
+    pub const fn crypto_provider(&self) -> &Arc<CryptoProvider> {
         &self.provider
     }
 
@@ -614,7 +614,7 @@ mod connection {
     }
 
     impl<'a> ReadEarlyData<'a> {
-        fn new(early_data: &'a mut EarlyDataState) -> Self {
+        const fn new(early_data: &'a mut EarlyDataState) -> Self {
             ReadEarlyData { early_data }
         }
     }
@@ -710,7 +710,7 @@ mod connection {
         /// - The client just doesn't support early data.
         /// - The connection doesn't resume an existing session.
         /// - The client hasn't sent a full `ClientHello` yet.
-        pub fn early_data(&mut self) -> Option<ReadEarlyData<'_>> {
+        pub const fn early_data(&mut self) -> Option<ReadEarlyData<'_>> {
             let data = &mut self.inner.core.data;
             if data.early_data.was_accepted() {
                 Some(ReadEarlyData::new(&mut data.early_data))
@@ -724,7 +724,7 @@ mod connection {
         /// This is different from [`crate::crypto::CryptoProvider::fips()`]:
         /// it is concerned only with cryptography, whereas this _also_ covers TLS-level
         /// configuration that NIST recommends, as well as ECH HPKE suites if applicable.
-        pub fn fips(&self) -> bool {
+        pub const fn fips(&self) -> bool {
             self.inner.core.common_state.fips
         }
     }
@@ -887,7 +887,7 @@ mod connection {
     pub struct AcceptedAlert(ChunkVecBuffer);
 
     impl AcceptedAlert {
-        pub(super) fn empty() -> Self {
+        pub(super) const fn empty() -> Self {
             Self(ChunkVecBuffer::new(None))
         }
 
@@ -1044,11 +1044,11 @@ impl EarlyDataState {
         };
     }
 
-    fn was_accepted(&self) -> bool {
+    const fn was_accepted(&self) -> bool {
         matches!(self, Self::Accepted { .. })
     }
 
-    pub(super) fn was_rejected(&self) -> bool {
+    pub(super) const fn was_rejected(&self) -> bool {
         matches!(self, Self::Rejected)
     }
 

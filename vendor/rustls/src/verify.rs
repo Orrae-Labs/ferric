@@ -24,7 +24,7 @@ pub struct HandshakeSignatureValid(());
 
 impl HandshakeSignatureValid {
     /// Make a `HandshakeSignatureValid`
-    pub fn assertion() -> Self {
+    pub const fn assertion() -> Self {
         Self(())
     }
 }
@@ -33,7 +33,7 @@ impl HandshakeSignatureValid {
 pub(crate) struct FinishedMessageVerified(());
 
 impl FinishedMessageVerified {
-    pub(crate) fn assertion() -> Self {
+    pub(crate) const fn assertion() -> Self {
         Self(())
     }
 }
@@ -46,7 +46,7 @@ pub struct ServerCertVerified(());
 #[allow(unreachable_pub)]
 impl ServerCertVerified {
     /// Make a `ServerCertVerified`
-    pub fn assertion() -> Self {
+    pub const fn assertion() -> Self {
         Self(())
     }
 }
@@ -57,7 +57,7 @@ pub struct ClientCertVerified(());
 
 impl ClientCertVerified {
     /// Make a `ClientCertVerified`
-    pub fn assertion() -> Self {
+    pub const fn assertion() -> Self {
         Self(())
     }
 }

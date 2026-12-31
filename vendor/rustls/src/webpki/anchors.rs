@@ -17,7 +17,7 @@ pub struct RootCertStore {
 
 impl RootCertStore {
     /// Make a new, empty `RootCertStore`.
-    pub fn empty() -> Self {
+    pub const fn empty() -> Self {
         Self { roots: Vec::new() }
     }
 
@@ -89,12 +89,12 @@ impl RootCertStore {
     }
 
     /// Return true if there are no certificates.
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Say how many certificates are in the container.
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.roots.len()
     }
 }

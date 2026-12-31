@@ -69,7 +69,7 @@ impl HandshakeDeframer {
     }
 
     /// Returns a `BufferProgress` that skips over unprocessed handshake data.
-    pub(crate) fn progress(&self) -> BufferProgress {
+    pub(crate) const fn progress(&self) -> BufferProgress {
         BufferProgress::new(self.outer_discard)
     }
 
@@ -82,12 +82,12 @@ impl HandshakeDeframer {
     }
 
     /// Do we have any message data, partial or otherwise?
-    pub(crate) fn is_active(&self) -> bool {
+    pub(crate) const fn is_active(&self) -> bool {
         !self.spans.is_empty()
     }
 
     /// We are "aligned" if there are no pending handshake messages, complete or partial.
-    pub(crate) fn is_aligned(&self) -> bool {
+    pub(crate) const fn is_aligned(&self) -> bool {
         // If we have any handshake spans, either:
         // - it is a full pending handshake message, or
         // - it is not, which means it's a partial fragment
@@ -95,7 +95,10 @@ impl HandshakeDeframer {
     }
 
     /// Iterate over the complete messages.
-    pub(crate) fn iter<'a, 'b>(&'a mut self, containing_buffer: &'b [u8]) -> HandshakeIter<'a, 'b> {
+    pub(crate) const fn iter<'a, 'b>(
+        &'a mut self,
+        containing_buffer: &'b [u8],
+    ) -> HandshakeIter<'a, 'b> {
         HandshakeIter {
             deframer: self,
             containing_buffer: Delocator::new(containing_buffer),
@@ -239,7 +242,7 @@ struct DissectHandshakeIter<'a, 'b> {
 }
 
 impl<'a, 'b> DissectHandshakeIter<'a, 'b> {
-    fn new(msg: InboundPlainMessage<'b>, containing_buffer: &'a Locator) -> Self {
+    const fn new(msg: InboundPlainMessage<'b>, containing_buffer: &'a Locator) -> Self {
         Self {
             version: msg.version,
             payload: msg.payload,

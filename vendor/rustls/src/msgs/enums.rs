@@ -132,7 +132,7 @@ impl ExtensionType {
     /// See [draft-ietf-esni-18 §5](https://datatracker.ietf.org/doc/html/draft-ietf-tls-esni-18#section-5)
     /// and [draft-ietf-esni-18 §10.5](https://datatracker.ietf.org/doc/html/draft-ietf-tls-esni-18#section-10.5)
     /// for more information.
-    pub(crate) fn ech_compress(&self) -> bool {
+    pub(crate) const fn ech_compress(&self) -> bool {
         // We match which extensions we will compress with BoringSSL and Go's stdlib.
         matches!(
             self,
@@ -234,7 +234,7 @@ impl NamedGroup {
     /// Which named groups servers prefer for key exchange.
     ///
     /// Returns a rank as a `u8`, with lower values indicating higher preference.
-    pub(crate) fn rank(self) -> u8 {
+    pub(crate) const fn rank(self) -> u8 {
         use NamedGroup::{
             FFDHE2048, FFDHE3072, FFDHE4096, FFDHE6144, FFDHE8192, MLKEM512, MLKEM768, MLKEM1024,
             Unknown, X448, X25519, X25519MLKEM768, secp256r1, secp256r1MLKEM768, secp384r1,
@@ -360,7 +360,7 @@ enum_builder! {
 
 impl HpkeAead {
     /// Returns the length of the tag for the AEAD algorithm, or none if the AEAD is `EXPORT_ONLY`.
-    pub(crate) fn tag_len(&self) -> Option<usize> {
+    pub(crate) const fn tag_len(&self) -> Option<usize> {
         match self {
             // See RFC 9180 Section 7.3, column `Nt`, the length in bytes of the authentication tag
             // for the algorithm.

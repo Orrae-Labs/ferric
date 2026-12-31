@@ -8,7 +8,7 @@ pub(crate) struct Mutex<T> {
 
 impl<T> Mutex<T> {
     /// Creates a new mutex in an unlocked state ready for use.
-    pub(crate) fn new(data: T) -> Self {
+    pub(crate) const fn new(data: T) -> Self {
         Self {
             inner: std::sync::Mutex::new(data),
         }

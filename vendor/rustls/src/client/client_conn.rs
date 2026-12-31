@@ -357,13 +357,13 @@ impl ClientConfig {
     }
 
     /// Return the crypto provider used to construct this client configuration.
-    pub fn crypto_provider(&self) -> &Arc<CryptoProvider> {
+    pub const fn crypto_provider(&self) -> &Arc<CryptoProvider> {
         &self.provider
     }
 
     /// Access configuration options whose use is dangerous and requires
     /// extra care.
-    pub fn dangerous(&mut self) -> danger::DangerousClientConfig<'_> {
+    pub const fn dangerous(&mut self) -> danger::DangerousClientConfig<'_> {
         danger::DangerousClientConfig { cfg: self }
     }
 
@@ -458,7 +458,7 @@ impl KeyShareSelection {
     }
 
     /// Adds `index` to this selection.
-    pub fn insert(&mut self, index: usize) {
+    pub const fn insert(&mut self, index: usize) {
         *self = self.with(index);
     }
 
@@ -598,18 +598,18 @@ pub(super) struct EarlyData {
 }
 
 impl EarlyData {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             left: 0,
             state: EarlyDataState::Disabled,
         }
     }
 
-    pub(super) fn is_enabled(&self) -> bool {
+    pub(super) const fn is_enabled(&self) -> bool {
         matches!(self.state, EarlyDataState::Ready | EarlyDataState::Accepted)
     }
 
-    fn is_accepted(&self) -> bool {
+    const fn is_accepted(&self) -> bool {
         matches!(
             self.state,
             EarlyDataState::Accepted | EarlyDataState::AcceptedFinished
@@ -680,13 +680,13 @@ mod connection {
     }
 
     impl<'a> WriteEarlyData<'a> {
-        fn new(sess: &'a mut ClientConnection) -> Self {
+        const fn new(sess: &'a mut ClientConnection) -> Self {
             WriteEarlyData { sess }
         }
 
         /// How many bytes you may send.  Writes will become short
         /// once this reaches zero.
-        pub fn bytes_left(&self) -> usize {
+        pub const fn bytes_left(&self) -> usize {
             self.sess.inner.core.data.early_data.bytes_left()
         }
     }
@@ -707,7 +707,7 @@ mod connection {
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
         }
 
-        fn bytes_left(&self) -> usize {
+        const fn bytes_left(&self) -> usize {
             self.left
         }
     }
@@ -764,7 +764,7 @@ mod connection {
         /// The server can choose not to accept any sent early data --
         /// in this case the data is lost but the connection continues.  You
         /// can tell this happened using `is_early_data_accepted`.
-        pub fn early_data(&mut self) -> Option<WriteEarlyData<'_>> {
+        pub const fn early_data(&mut self) -> Option<WriteEarlyData<'_>> {
             if self.inner.core.data.early_data.is_enabled() {
                 Some(WriteEarlyData::new(self))
             } else {
@@ -777,12 +777,12 @@ mod connection {
         /// If you sent early data and this returns false at the end of the
         /// handshake then the server will not process the data.  This
         /// is not an error, but you may wish to resend the data.
-        pub fn is_early_data_accepted(&self) -> bool {
+        pub const fn is_early_data_accepted(&self) -> bool {
             self.inner.core.is_early_data_accepted()
         }
 
         /// Return the connection's Encrypted Client Hello (ECH) status.
-        pub fn ech_status(&self) -> EchStatus {
+        pub const fn ech_status(&self) -> EchStatus {
             self.inner.core.data.ech_status
         }
 
@@ -790,7 +790,7 @@ mod connection {
         ///
         /// This is also there after a failed handshake, so that the client can try again with
         /// one of the available trust anchors.
-        pub fn server_trust_anchors(&self) -> &ServerTrustAnchors {
+        pub const fn server_trust_anchors(&self) -> &ServerTrustAnchors {
             &self.inner.core.data.server_trust_anchors
         }
 
@@ -804,7 +804,7 @@ mod connection {
         /// This is different from [`crate::crypto::CryptoProvider::fips()`]:
         /// it is concerned only with cryptography, whereas this _also_ covers TLS-level
         /// configuration that NIST recommends, as well as ECH HPKE suites if applicable.
-        pub fn fips(&self) -> bool {
+        pub const fn fips(&self) -> bool {
             self.inner.core.common_state.fips
         }
 
@@ -876,7 +876,7 @@ impl ConnectionCore<ClientConnectionData> {
         Ok(Self::new(state, data, common_state))
     }
 
-    pub(crate) fn is_early_data_accepted(&self) -> bool {
+    pub(crate) const fn is_early_data_accepted(&self) -> bool {
         self.data.early_data.is_accepted()
     }
 }

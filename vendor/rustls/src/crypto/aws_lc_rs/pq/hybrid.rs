@@ -139,16 +139,22 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    fn split_received_client_share<'a>(&self, share: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    const fn split_received_client_share<'a>(
+        &self,
+        share: &'a [u8],
+    ) -> Option<(&'a [u8], &'a [u8])> {
         self.split(share, self.post_quantum_client_share_len)
     }
 
-    fn split_received_server_share<'a>(&self, share: &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    const fn split_received_server_share<'a>(
+        &self,
+        share: &'a [u8],
+    ) -> Option<(&'a [u8], &'a [u8])> {
         self.split(share, self.post_quantum_server_share_len)
     }
 
     /// Return the PQ and classical component of a key share.
-    fn split<'a>(
+    const fn split<'a>(
         &self,
         share: &'a [u8],
         post_quantum_share_len: usize,

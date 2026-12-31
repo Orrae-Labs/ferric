@@ -97,7 +97,7 @@ pub static SECP384R1: &dyn SupportedKxGroup = &KxGroup {
     pub_key_validator: uncompressed_point,
 };
 
-fn uncompressed_point(point: &[u8]) -> bool {
+const fn uncompressed_point(point: &[u8]) -> bool {
     // See `UncompressedPointRepresentation`, which is a retelling of
     // SEC1 section 2.3.3 "Elliptic-Curve-Point-to-Octet-String Conversion"
     // <https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.8.2>

@@ -19,14 +19,14 @@ pub(crate) struct Retrieved<T> {
 }
 
 impl<T> Retrieved<T> {
-    pub(crate) fn new(value: T, retrieved_at: UnixTime) -> Self {
+    pub(crate) const fn new(value: T, retrieved_at: UnixTime) -> Self {
         Self {
             value,
             retrieved_at,
         }
     }
 
-    pub(crate) fn as_ref(&self) -> Retrieved<&T> {
+    pub(crate) const fn as_ref(&self) -> Retrieved<&T> {
         Retrieved {
             value: &self.value,
             retrieved_at: self.retrieved_at,
@@ -103,11 +103,11 @@ impl Tls13ClientSessionValue {
         }
     }
 
-    pub fn max_early_data_size(&self) -> u32 {
+    pub const fn max_early_data_size(&self) -> u32 {
         self.max_early_data_size
     }
 
-    pub fn suite(&self) -> &'static Tls13CipherSuite {
+    pub const fn suite(&self) -> &'static Tls13CipherSuite {
         self.suite
     }
 
@@ -119,7 +119,7 @@ impl Tls13ClientSessionValue {
 
     #[doc(hidden)]
     /// Test only: replace `max_early_data_size` with `new`
-    pub fn _private_set_max_early_data_size(&mut self, new: u32) {
+    pub const fn _private_set_max_early_data_size(&mut self, new: u32) {
         self.max_early_data_size = new;
     }
 
