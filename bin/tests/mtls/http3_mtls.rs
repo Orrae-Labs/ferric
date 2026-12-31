@@ -10,8 +10,7 @@ use parking_lot::Mutex;
 use rcgen::{PKCS_ECDSA_P256_SHA256, PKCS_ML_DSA_65};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{
-    ClientSessionMemoryCache, ClientSessionStore, Resumption, Tls12ClientSessionValue,
-    Tls13ClientSessionValue,
+    ClientSessionMemoryCache, ClientSessionStore, Resumption, Tls13ClientSessionValue,
 };
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{AlertDescription, DigitallySignedStruct, NamedGroup, SignatureScheme};
@@ -60,15 +59,6 @@ impl ServerCertVerifier for FullHandshakes {
         Ok(ServerCertVerified::assertion())
     }
 
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::General("not TLS 1.3".to_owned()))
-    }
-
     fn verify_tls13_signature(
         &self,
         _message: &[u8],
@@ -102,14 +92,6 @@ impl ClientSessionStore for SessionsForAnyName {
     fn kx_hint(&self, _server_name: &ServerName<'_>) -> Option<NamedGroup> {
         None
     }
-
-    fn set_tls12_session(&self, _name: ServerName<'static>, _session: Tls12ClientSessionValue) {}
-
-    fn tls12_session(&self, _server_name: &ServerName<'_>) -> Option<Tls12ClientSessionValue> {
-        None
-    }
-
-    fn remove_tls12_session(&self, _server_name: &ServerName<'static>) {}
 
     fn insert_tls13_ticket(&self, _name: ServerName<'static>, ticket: Tls13ClientSessionValue) {
         self.0.insert_tls13_ticket(Self::name(), ticket);

@@ -3,8 +3,7 @@ use aws_lc_rs::kem;
 
 use super::INVALID_KEY_SHARE;
 use crate::crypto::{ActiveKeyExchange, CompletedKeyExchange, SharedSecret, SupportedKxGroup};
-use crate::ffdhe_groups::FfdheGroup;
-use crate::{Error, NamedGroup, ProtocolVersion};
+use crate::{Error, NamedGroup};
 
 #[derive(Debug)]
 pub(crate) struct MlKem {
@@ -44,10 +43,6 @@ impl SupportedKxGroup for MlKem {
         })
     }
 
-    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
-        None
-    }
-
     fn name(&self) -> NamedGroup {
         self.group
     }
@@ -66,10 +61,6 @@ impl SupportedKxGroup for MlKem {
         // <https://github.com/golang/go/issues/70200#issuecomment-2490017956> --
         // see <https://github.com/rustls/rustls/issues/2309>
         super::super::fips()
-    }
-
-    fn usable_for_version(&self, version: ProtocolVersion) -> bool {
-        version == ProtocolVersion::TLSv1_3
     }
 }
 
@@ -94,10 +85,6 @@ impl ActiveKeyExchange for Active {
 
     fn pub_key(&self) -> &[u8] {
         &self.encaps_key_bytes
-    }
-
-    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
-        None
     }
 
     fn group(&self) -> NamedGroup {

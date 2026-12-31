@@ -19,7 +19,6 @@ zincio = { path = "../../vendor/zincio", default-features = false, features = ["
 zincio-hyper = { version = "0.2.22" }
 rustls = { version = "0.23", default-features = false, features = [
     "std",
-    "tls12",
     "aws_lc_rs",
 ] }
 tokio-rustls = { version = "0.26", default-features = false }

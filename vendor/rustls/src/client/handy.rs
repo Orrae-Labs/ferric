@@ -16,14 +16,6 @@ impl client::ClientSessionStore for NoClientSessionStorage {
         None
     }
 
-    fn set_tls12_session(&self, _: ServerName<'static>, _: persist::Tls12ClientSessionValue) {}
-
-    fn tls12_session(&self, _: &ServerName<'_>) -> Option<persist::Tls12ClientSessionValue> {
-        None
-    }
-
-    fn remove_tls12_session(&self, _: &ServerName<'_>) {}
-
     fn insert_tls13_ticket(&self, _: ServerName<'static>, _: persist::Tls13ClientSessionValue) {}
 
     fn take_tls13_ticket(&self, _: &ServerName<'_>) -> Option<persist::Tls13ClientSessionValue> {
@@ -46,10 +38,6 @@ mod cache {
     struct ServerData {
         kx_hint: Option<NamedGroup>,
 
-        // Zero or one TLS1.2 sessions.
-        #[cfg(feature = "tls12")]
-        tls12: Option<persist::Tls12ClientSessionValue>,
-
         // Up to MAX_TLS13_TICKETS_PER_SERVER TLS1.3 tickets, oldest first.
         tls13: VecDeque<persist::Tls13ClientSessionValue>,
     }
@@ -58,8 +46,6 @@ mod cache {
         fn default() -> Self {
             Self {
                 kx_hint: None,
-                #[cfg(feature = "tls12")]
-                tls12: None,
                 tls13: VecDeque::with_capacity(MAX_TLS13_TICKETS_PER_SERVER),
             }
         }
@@ -109,44 +95,6 @@ mod cache {
                 .unwrap()
                 .get(server_name)
                 .and_then(|sd| sd.kx_hint)
-        }
-
-        fn set_tls12_session(
-            &self,
-            _server_name: ServerName<'static>,
-            _value: persist::Tls12ClientSessionValue,
-        ) {
-            #[cfg(feature = "tls12")]
-            self.servers
-                .lock()
-                .unwrap()
-                .get_or_insert_default_and_edit(_server_name.clone(), |data| {
-                    data.tls12 = Some(_value)
-                });
-        }
-
-        fn tls12_session(
-            &self,
-            _server_name: &ServerName<'_>,
-        ) -> Option<persist::Tls12ClientSessionValue> {
-            #[cfg(not(feature = "tls12"))]
-            return None;
-
-            #[cfg(feature = "tls12")]
-            self.servers
-                .lock()
-                .unwrap()
-                .get(_server_name)
-                .and_then(|sd| sd.tls12.as_ref().cloned())
-        }
-
-        fn remove_tls12_session(&self, _server_name: &ServerName<'static>) {
-            #[cfg(feature = "tls12")]
-            self.servers
-                .lock()
-                .unwrap()
-                .get_mut(_server_name)
-                .and_then(|data| data.tls12.take());
         }
 
         fn insert_tls13_ticket(
@@ -199,10 +147,6 @@ impl client::ResolvesClientCert for FailResolveClientCert {
     ) -> Option<Arc<sign::CertifiedKey>> {
         None
     }
-
-    fn has_certs(&self) -> bool {
-        false
-    }
 }
 
 /// An exemplar `ResolvesClientCert` implementation that always resolves to a single
@@ -230,14 +174,6 @@ impl client::ResolvesClientCert for AlwaysResolvesClientRawPublicKeys {
     fn only_raw_public_keys(&self) -> bool {
         true
     }
-
-    /// Returns true if the resolver is ready to present an identity.
-    ///
-    /// Even though the function is called `has_certs`, it returns true
-    /// although only an RPK (Raw Public Key) is available, not an actual certificate.
-    fn has_certs(&self) -> bool {
-        true
-    }
 }
 
 #[cfg(test)]
@@ -255,8 +191,6 @@ mod tests {
     use crate::msgs::base::PayloadU16;
     use crate::msgs::enums::NamedGroup;
     use crate::msgs::handshake::CertificateChain;
-    #[cfg(feature = "tls12")]
-    use crate::msgs::handshake::SessionId;
     use crate::msgs::persist::Tls13ClientSessionValue;
     use crate::pki_types::CertificateDer;
     use crate::suites::SupportedCipherSuite;
@@ -274,38 +208,7 @@ mod tests {
         c.set_kx_hint(name.clone(), NamedGroup::X25519);
         assert_eq!(None, c.kx_hint(&name));
 
-        #[cfg(feature = "tls12")]
-        {
-            use crate::msgs::persist::Tls12ClientSessionValue;
-            let SupportedCipherSuite::Tls12(tls12_suite) =
-                cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
-            else {
-                unreachable!()
-            };
-
-            c.set_tls12_session(
-                name.clone(),
-                Tls12ClientSessionValue::new(
-                    tls12_suite,
-                    SessionId::empty(),
-                    Arc::new(PayloadU16::empty()),
-                    &[],
-                    CertificateChain::default(),
-                    &server_cert_verifier,
-                    &resolves_client_cert,
-                    now,
-                    0,
-                    true,
-                ),
-            );
-            assert!(c.tls12_session(&name).is_none());
-            c.remove_tls12_session(&name);
-        }
-
-        let SupportedCipherSuite::Tls13(tls13_suite) = cipher_suite::TLS13_AES_256_GCM_SHA384
-        else {
-            unreachable!();
-        };
+        let SupportedCipherSuite::Tls13(tls13_suite) = cipher_suite::TLS13_AES_256_GCM_SHA384;
         c.insert_tls13_ticket(
             name.clone(),
             Tls13ClientSessionValue::new(
@@ -329,38 +232,7 @@ mod tests {
         let server_cert_verifier: Arc<dyn ServerCertVerifier> = Arc::new(DummyServerCertVerifier);
         let resolves_client_cert: Arc<dyn ResolvesClientCert> = Arc::new(DummyResolvesClientCert);
 
-        #[cfg(feature = "tls12")]
-        {
-            use crate::msgs::persist::Tls12ClientSessionValue;
-            let SupportedCipherSuite::Tls12(tls12_suite) =
-                cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
-            else {
-                unreachable!()
-            };
-
-            let tls12 = Tls12ClientSessionValue::new(
-                tls12_suite,
-                SessionId::empty(),
-                Arc::new(PayloadU16::new(vec![5])),
-                &[0xa5; 48],
-                CertificateChain::default(),
-                &server_cert_verifier,
-                &resolves_client_cert,
-                UnixTime::since_unix_epoch(Duration::from_secs(1)),
-                2,
-                true,
-            );
-            let debug = format!("{tls12:?}");
-            assert!(
-                debug.contains("ClientSessionCommon { ticket: 05, epoch: 1, lifetime_secs: 2,")
-            );
-            assert!(!debug.contains("a5a5"), "{debug}");
-        }
-
-        let SupportedCipherSuite::Tls13(tls13_suite) = cipher_suite::TLS13_AES_256_GCM_SHA384
-        else {
-            unreachable!();
-        };
+        let SupportedCipherSuite::Tls13(tls13_suite) = cipher_suite::TLS13_AES_256_GCM_SHA384;
         let tls13 = Tls13ClientSessionValue::new(
             tls13_suite,
             Arc::new(PayloadU16::new(vec![5])),
@@ -416,10 +288,7 @@ mod tests {
     /// empty or dummy values; the tests only check whether the cache
     /// keeps it.
     fn tls13_session(now: UnixTime) -> Tls13ClientSessionValue {
-        let SupportedCipherSuite::Tls13(tls13_suite) = cipher_suite::TLS13_AES_256_GCM_SHA384
-        else {
-            unreachable!();
-        };
+        let SupportedCipherSuite::Tls13(tls13_suite) = cipher_suite::TLS13_AES_256_GCM_SHA384;
         let server_cert_verifier: Arc<dyn ServerCertVerifier> = Arc::new(DummyServerCertVerifier);
         let resolves_client_cert: Arc<dyn ResolvesClientCert> = Arc::new(DummyResolvesClientCert);
         Tls13ClientSessionValue::new(
@@ -451,15 +320,6 @@ mod tests {
             unreachable!()
         }
 
-        fn verify_tls12_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            unreachable!()
-        }
-
         fn verify_tls13_signature(
             &self,
             _message: &[u8],
@@ -483,10 +343,6 @@ mod tests {
             _root_hint_subjects: &[&[u8]],
             _sigschemes: &[SignatureScheme],
         ) -> Option<Arc<sign::CertifiedKey>> {
-            unreachable!()
-        }
-
-        fn has_certs(&self) -> bool {
             unreachable!()
         }
     }

@@ -55,17 +55,13 @@ pub static POST_QUANTUM_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     MLKEM768,
 ];
 
-/// The aws-lc-rs crypto provider restricted to post-quantum key exchange and
-/// TLS 1.3 cipher suites.
+/// The aws-lc-rs crypto provider restricted to post-quantum key exchange.
 ///
 /// Every TLS client and server in Ferric starts from this provider. Under the
 /// `fips` feature, groups and suites that are not FIPS-approved are removed.
 #[must_use]
 pub fn post_quantum_provider() -> CryptoProvider {
     let mut provider = default_provider();
-    provider
-        .cipher_suites
-        .retain(|suite| suite.version() == &TLS13);
     provider.kx_groups = POST_QUANTUM_KX_GROUPS.to_vec();
     provider.signature_verification_algorithms =
         with_merkle_tree_proofs(provider.signature_verification_algorithms);
@@ -500,16 +496,15 @@ mod tests {
             .unwrap()
     }
 
-    /// A client config with the given groups and protocol versions, trusting `roots`.
+    /// A client config with the given groups, trusting `roots`.
     fn client_with(
         groups: Vec<&'static dyn SupportedKxGroup>,
-        versions: &[&'static rustls::SupportedProtocolVersion],
         roots: rustls::RootCertStore,
     ) -> rustls::ClientConfig {
         let mut provider = default_provider();
         provider.kx_groups = groups;
         rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-            .with_protocol_versions(versions)
+            .with_protocol_versions(PROTOCOL_VERSIONS)
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth()
@@ -548,7 +543,7 @@ mod tests {
             .with_no_client_auth()
             .with_single_cert(vec![cert], key)
             .unwrap();
-        let client = client_with(vec![X25519MLKEM768, X25519], &[&TLS13], roots);
+        let client = client_with(vec![X25519MLKEM768, X25519], roots);
         assert_eq!(
             handshake(server, client).unwrap(),
             rustls::NamedGroup::X25519MLKEM768
@@ -558,21 +553,85 @@ mod tests {
     #[test]
     fn server_refuses_a_client_without_ml_kem() {
         let (cert, key, roots) = test_identity();
-        let client = client_with(vec![X25519, SECP256R1], &[&TLS13], roots);
+        let client = client_with(vec![X25519, SECP256R1], roots);
         assert_eq!(
             handshake(ferric_server(cert, key), client).unwrap_err(),
             rustls::PeerIncompatible::NoKxGroupsInCommon.into()
         );
     }
 
+    /// A `ClientHello` record. It has the extension `supported_versions` if
+    /// `versions` is given, and it is otherwise acceptable to Ferric.
+    fn client_hello(versions: Option<&[u8]>) -> Vec<u8> {
+        let mut extensions = vec![
+            0x00, 0x0a, 0, 4, 0, 2, 0x11, 0xec, // supported_groups: X25519MLKEM768
+            0x00, 0x0d, 0, 4, 0, 2, 0x04, 0x03, // signature_algorithms: ECDSA with P-256
+            0x00, 0x33, 0, 2, 0, 0, // key_share: none yet
+        ];
+        if let Some(versions) = versions {
+            let len = u8::try_from(versions.len()).unwrap();
+            extensions.extend([0x00, 0x2b, 0, len + 1, len]);
+            extensions.extend(versions);
+        }
+
+        let mut body = vec![0x03, 0x03]; // legacy_version: TLS 1.2
+        body.extend([0x5a; 32]); // random
+        body.push(0); // session ID
+        // TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 and TLS_AES_128_GCM_SHA256
+        body.extend([0, 4, 0xc0, 0x2b, 0x13, 0x01]);
+        body.extend([1, 0]); // compression methods
+        body.extend(u16::try_from(extensions.len()).unwrap().to_be_bytes());
+        body.extend(extensions);
+
+        let len = u16::try_from(body.len()).unwrap();
+        let mut record = vec![0x16, 0x03, 0x01];
+        record.extend((len + 4).to_be_bytes());
+        record.extend([0x01, 0x00]);
+        record.extend(len.to_be_bytes());
+        record.extend(body);
+        record
+    }
+
+    /// Ferric's reaction to a client's first bytes, and the bytes it sends back.
+    fn answer(mut client_hello: &[u8]) -> (Result<(), rustls::Error>, Vec<u8>) {
+        let (cert, key, _) = test_identity();
+        let mut server = rustls::ServerConnection::new(Arc::new(ferric_server(cert, key))).unwrap();
+        server.read_tls(&mut client_hello).unwrap();
+        let result = server.process_new_packets().map(|_| ());
+        let mut sent = Vec::new();
+        while server.wants_write() {
+            server.write_tls(&mut sent).unwrap();
+        }
+        (result, sent)
+    }
+
+    // RFC 8446 section 4.2.1: a server without a common version sends the alert
+    // "protocol_version". The rustls client cannot offer TLS 1.2, so the
+    // messages are written by hand.
     #[test]
     fn server_refuses_tls12() {
-        let (cert, key, roots) = test_identity();
-        let client = client_with(vec![X25519, SECP256R1], &[&rustls::version::TLS12], roots);
-        assert_eq!(
-            handshake(ferric_server(cert, key), client).unwrap_err(),
-            rustls::PeerIncompatible::Tls12NotOfferedOrEnabled.into()
-        );
+        const HANDSHAKE: u8 = 22;
+        const FATAL_PROTOCOL_VERSION: [u8; 7] = [21, 0x03, 0x03, 0, 2, 2, 70];
+
+        // The same hello with TLS 1.3 is answered, with a HelloRetryRequest.
+        let (result, sent) = answer(&client_hello(Some(&[0x03, 0x04])));
+        assert_eq!(result, Ok(()));
+        assert_eq!(sent.first(), Some(&HANDSHAKE));
+
+        for (versions, reason) in [
+            (
+                Some(&[0x03, 0x03][..]),
+                rustls::PeerIncompatible::Tls12NotOfferedOrEnabled,
+            ),
+            (
+                None,
+                rustls::PeerIncompatible::SupportedVersionsExtensionRequired,
+            ),
+        ] {
+            let (result, sent) = answer(&client_hello(versions));
+            assert_eq!(result, Err(reason.into()));
+            assert_eq!(sent, FATAL_PROTOCOL_VERSION);
+        }
     }
 
     #[test]

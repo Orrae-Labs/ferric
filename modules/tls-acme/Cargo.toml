@@ -16,7 +16,6 @@ instant-acme = { path = "../../vendor/instant-acme" }
 
 # TLS
 rustls = { version = "0.23.37", default-features = false, features = [
-    "tls12",
     "std",
     "aws_lc_rs",
 ] }

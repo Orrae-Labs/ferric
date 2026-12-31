@@ -4,23 +4,19 @@ use core::{fmt, iter};
 
 use pki_types::{CertificateDer, DnsName};
 
-#[cfg(feature = "tls12")]
-use crate::crypto::ActiveKeyExchange;
 use crate::crypto::SecureRandom;
 use crate::enums::{
     CertificateCompressionAlgorithm, CertificateType, CipherSuite, EchClientHelloType,
     HandshakeType, ProtocolVersion, SignatureScheme,
 };
 use crate::error::InvalidMessage;
-#[cfg(feature = "tls12")]
-use crate::ffdhe_groups::FfdheGroup;
 use log::warn;
 use crate::msgs::base::{MaybeEmpty, NonEmpty, Payload, PayloadU8, PayloadU16, PayloadU24};
 use crate::msgs::codec::{
     self, Codec, LengthPrefixedBuffer, ListLength, Reader, TlsListElement, TlsListIter,
 };
 use crate::msgs::enums::{
-    CertificateStatusType, ClientCertificateType, Compression, ECCurveType, ECPointFormat,
+    CertificateStatusType, Compression, ECPointFormat,
     EchVersion, ExtensionType, HpkeAead, HpkeKdf, HpkeKem, KeyUpdateRequest, NamedGroup,
     PskKeyExchangeMode, ServerNameType,
 };
@@ -175,10 +171,6 @@ impl SessionId {
         }
     }
 
-    #[cfg(feature = "tls12")]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len == 0
-    }
 }
 
 impl AsRef<[u8]> for SessionId {
@@ -692,21 +684,9 @@ impl TlsListElement for KeyShareEntry {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SupportedProtocolVersions {
     pub(crate) tls13: bool,
-    pub(crate) tls12: bool,
 }
 
 impl SupportedProtocolVersions {
-    /// Return true if `filter` returns true for any enabled version.
-    pub(crate) fn any(&self, filter: impl Fn(ProtocolVersion) -> bool) -> bool {
-        if self.tls13 && filter(ProtocolVersion::TLSv1_3) {
-            return true;
-        }
-        if self.tls12 && filter(ProtocolVersion::TLSv1_2) {
-            return true;
-        }
-        false
-    }
-
     const LIST_LENGTH: ListLength = ListLength::NonZeroU8 {
         empty_error: InvalidMessage::IllegalEmptyList("ProtocolVersions"),
     };
@@ -718,24 +698,16 @@ impl Codec<'_> for SupportedProtocolVersions {
         if self.tls13 {
             ProtocolVersion::TLSv1_3.encode(inner.buf);
         }
-        if self.tls12 {
-            ProtocolVersion::TLSv1_2.encode(inner.buf);
-        }
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        let mut tls12 = false;
         let mut tls13 = false;
 
         for pv in TlsListIter::<ProtocolVersion>::new(reader)? {
-            match pv? {
-                ProtocolVersion::TLSv1_3 => tls13 = true,
-                ProtocolVersion::TLSv1_2 => tls12 = true,
-                _ => continue,
-            };
+            tls13 |= pv? == ProtocolVersion::TLSv1_3;
         }
 
-        Ok(Self { tls13, tls12 })
+        Ok(Self { tls13 })
     }
 }
 
@@ -912,10 +884,6 @@ extension_struct! {
         ExtensionType::CompressCertificate =>
             pub(crate) certificate_compression_algorithms: Option<Vec<CertificateCompressionAlgorithm>>,
 
-        /// Session ticket offer or request (RFC5077/RFC8446)
-        ExtensionType::SessionTicket =>
-            pub(crate) session_ticket: Option<ClientSessionTicket>,
-
         /// Offered preshared keys (RFC8446)
         ExtensionType::PreSharedKey =>
             pub(crate) preshared_key_offer: Option<PresharedKeyOffer>,
@@ -993,7 +961,6 @@ impl ClientExtensions<'_> {
             server_certificate_types,
             extended_master_secret_request,
             certificate_compression_algorithms,
-            session_ticket,
             preshared_key_offer,
             early_data_request,
             supported_versions,
@@ -1022,7 +989,6 @@ impl ClientExtensions<'_> {
             server_certificate_types,
             extended_master_secret_request,
             certificate_compression_algorithms,
-            session_ticket,
             preshared_key_offer,
             early_data_request,
             supported_versions,
@@ -1148,28 +1114,6 @@ fn trim_hostname_trailing_dot_for_sni(dns_name: &DnsName<'_>) -> DnsName<'static
             .to_owned()
     } else {
         dns_name.to_owned()
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum ClientSessionTicket {
-    Request,
-    Offer(Payload<'static>),
-}
-
-impl<'a> Codec<'a> for ClientSessionTicket {
-    fn encode(&self, bytes: &mut Vec<u8>) {
-        match self {
-            Self::Request => (),
-            Self::Offer(p) => p.encode(bytes),
-        }
-    }
-
-    fn read(r: &mut Reader<'a>) -> Result<Self, InvalidMessage> {
-        Ok(match r.left() {
-            0 => Self::Request,
-            _ => Self::Offer(Payload::read(r).into_owned()),
-        })
     }
 }
 
@@ -1938,325 +1882,6 @@ impl<'a> CertificatePayloadTls13<'a> {
     }
 }
 
-/// Describes supported key exchange mechanisms.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub enum KeyExchangeAlgorithm {
-    /// Diffie-Hellman Key exchange (with only known parameters as defined in [RFC 7919]).
-    ///
-    /// [RFC 7919]: https://datatracker.ietf.org/doc/html/rfc7919
-    DHE,
-    /// Key exchange performed via elliptic curve Diffie-Hellman.
-    ECDHE,
-}
-
-pub(crate) static ALL_KEY_EXCHANGE_ALGORITHMS: &[KeyExchangeAlgorithm] =
-    &[KeyExchangeAlgorithm::ECDHE, KeyExchangeAlgorithm::DHE];
-
-// We don't support arbitrary curves.  It's a terrible
-// idea and unnecessary attack surface.  Please,
-// get a grip.
-#[derive(Debug)]
-pub(crate) struct EcParameters {
-    pub(crate) curve_type: ECCurveType,
-    pub(crate) named_group: NamedGroup,
-}
-
-impl Codec<'_> for EcParameters {
-    fn encode(&self, bytes: &mut Vec<u8>) {
-        self.curve_type.encode(bytes);
-        self.named_group.encode(bytes);
-    }
-
-    fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        let ct = ECCurveType::read(r)?;
-        if ct != ECCurveType::NamedCurve {
-            return Err(InvalidMessage::UnsupportedCurveType);
-        }
-
-        let grp = NamedGroup::read(r)?;
-
-        Ok(Self {
-            curve_type: ct,
-            named_group: grp,
-        })
-    }
-}
-
-#[cfg(feature = "tls12")]
-pub(crate) trait KxDecode<'a>: fmt::Debug + Sized {
-    /// Decode a key exchange message given the key_exchange `algo`
-    fn decode(r: &mut Reader<'a>, algo: KeyExchangeAlgorithm) -> Result<Self, InvalidMessage>;
-}
-
-#[cfg(feature = "tls12")]
-#[derive(Debug)]
-pub(crate) enum ClientKeyExchangeParams {
-    Ecdh(ClientEcdhParams),
-    Dh(ClientDhParams),
-}
-
-#[cfg(feature = "tls12")]
-impl ClientKeyExchangeParams {
-    pub(crate) fn pub_key(&self) -> &[u8] {
-        match self {
-            Self::Ecdh(ecdh) => &ecdh.public.0,
-            Self::Dh(dh) => &dh.public.0,
-        }
-    }
-
-    pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
-        match self {
-            Self::Ecdh(ecdh) => ecdh.encode(buf),
-            Self::Dh(dh) => dh.encode(buf),
-        }
-    }
-}
-
-#[cfg(feature = "tls12")]
-impl KxDecode<'_> for ClientKeyExchangeParams {
-    fn decode(r: &mut Reader<'_>, algo: KeyExchangeAlgorithm) -> Result<Self, InvalidMessage> {
-        use KeyExchangeAlgorithm::*;
-        Ok(match algo {
-            ECDHE => Self::Ecdh(ClientEcdhParams::read(r)?),
-            DHE => Self::Dh(ClientDhParams::read(r)?),
-        })
-    }
-}
-
-#[cfg(feature = "tls12")]
-#[derive(Debug)]
-pub(crate) struct ClientEcdhParams {
-    /// RFC4492: `opaque point <1..2^8-1>;`
-    pub(crate) public: PayloadU8<NonEmpty>,
-}
-
-#[cfg(feature = "tls12")]
-impl Codec<'_> for ClientEcdhParams {
-    fn encode(&self, bytes: &mut Vec<u8>) {
-        self.public.encode(bytes);
-    }
-
-    fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        let pb = PayloadU8::read(r)?;
-        Ok(Self { public: pb })
-    }
-}
-
-#[cfg(feature = "tls12")]
-#[derive(Debug)]
-pub(crate) struct ClientDhParams {
-    /// RFC5246: `opaque dh_Yc<1..2^16-1>;`
-    pub(crate) public: PayloadU16<NonEmpty>,
-}
-
-#[cfg(feature = "tls12")]
-impl Codec<'_> for ClientDhParams {
-    fn encode(&self, bytes: &mut Vec<u8>) {
-        self.public.encode(bytes);
-    }
-
-    fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        Ok(Self {
-            public: PayloadU16::read(r)?,
-        })
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct ServerEcdhParams {
-    pub(crate) curve_params: EcParameters,
-    /// RFC4492: `opaque point <1..2^8-1>;`
-    pub(crate) public: PayloadU8<NonEmpty>,
-}
-
-impl ServerEcdhParams {
-    #[cfg(feature = "tls12")]
-    pub(crate) fn new(kx: &dyn ActiveKeyExchange) -> Self {
-        Self {
-            curve_params: EcParameters {
-                curve_type: ECCurveType::NamedCurve,
-                named_group: kx.group(),
-            },
-            public: PayloadU8::new(kx.pub_key().to_vec()),
-        }
-    }
-}
-
-impl Codec<'_> for ServerEcdhParams {
-    fn encode(&self, bytes: &mut Vec<u8>) {
-        self.curve_params.encode(bytes);
-        self.public.encode(bytes);
-    }
-
-    fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        let cp = EcParameters::read(r)?;
-        let pb = PayloadU8::read(r)?;
-
-        Ok(Self {
-            curve_params: cp,
-            public: pb,
-        })
-    }
-}
-
-#[derive(Debug)]
-#[allow(non_snake_case)]
-pub(crate) struct ServerDhParams {
-    /// RFC5246: `opaque dh_p<1..2^16-1>;`
-    pub(crate) dh_p: PayloadU16<NonEmpty>,
-    /// RFC5246: `opaque dh_g<1..2^16-1>;`
-    pub(crate) dh_g: PayloadU16<NonEmpty>,
-    /// RFC5246: `opaque dh_Ys<1..2^16-1>;`
-    pub(crate) dh_Ys: PayloadU16<NonEmpty>,
-}
-
-impl ServerDhParams {
-    #[cfg(feature = "tls12")]
-    pub(crate) fn new(kx: &dyn ActiveKeyExchange) -> Self {
-        let Some(params) = kx.ffdhe_group() else {
-            panic!("invalid NamedGroup for DHE key exchange: {:?}", kx.group());
-        };
-
-        Self {
-            dh_p: PayloadU16::new(params.p.to_vec()),
-            dh_g: PayloadU16::new(params.g.to_vec()),
-            dh_Ys: PayloadU16::new(kx.pub_key().to_vec()),
-        }
-    }
-
-    #[cfg(feature = "tls12")]
-    pub(crate) fn as_ffdhe_group(&self) -> FfdheGroup<'_> {
-        FfdheGroup::from_params_trimming_leading_zeros(&self.dh_p.0, &self.dh_g.0)
-    }
-}
-
-impl Codec<'_> for ServerDhParams {
-    fn encode(&self, bytes: &mut Vec<u8>) {
-        self.dh_p.encode(bytes);
-        self.dh_g.encode(bytes);
-        self.dh_Ys.encode(bytes);
-    }
-
-    fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        Ok(Self {
-            dh_p: PayloadU16::read(r)?,
-            dh_g: PayloadU16::read(r)?,
-            dh_Ys: PayloadU16::read(r)?,
-        })
-    }
-}
-
-#[allow(dead_code)]
-#[derive(Debug)]
-pub(crate) enum ServerKeyExchangeParams {
-    Ecdh(ServerEcdhParams),
-    Dh(ServerDhParams),
-}
-
-impl ServerKeyExchangeParams {
-    #[cfg(feature = "tls12")]
-    pub(crate) fn new(kx: &dyn ActiveKeyExchange) -> Self {
-        match kx.group().key_exchange_algorithm() {
-            KeyExchangeAlgorithm::DHE => Self::Dh(ServerDhParams::new(kx)),
-            KeyExchangeAlgorithm::ECDHE => Self::Ecdh(ServerEcdhParams::new(kx)),
-        }
-    }
-
-    #[cfg(feature = "tls12")]
-    pub(crate) fn pub_key(&self) -> &[u8] {
-        match self {
-            Self::Ecdh(ecdh) => &ecdh.public.0,
-            Self::Dh(dh) => &dh.dh_Ys.0,
-        }
-    }
-
-    pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
-        match self {
-            Self::Ecdh(ecdh) => ecdh.encode(buf),
-            Self::Dh(dh) => dh.encode(buf),
-        }
-    }
-}
-
-#[cfg(feature = "tls12")]
-impl KxDecode<'_> for ServerKeyExchangeParams {
-    fn decode(r: &mut Reader<'_>, algo: KeyExchangeAlgorithm) -> Result<Self, InvalidMessage> {
-        use KeyExchangeAlgorithm::*;
-        Ok(match algo {
-            ECDHE => Self::Ecdh(ServerEcdhParams::read(r)?),
-            DHE => Self::Dh(ServerDhParams::read(r)?),
-        })
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct ServerKeyExchange {
-    pub(crate) params: ServerKeyExchangeParams,
-    pub(crate) dss: DigitallySignedStruct,
-}
-
-impl ServerKeyExchange {
-    pub(crate) fn encode(&self, buf: &mut Vec<u8>) {
-        self.params.encode(buf);
-        self.dss.encode(buf);
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum ServerKeyExchangePayload {
-    Known(ServerKeyExchange),
-    Unknown(Payload<'static>),
-}
-
-impl From<ServerKeyExchange> for ServerKeyExchangePayload {
-    fn from(value: ServerKeyExchange) -> Self {
-        Self::Known(value)
-    }
-}
-
-impl Codec<'_> for ServerKeyExchangePayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
-        match self {
-            Self::Known(x) => x.encode(bytes),
-            Self::Unknown(x) => x.encode(bytes),
-        }
-    }
-
-    fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        // read as Unknown, fully parse when we know the
-        // KeyExchangeAlgorithm
-        Ok(Self::Unknown(Payload::read(r).into_owned()))
-    }
-}
-
-impl ServerKeyExchangePayload {
-    #[cfg(feature = "tls12")]
-    pub(crate) fn unwrap_given_kxa(&self, kxa: KeyExchangeAlgorithm) -> Option<ServerKeyExchange> {
-        if let Self::Unknown(unk) = self {
-            let mut rd = Reader::init(unk.bytes());
-
-            let result = ServerKeyExchange {
-                params: ServerKeyExchangeParams::decode(&mut rd, kxa).ok()?,
-                dss: DigitallySignedStruct::read(&mut rd).ok()?,
-            };
-
-            if !rd.any_left() {
-                return Some(result);
-            };
-        }
-
-        None
-    }
-}
-
-/// RFC5246: `ClientCertificateType certificate_types<1..2^8-1>;`
-impl TlsListElement for ClientCertificateType {
-    const SIZE_LEN: ListLength = ListLength::NonZeroU8 {
-        empty_error: InvalidMessage::IllegalEmptyList("ClientCertificateTypes"),
-    };
-}
-
 wrapped_payload!(
     /// A `DistinguishedName` is a `Vec<u8>` wrapped in internal types.
     ///
@@ -2346,38 +1971,6 @@ impl TlsListElement for TrustAnchorId {
     const SIZE_LEN: ListLength = ListLength::U16;
 }
 
-#[derive(Debug)]
-pub(crate) struct CertificateRequestPayload {
-    pub(crate) certtypes: Vec<ClientCertificateType>,
-    pub(crate) sigschemes: Vec<SignatureScheme>,
-    pub(crate) canames: Vec<DistinguishedName>,
-}
-
-impl Codec<'_> for CertificateRequestPayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
-        self.certtypes.encode(bytes);
-        self.sigschemes.encode(bytes);
-        self.canames.encode(bytes);
-    }
-
-    fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        let certtypes = Vec::read(r)?;
-        let sigschemes = Vec::read(r)?;
-        let canames = Vec::read(r)?;
-
-        if sigschemes.is_empty() {
-            warn!("meaningless CertificateRequest message");
-            Err(InvalidMessage::NoSignatureSchemes)
-        } else {
-            Ok(Self {
-                certtypes,
-                sigschemes,
-                canames,
-            })
-        }
-    }
-}
-
 extension_struct! {
     pub(crate) struct CertificateRequestExtensions {
         ExtensionType::SignatureAlgorithms =>
@@ -2449,43 +2042,6 @@ impl Codec<'_> for CertificateRequestPayloadTls13 {
 }
 
 // -- NewSessionTicket --
-#[derive(Debug)]
-pub(crate) struct NewSessionTicketPayload {
-    pub(crate) lifetime_hint: u32,
-    // Tickets can be large (KB), so we deserialise this straight
-    // into an Arc, so it can be passed directly into the client's
-    // session object without copying.
-    pub(crate) ticket: Arc<PayloadU16>,
-}
-
-impl NewSessionTicketPayload {
-    #[cfg(feature = "tls12")]
-    pub(crate) fn new(lifetime_hint: u32, ticket: Vec<u8>) -> Self {
-        Self {
-            lifetime_hint,
-            ticket: Arc::new(PayloadU16::new(ticket)),
-        }
-    }
-}
-
-impl Codec<'_> for NewSessionTicketPayload {
-    fn encode(&self, bytes: &mut Vec<u8>) {
-        self.lifetime_hint.encode(bytes);
-        self.ticket.encode(bytes);
-    }
-
-    fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        let lifetime = u32::read(r)?;
-        let ticket = Arc::new(PayloadU16::read(r)?);
-
-        Ok(Self {
-            lifetime_hint: lifetime,
-            ticket,
-        })
-    }
-}
-
-// -- NewSessionTicket electric boogaloo --
 extension_struct! {
     pub(crate) struct NewSessionTicketExtensions {
         ExtensionType::EarlyData =>
@@ -2604,11 +2160,6 @@ impl<'a> CertificateStatus<'a> {
         }
     }
 
-    #[cfg(feature = "tls12")]
-    pub(crate) fn into_inner(self) -> Vec<u8> {
-        self.ocsp_response.0.into_vec()
-    }
-
     pub(crate) fn into_owned(self) -> CertificateStatus<'static> {
         CertificateStatus {
             ocsp_response: self.ocsp_response.into_owned(),
@@ -2660,26 +2211,18 @@ impl CompressedCertificatePayload<'_> {
 
 #[derive(Debug)]
 pub(crate) enum HandshakePayload<'a> {
-    HelloRequest,
     ClientHello(ClientHelloPayload),
     ServerHello(ServerHelloPayload),
     HelloRetryRequest(HelloRetryRequest),
-    Certificate(CertificateChain<'a>),
     CertificateTls13(CertificatePayloadTls13<'a>),
     CompressedCertificate(CompressedCertificatePayload<'a>),
-    ServerKeyExchange(ServerKeyExchangePayload),
-    CertificateRequest(CertificateRequestPayload),
     CertificateRequestTls13(CertificateRequestPayloadTls13),
     CertificateVerify(DigitallySignedStruct),
-    ServerHelloDone,
     EndOfEarlyData,
-    ClientKeyExchange(Payload<'a>),
-    NewSessionTicket(NewSessionTicketPayload),
     NewSessionTicketTls13(NewSessionTicketPayloadTls13),
     EncryptedExtensions(Box<ServerExtensions<'a>>),
     KeyUpdate(KeyUpdateRequest),
     Finished(Payload<'a>),
-    CertificateStatus(CertificateStatus<'a>),
     MessageHash(Payload<'a>),
     Unknown((HandshakeType, Payload<'a>)),
 }
@@ -2688,24 +2231,18 @@ impl HandshakePayload<'_> {
     fn encode(&self, bytes: &mut Vec<u8>) {
         use self::HandshakePayload::*;
         match self {
-            HelloRequest | ServerHelloDone | EndOfEarlyData => {}
+            EndOfEarlyData => {}
             ClientHello(x) => x.encode(bytes),
             ServerHello(x) => x.encode(bytes),
             HelloRetryRequest(x) => x.encode(bytes),
-            Certificate(x) => x.encode(bytes),
             CertificateTls13(x) => x.encode(bytes),
             CompressedCertificate(x) => x.encode(bytes),
-            ServerKeyExchange(x) => x.encode(bytes),
-            ClientKeyExchange(x) => x.encode(bytes),
-            CertificateRequest(x) => x.encode(bytes),
             CertificateRequestTls13(x) => x.encode(bytes),
             CertificateVerify(x) => x.encode(bytes),
-            NewSessionTicket(x) => x.encode(bytes),
             NewSessionTicketTls13(x) => x.encode(bytes),
             EncryptedExtensions(x) => x.encode(bytes),
             KeyUpdate(x) => x.encode(bytes),
             Finished(x) => x.encode(bytes),
-            CertificateStatus(x) => x.encode(bytes),
             MessageHash(x) => x.encode(bytes),
             Unknown((_, x)) => x.encode(bytes),
         }
@@ -2714,23 +2251,18 @@ impl HandshakePayload<'_> {
     pub(crate) fn handshake_type(&self) -> HandshakeType {
         use self::HandshakePayload::*;
         match self {
-            HelloRequest => HandshakeType::HelloRequest,
             ClientHello(_) => HandshakeType::ClientHello,
             ServerHello(_) => HandshakeType::ServerHello,
             HelloRetryRequest(_) => HandshakeType::HelloRetryRequest,
-            Certificate(_) | CertificateTls13(_) => HandshakeType::Certificate,
+            CertificateTls13(_) => HandshakeType::Certificate,
             CompressedCertificate(_) => HandshakeType::CompressedCertificate,
-            ServerKeyExchange(_) => HandshakeType::ServerKeyExchange,
-            CertificateRequest(_) | CertificateRequestTls13(_) => HandshakeType::CertificateRequest,
+            CertificateRequestTls13(_) => HandshakeType::CertificateRequest,
             CertificateVerify(_) => HandshakeType::CertificateVerify,
-            ServerHelloDone => HandshakeType::ServerHelloDone,
             EndOfEarlyData => HandshakeType::EndOfEarlyData,
-            ClientKeyExchange(_) => HandshakeType::ClientKeyExchange,
-            NewSessionTicket(_) | NewSessionTicketTls13(_) => HandshakeType::NewSessionTicket,
+            NewSessionTicketTls13(_) => HandshakeType::NewSessionTicket,
             EncryptedExtensions(_) => HandshakeType::EncryptedExtensions,
             KeyUpdate(_) => HandshakeType::KeyUpdate,
             Finished(_) => HandshakeType::Finished,
-            CertificateStatus(_) => HandshakeType::CertificateStatus,
             MessageHash(_) => HandshakeType::MessageHash,
             Unknown((t, _)) => *t,
         }
@@ -2748,26 +2280,18 @@ impl HandshakePayload<'_> {
         use HandshakePayload::*;
 
         match self {
-            HelloRequest => HelloRequest,
             ClientHello(x) => ClientHello(x),
             ServerHello(x) => ServerHello(x),
             HelloRetryRequest(x) => HelloRetryRequest(x),
-            Certificate(x) => Certificate(x.into_owned()),
             CertificateTls13(x) => CertificateTls13(x.into_owned()),
             CompressedCertificate(x) => CompressedCertificate(x.into_owned()),
-            ServerKeyExchange(x) => ServerKeyExchange(x),
-            CertificateRequest(x) => CertificateRequest(x),
             CertificateRequestTls13(x) => CertificateRequestTls13(x),
             CertificateVerify(x) => CertificateVerify(x),
-            ServerHelloDone => ServerHelloDone,
             EndOfEarlyData => EndOfEarlyData,
-            ClientKeyExchange(x) => ClientKeyExchange(x.into_owned()),
-            NewSessionTicket(x) => NewSessionTicket(x),
             NewSessionTicketTls13(x) => NewSessionTicketTls13(x),
             EncryptedExtensions(x) => EncryptedExtensions(Box::new(x.into_owned())),
             KeyUpdate(x) => KeyUpdate(x),
             Finished(x) => Finished(x.into_owned()),
-            CertificateStatus(x) => CertificateStatus(x.into_owned()),
             MessageHash(x) => MessageHash(x.into_owned()),
             Unknown((t, x)) => Unknown((t, x.into_owned())),
         }
@@ -2797,7 +2321,6 @@ impl<'a> HandshakeMessagePayload<'a> {
         let mut sub = r.sub(len)?;
 
         let payload = match typ {
-            HandshakeType::HelloRequest if sub.left() == 0 => HandshakePayload::HelloRequest,
             HandshakeType::ClientHello => {
                 HandshakePayload::ClientHello(ClientHelloPayload::read(&mut sub)?)
             }
@@ -2820,27 +2343,9 @@ impl<'a> HandshakeMessagePayload<'a> {
                 let p = CertificatePayloadTls13::read(&mut sub)?;
                 HandshakePayload::CertificateTls13(p)
             }
-            HandshakeType::Certificate => {
-                HandshakePayload::Certificate(CertificateChain::read(&mut sub)?)
-            }
-            HandshakeType::ServerKeyExchange => {
-                let p = ServerKeyExchangePayload::read(&mut sub)?;
-                HandshakePayload::ServerKeyExchange(p)
-            }
-            HandshakeType::ServerHelloDone => {
-                sub.expect_empty("ServerHelloDone")?;
-                HandshakePayload::ServerHelloDone
-            }
-            HandshakeType::ClientKeyExchange => {
-                HandshakePayload::ClientKeyExchange(Payload::read(&mut sub))
-            }
             HandshakeType::CertificateRequest if vers == ProtocolVersion::TLSv1_3 => {
                 let p = CertificateRequestPayloadTls13::read(&mut sub)?;
                 HandshakePayload::CertificateRequestTls13(p)
-            }
-            HandshakeType::CertificateRequest => {
-                let p = CertificateRequestPayload::read(&mut sub)?;
-                HandshakePayload::CertificateRequest(p)
             }
             HandshakeType::CompressedCertificate => HandshakePayload::CompressedCertificate(
                 CompressedCertificatePayload::read(&mut sub)?,
@@ -2851,10 +2356,6 @@ impl<'a> HandshakeMessagePayload<'a> {
             HandshakeType::NewSessionTicket if vers == ProtocolVersion::TLSv1_3 => {
                 let p = NewSessionTicketPayloadTls13::read(&mut sub)?;
                 HandshakePayload::NewSessionTicketTls13(p)
-            }
-            HandshakeType::NewSessionTicket => {
-                let p = NewSessionTicketPayload::read(&mut sub)?;
-                HandshakePayload::NewSessionTicket(p)
             }
             HandshakeType::EncryptedExtensions => {
                 HandshakePayload::EncryptedExtensions(Box::new(ServerExtensions::read(&mut sub)?))
@@ -2867,9 +2368,6 @@ impl<'a> HandshakeMessagePayload<'a> {
                 HandshakePayload::EndOfEarlyData
             }
             HandshakeType::Finished => HandshakePayload::Finished(Payload::read(&mut sub)),
-            HandshakeType::CertificateStatus => {
-                HandshakePayload::CertificateStatus(CertificateStatus::read(&mut sub)?)
-            }
             HandshakeType::MessageHash => {
                 // does not appear on the wire
                 return Err(InvalidMessage::UnexpectedMessage("MessageHash"));

@@ -1,6 +1,6 @@
 #![allow(clippy::upper_case_acronyms)]
 #![allow(non_camel_case_types)]
-use crate::crypto::{KeyExchangeAlgorithm, hash};
+use crate::crypto::hash;
 use crate::msgs::codec::{Codec, Reader};
 
 enum_builder! {
@@ -46,25 +46,6 @@ impl HashAlgorithm {
 }
 
 enum_builder! {
-    /// The `ClientCertificateType` TLS protocol enum.  Values in this enum are taken
-    /// from the various RFCs covering TLS, and are listed by IANA.
-    /// The `Unknown` item is used when processing unrecognised ordinals.
-    #[repr(u8)]
-    pub(crate) enum ClientCertificateType {
-        RSASign => 0x01,
-        DSSSign => 0x02,
-        RSAFixedDH => 0x03,
-        DSSFixedDH => 0x04,
-        RSAEphemeralDH => 0x05,
-        DSSEphemeralDH => 0x06,
-        FortezzaDMS => 0x14,
-        ECDSASign => 0x40,
-        RSAFixedECDH => 0x41,
-        ECDSAFixedECDH => 0x42,
-    }
-}
-
-enum_builder! {
     /// The `Compression` TLS protocol enum.  Values in this enum are taken
     /// from the various RFCs covering TLS, and are listed by IANA.
     /// The `Unknown` item is used when processing unrecognised ordinals.
@@ -84,17 +65,6 @@ enum_builder! {
     pub enum AlertLevel {
         Warning => 0x01,
         Fatal => 0x02,
-    }
-}
-
-enum_builder! {
-    /// The `HeartbeatMessageType` TLS protocol enum.  Values in this enum are taken
-    /// from the various RFCs covering TLS, and are listed by IANA.
-    /// The `Unknown` item is used when processing unrecognised ordinals.
-    #[repr(u8)]
-    pub(crate) enum HeartbeatMessageType {
-        Request => 0x01,
-        Response => 0x02,
     }
 }
 
@@ -289,14 +259,6 @@ impl NamedGroup {
                 | Self::X25519MLKEM768
         )
     }
-
-    /// Return the key exchange algorithm associated with this `NamedGroup`
-    pub fn key_exchange_algorithm(self) -> KeyExchangeAlgorithm {
-        match u16::from(self) {
-            x if (0x100..0x200).contains(&x) => KeyExchangeAlgorithm::DHE,
-            _ => KeyExchangeAlgorithm::ECDHE,
-        }
-    }
 }
 
 enum_builder! {
@@ -308,29 +270,6 @@ enum_builder! {
         Uncompressed => 0x00,
         ANSIX962CompressedPrime => 0x01,
         ANSIX962CompressedChar2 => 0x02,
-    }
-}
-
-enum_builder! {
-    /// The `HeartbeatMode` TLS protocol enum.  Values in this enum are taken
-    /// from the various RFCs covering TLS, and are listed by IANA.
-    /// The `Unknown` item is used when processing unrecognised ordinals.
-    #[repr(u8)]
-    pub(crate) enum HeartbeatMode {
-        PeerAllowedToSend => 0x01,
-        PeerNotAllowedToSend => 0x02,
-    }
-}
-
-enum_builder! {
-    /// The `ECCurveType` TLS protocol enum.  Values in this enum are taken
-    /// from the various RFCs covering TLS, and are listed by IANA.
-    /// The `Unknown` item is used when processing unrecognised ordinals.
-    #[repr(u8)]
-    pub(crate) enum ECCurveType {
-        ExplicitPrime => 0x01,
-        ExplicitChar2 => 0x02,
-        NamedCurve => 0x03,
     }
 }
 
@@ -445,22 +384,13 @@ pub(crate) mod tests {
     // These tests are intended to provide coverage and
     // check panic-safety of relatively unused values.
 
-
     use super::*;
 
     #[test]
     fn test_enums() {
         test_enum8::<HashAlgorithm>(HashAlgorithm::NONE, HashAlgorithm::SHA512);
-        test_enum8::<ClientCertificateType>(
-            ClientCertificateType::RSASign,
-            ClientCertificateType::ECDSAFixedECDH,
-        );
         test_enum8::<Compression>(Compression::Null, Compression::LSZ);
         test_enum8::<AlertLevel>(AlertLevel::Warning, AlertLevel::Fatal);
-        test_enum8::<HeartbeatMessageType>(
-            HeartbeatMessageType::Request,
-            HeartbeatMessageType::Response,
-        );
         test_enum16::<ExtensionType>(ExtensionType::ServerName, ExtensionType::RenegotiationInfo);
         test_enum8::<ServerNameType>(ServerNameType::HostName, ServerNameType::HostName);
         test_enum16::<NamedCurve>(
@@ -472,11 +402,6 @@ pub(crate) mod tests {
             ECPointFormat::Uncompressed,
             ECPointFormat::ANSIX962CompressedChar2,
         );
-        test_enum8::<HeartbeatMode>(
-            HeartbeatMode::PeerAllowedToSend,
-            HeartbeatMode::PeerNotAllowedToSend,
-        );
-        test_enum8::<ECCurveType>(ECCurveType::ExplicitPrime, ECCurveType::NamedCurve);
         test_enum8::<PskKeyExchangeMode>(
             PskKeyExchangeMode::PSK_KE,
             PskKeyExchangeMode::PSK_DHE_KE,

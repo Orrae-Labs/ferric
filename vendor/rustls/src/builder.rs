@@ -4,7 +4,6 @@ use core::marker::PhantomData;
 use crate::client::EchMode;
 use crate::crypto::CryptoProvider;
 use crate::error::Error;
-use crate::msgs::handshake::ALL_KEY_EXCHANGE_ALGORITHMS;
 use std::sync::Arc;
 use crate::time_provider::TimeProvider;
 use crate::versions;
@@ -39,23 +38,9 @@ use crate::{ClientConfig, ServerConfig};
 /// # ;
 /// ```
 ///
-/// You may also override the choice of protocol versions:
-///
-/// ```no_run
-/// # rustls::crypto::aws_lc_rs::default_provider().install_default();
-/// # use rustls::ServerConfig;
-/// ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-/// //  ...
-/// # ;
-/// ```
-///
 /// Overriding the default cryptographic provider introduces a `Result` that must be unwrapped,
 /// because the config builder checks for consistency of the choices made. For instance, it's an error to
-/// configure only TLS 1.2 cipher suites while specifying that TLS 1.3 should be the only supported protocol
-/// version.
-///
-/// If you configure a smaller set of protocol primitives than the default, you may get a smaller binary,
-/// since the code for the unused ones can be optimized away at link time.
+/// configure no cipher suites.
 ///
 /// After choosing protocol primitives, you must choose (a) how to verify certificates and (b) what certificates
 /// (if any) to send to the peer. The methods to do this are specific to whether you're building a ClientConfig
@@ -186,7 +171,7 @@ impl<Side: ConfigSide, State: fmt::Debug> fmt::Debug for ConfigBuilder<Side, Sta
 pub struct WantsVersions {}
 
 impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
-    /// Accept the default protocol versions: both TLS1.2 and TLS1.3 are enabled.
+    /// Accept the default protocol versions: only TLS1.3.
     pub fn with_safe_default_protocol_versions(
         self,
     ) -> Result<ConfigBuilder<S, WantsVerifier>, Error> {
@@ -214,38 +199,8 @@ impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
             return Err(Error::General("no kx groups configured".into()));
         }
 
-        // verifying cipher suites have matching kx groups
-        let mut supported_kx_algos = Vec::with_capacity(ALL_KEY_EXCHANGE_ALGORITHMS.len());
-        for group in self.provider.kx_groups.iter() {
-            let kx = group.name().key_exchange_algorithm();
-            if !supported_kx_algos.contains(&kx) {
-                supported_kx_algos.push(kx);
-            }
-            // Small optimization. We don't need to go over other key exchange groups
-            // if we already cover all supported key exchange algorithms
-            if supported_kx_algos.len() == ALL_KEY_EXCHANGE_ALGORITHMS.len() {
-                break;
-            }
-        }
-
-        for cs in self.provider.cipher_suites.iter() {
-            let cs_kx = cs.key_exchange_algorithms();
-            if cs_kx
-                .iter()
-                .any(|kx| supported_kx_algos.contains(kx))
-            {
-                continue;
-            }
-            let suite_name = cs.common().suite;
-            return Err(Error::General(format!(
-                "Ciphersuite {suite_name:?} requires {cs_kx:?} key exchange, but no {cs_kx:?}-compatible \
-                key exchange groups were present in `CryptoProvider`'s `kx_groups` field",
-            )));
-        }
-
         Ok(ConfigBuilder {
             state: WantsVerifier {
-                versions: versions::EnabledVersions::new(versions),
                 client_ech_mode: None,
             },
             provider: self.provider,
@@ -260,7 +215,6 @@ impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
 /// For more information, see the [`ConfigBuilder`] documentation.
 #[derive(Clone, Debug)]
 pub struct WantsVerifier {
-    pub(crate) versions: versions::EnabledVersions,
     pub(crate) client_ech_mode: Option<EchMode>,
 }
 

@@ -5,7 +5,7 @@ use pki_types::{AlgorithmIdentifier, ServerName, UnixTime};
 use webpki::KeyUsage;
 
 use crate::enums::{AlertDescription, ContentType, HandshakeType};
-use crate::msgs::handshake::{EchConfigPayload, KeyExchangeAlgorithm};
+use crate::msgs::handshake::EchConfigPayload;
 use crate::rand;
 
 /// rustls reports protocol errors using this type.
@@ -155,8 +155,6 @@ pub enum InvalidMessage {
     InvalidCertificateStatusType,
     /// Context was incorrectly attached to a certificate request during a handshake.
     InvalidCertRequest,
-    /// A peer's DH params could not be decoded
-    InvalidDhParams,
     /// A message was zero-length when its record kind forbids it.
     InvalidEmptyPayload,
     /// A peer sent an unexpected key update request.
@@ -171,8 +169,6 @@ pub enum InvalidMessage {
     MessageTooShort,
     /// Missing data for the named handshake payload value
     MissingData(&'static str),
-    /// A peer did not advertise its supported key exchange groups.
-    MissingKeyExchange,
     /// A peer sent an empty list of signature schemes
     NoSignatureSchemes,
     /// Trailing data found for the named handshake payload value
@@ -183,10 +179,7 @@ pub enum InvalidMessage {
     UnknownProtocolVersion,
     /// A peer sent a non-null compression method.
     UnsupportedCompression,
-    /// A peer sent an unknown elliptic curve type.
-    UnsupportedCurveType,
     /// A peer sent an unsupported key exchange algorithm.
-    UnsupportedKeyExchangeAlgorithm(KeyExchangeAlgorithm),
     /// A server sent an empty ticket
     EmptyTicketValue,
     /// A peer sent an empty list of items, but a non-empty list is required.
@@ -237,16 +230,8 @@ impl From<InvalidMessage> for AlertDescription {
 /// Please file a bug against rustls if you see `Error::PeerMisbehaved` in
 /// the wild.
 pub enum PeerMisbehaved {
-    AttemptedDowngradeToTls12WhenTls13IsSupported,
-    BadCertChainExtensions,
     CipherSuiteDifferedOnRetry,
     DisallowedEncryptedExtension,
-    DuplicateClientHelloExtensions,
-    DuplicateEncryptedExtensions,
-    DuplicateHelloRetryRequestExtensions,
-    DuplicateNewSessionTicketExtensions,
-    DuplicateServerHelloExtensions,
-    DuplicateServerNameTypes,
     EarlyDataAttemptedInSecondClientHello,
     EarlyDataExtensionWithoutResumption,
     EarlyDataOfferedWithVariedCipherSuite,
@@ -271,47 +256,32 @@ pub enum PeerMisbehaved {
     MessageInterleavedWithHandshakeMessage,
     MissingBinderInPskExtension,
     MissingKeyShare,
-    MissingPskExtensionInSecondClientHello,
     MissingPskModesExtension,
     MissingQuicTransportParameters,
     OfferedDuplicateCertificateCompressions,
     OfferedDuplicateKeyShares,
-    OfferedEarlyDataWithOldProtocolVersion,
-    OfferedEmptyApplicationProtocol,
     OfferedIncorrectCompressions,
-    PskExtensionMustBeLast,
     PskExtensionWithMismatchedIdsAndBinders,
     RefusedToFollowHelloRetryRequest,
     RejectedEarlyDataInterleavedWithHandshakeMessage,
-    ResumptionAttemptedWithVariedEms,
-    ResumptionOfferedWithVariedCipherSuite,
-    ResumptionOfferedWithVariedEms,
     ResumptionOfferedWithIncompatibleCipherSuite,
     SelectedDifferentCipherSuiteAfterRetry,
     SelectedInvalidPsk,
-    SelectedTls12UsingTls13VersionExtension,
     SelectedUnofferedApplicationProtocol,
     SelectedUnofferedCertCompression,
     SelectedUnofferedCipherSuite,
     SelectedUnofferedCompression,
-    SelectedUnofferedKxGroup,
     SelectedUnofferedPsk,
-    SelectedUnusableCipherSuiteForVersion,
-    ServerEchoedCompatibilitySessionId,
-    ServerHelloMustOfferUncompressedEcPoints,
     ServerNameDifferedOnRetry,
     ServerNameMustContainOneHostName,
-    SignedKxWithWrongAlgorithm,
     SignedHandshakeWithUnadvertisedSigScheme,
     TooManyEmptyFragments,
     TooManyKeyUpdateRequests,
-    TooManyRenegotiationRequests,
     TooManyWarningAlertsReceived,
     TooMuchEarlyDataReceived,
     UnexpectedCleartextExtension,
     UnsolicitedCertExtension,
     UnsolicitedEncryptedExtension,
-    UnsolicitedSctList,
     UnsolicitedServerHelloExtension,
     WrongGroupForKeyShare,
     UnsolicitedEchExtension,
@@ -333,27 +303,20 @@ impl From<PeerMisbehaved> for Error {
 /// This is `non_exhaustive`: we might add or stop using items here in minor
 /// versions.
 pub enum PeerIncompatible {
-    EcPointsExtensionRequired,
-    ExtendedMasterSecretExtensionRequired,
     IncorrectCertificateTypeExtension,
     KeyShareExtensionRequired,
-    NamedGroupsExtensionRequired,
     NoCertificateRequestSignatureSchemesInCommon,
     NoCipherSuitesInCommon,
-    NoEcPointFormatsInCommon,
     NoKxGroupsInCommon,
     NoSignatureSchemesInCommon,
     NullCompressionRequired,
     ServerDoesNotSupportTls12Or13,
-    ServerSentHelloRetryRequestWithUnknownExtension,
     ServerTlsVersionIsDisabledByOurConfig,
     SignatureAlgorithmsExtensionRequired,
     SupportedVersionsExtensionRequired,
     Tls12NotOffered,
     Tls12NotOfferedOrEnabled,
     Tls13RequiredForQuic,
-    UncompressedEcPointsRequired,
-    UnsolicitedCertificateTypeExtension,
     ServerRejectedEncryptedClientHello(Option<Vec<EchConfigPayload>>),
 }
 

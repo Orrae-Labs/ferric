@@ -2,17 +2,12 @@ use core::fmt;
 
 use crate::common_state::Protocol;
 use crate::crypto::cipher::{AeadKey, Iv};
-use crate::crypto::{self, KeyExchangeAlgorithm};
-use crate::enums::{CipherSuite, SignatureAlgorithm, SignatureScheme};
-use crate::msgs::handshake::ALL_KEY_EXCHANGE_ALGORITHMS;
-#[cfg(feature = "tls12")]
-use crate::tls12::Tls12CipherSuite;
+use crate::crypto;
+use crate::enums::CipherSuite;
 use crate::tls13::Tls13CipherSuite;
-#[cfg(feature = "tls12")]
-use crate::versions::TLS12;
 use crate::versions::{SupportedProtocolVersion, TLS13};
 
-/// Common state for cipher suites (both for TLS 1.2 and TLS 1.3)
+/// Common state for cipher suites
 pub struct CipherSuiteCommon {
     /// The TLS enumeration naming this cipher suite.
     pub suite: CipherSuite,
@@ -65,9 +60,6 @@ impl CipherSuiteCommon {
 /// [`CipherSuite`], which carries solely a cipher suite identifier.
 #[derive(Clone, Copy, PartialEq)]
 pub enum SupportedCipherSuite {
-    /// A TLS 1.2 cipher suite
-    #[cfg(feature = "tls12")]
-    Tls12(&'static Tls12CipherSuite),
     /// A TLS 1.3 cipher suite
     Tls13(&'static Tls13CipherSuite),
 }
@@ -85,8 +77,6 @@ impl SupportedCipherSuite {
 
     pub(crate) fn common(&self) -> &CipherSuiteCommon {
         match self {
-            #[cfg(feature = "tls12")]
-            Self::Tls12(inner) => &inner.common,
             Self::Tls13(inner) => &inner.common,
         }
     }
@@ -94,8 +84,6 @@ impl SupportedCipherSuite {
     /// Return the inner `Tls13CipherSuite` for this suite, if it is a TLS1.3 suite.
     pub const fn tls13(&self) -> Option<&'static Tls13CipherSuite> {
         match self {
-            #[cfg(feature = "tls12")]
-            Self::Tls12(_) => None,
             Self::Tls13(inner) => Some(inner),
         }
     }
@@ -103,29 +91,14 @@ impl SupportedCipherSuite {
     /// Return supported protocol version for the cipher suite.
     pub fn version(&self) -> &'static SupportedProtocolVersion {
         match self {
-            #[cfg(feature = "tls12")]
-            Self::Tls12(_) => &TLS12,
             Self::Tls13(_) => &TLS13,
-        }
-    }
-
-    /// Return true if this suite is usable for a key only offering `sig_alg`
-    /// signatures.  This resolves to true for all TLS1.3 suites.
-    pub fn usable_for_signature_algorithm(&self, _sig_alg: SignatureAlgorithm) -> bool {
-        match self {
-            Self::Tls13(_) => true, // no constraint expressed by ciphersuite (e.g., TLS1.3)
-            #[cfg(feature = "tls12")]
-            Self::Tls12(inner) => inner
-                .sign
-                .iter()
-                .any(|scheme| scheme.algorithm() == Some(_sig_alg)),
         }
     }
 
     /// Return true if this suite is usable for the given [`Protocol`].
     ///
-    /// All cipher suites are usable for TCP-TLS.  Only TLS1.3 suites
-    /// with `Tls13CipherSuite::quic` provided are usable for QUIC.
+    /// All cipher suites are usable for TCP-TLS.  Only suites with
+    /// `Tls13CipherSuite::quic` provided are usable for QUIC.
     pub(crate) fn usable_for_protocol(&self, proto: Protocol) -> bool {
         match proto {
             Protocol::Tcp => true,
@@ -139,33 +112,7 @@ impl SupportedCipherSuite {
     /// Return `true` if this is backed by a FIPS-approved implementation.
     pub fn fips(&self) -> bool {
         match self {
-            #[cfg(feature = "tls12")]
-            Self::Tls12(cs) => cs.fips(),
             Self::Tls13(cs) => cs.fips(),
-        }
-    }
-
-    /// Return the list of `KeyExchangeAlgorithm`s supported by this cipher suite.
-    ///
-    /// TLS 1.3 cipher suites support both ECDHE and DHE key exchange, but TLS 1.2 suites
-    /// support one or the other.
-    pub(crate) fn key_exchange_algorithms(&self) -> &[KeyExchangeAlgorithm] {
-        match self {
-            #[cfg(feature = "tls12")]
-            Self::Tls12(tls12) => core::slice::from_ref(&tls12.kx),
-            Self::Tls13(_) => ALL_KEY_EXCHANGE_ALGORITHMS,
-        }
-    }
-
-    /// Say if the given `KeyExchangeAlgorithm` is supported by this cipher suite.
-    ///
-    /// TLS 1.3 cipher suites support all key exchange types, but TLS 1.2 suites
-    /// support only one.
-    pub(crate) fn usable_for_kx_algorithm(&self, _kxa: KeyExchangeAlgorithm) -> bool {
-        match self {
-            #[cfg(feature = "tls12")]
-            Self::Tls12(tls12) => tls12.kx == _kxa,
-            Self::Tls13(_) => true,
         }
     }
 }
@@ -174,19 +121,6 @@ impl fmt::Debug for SupportedCipherSuite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.suite().fmt(f)
     }
-}
-
-/// Return true if `sigscheme` is usable by any of the given suites.
-pub(crate) fn compatible_sigscheme_for_suites(
-    sigscheme: SignatureScheme,
-    common_suites: &[SupportedCipherSuite],
-) -> bool {
-    common_suites
-        .iter()
-        .any(|&suite| match sigscheme.algorithm() {
-            Some(sigalg) => suite.usable_for_signature_algorithm(sigalg),
-            None => suite.tls13().is_some(),
-        })
 }
 
 /// Secrets for transmitting/receiving data over a TLS session.

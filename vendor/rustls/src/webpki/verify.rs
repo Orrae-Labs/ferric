@@ -69,9 +69,8 @@ pub struct WebPkiSupportedAlgorithms {
     /// This is one (`SignatureScheme`) to many ([`SignatureVerificationAlgorithm`]) because
     /// (depending on the protocol version) there is not necessary a 1-to-1 mapping.
     ///
-    /// For TLS1.2, all `SignatureVerificationAlgorithm`s are tried in sequence.
-    ///
-    /// For TLS1.3, only the first is tried.
+    /// [`verify_tls13_signature`] tries only the first `SignatureVerificationAlgorithm`.
+    /// [`verify_tls12_signature`] tries all in sequence.
     ///
     /// The supported schemes in this mapping is communicated to the peer and the order is significant.
     /// The first mapping is our highest preference.
@@ -151,6 +150,8 @@ impl<'a> TryFrom<&'a CertificateDer<'a>> for ParsedCertificate<'a> {
 /// succession until one succeeds or we exhaust all candidates.
 ///
 /// See [WebPkiSupportedAlgorithms::mapping] for more information.
+///
+/// This crate does not use it: `rustls-platform-verifier` does.
 pub fn verify_tls12_signature(
     message: &[u8],
     cert: &CertificateDer<'_>,

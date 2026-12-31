@@ -14,21 +14,11 @@ use crate::msgs::message::{Message, MessagePayload};
 #[derive(Clone)]
 pub(crate) struct HandshakeHashBuffer {
     buffer: Vec<u8>,
-    client_auth_enabled: bool,
 }
 
 impl HandshakeHashBuffer {
     pub(crate) fn new() -> Self {
-        Self {
-            buffer: Vec::new(),
-            client_auth_enabled: false,
-        }
-    }
-
-    /// We might be doing client auth, so need to keep a full
-    /// log of the handshake.
-    pub(crate) fn set_client_auth_enabled(&mut self) {
-        self.client_auth_enabled = true;
+        Self { buffer: Vec::new() }
     }
 
     /// Hash/buffer a handshake message.
@@ -61,14 +51,7 @@ impl HandshakeHashBuffer {
     pub(crate) fn start_hash(self, provider: &'static dyn hash::Hash) -> HandshakeHash {
         let mut ctx = provider.start();
         ctx.update(&self.buffer);
-        HandshakeHash {
-            provider,
-            ctx,
-            client_auth: match self.client_auth_enabled {
-                true => Some(self.buffer),
-                false => None,
-            },
-        }
+        HandshakeHash { provider, ctx }
     }
 }
 
@@ -76,24 +59,12 @@ impl HandshakeHashBuffer {
 /// payloads.  This is computed by buffering initially.  Once
 /// we know what hash function we need to use we switch to
 /// incremental hashing.
-///
-/// For client auth, we also need to buffer all the messages.
-/// This is disabled in cases where client auth is not possible.
 pub(crate) struct HandshakeHash {
     provider: &'static dyn hash::Hash,
     ctx: Box<dyn hash::Context>,
-
-    /// buffer for client-auth.
-    client_auth: Option<Vec<u8>>,
 }
 
 impl HandshakeHash {
-    /// We decided not to do client auth after all, so discard
-    /// the transcript.
-    pub(crate) fn abandon_client_auth(&mut self) {
-        self.client_auth = None;
-    }
-
     /// Hash/buffer a handshake message.
     pub(crate) fn add_message(&mut self, m: &Message<'_>) -> &mut Self {
         match &m.payload {
@@ -108,14 +79,9 @@ impl HandshakeHash {
         self.add_raw(bytes);
     }
 
-    /// Hash or buffer a byte slice.
+    /// Hash a byte slice.
     fn add_raw(&mut self, buf: &[u8]) -> &mut Self {
         self.ctx.update(buf);
-
-        if let Some(buffer) = &mut self.client_auth {
-            buffer.extend_from_slice(buf);
-        }
-
         self
     }
 
@@ -133,7 +99,6 @@ impl HandshakeHash {
             HandshakeMessagePayload::build_handshake_hash(old_hash.as_ref());
 
         HandshakeHashBuffer {
-            client_auth_enabled: self.client_auth.is_some(),
             buffer: old_handshake_hash_msg.get_encoding(),
         }
     }
@@ -157,14 +122,6 @@ impl HandshakeHash {
         self.ctx.fork_finish()
     }
 
-    /// Takes this object's buffer containing all handshake messages
-    /// so far.  This method only works once; it resets the buffer
-    /// to empty.
-    #[cfg(feature = "tls12")]
-    pub(crate) fn take_handshake_buf(&mut self) -> Option<Vec<u8>> {
-        self.client_auth.take()
-    }
-
     /// The hashing algorithm
     pub(crate) fn algorithm(&self) -> HashAlgorithm {
         self.provider.algorithm()
@@ -176,7 +133,6 @@ impl Clone for HandshakeHash {
         Self {
             provider: self.provider,
             ctx: self.ctx.fork(),
-            client_auth: self.client_auth.clone(),
         }
     }
 }
@@ -189,6 +145,7 @@ mod tests {
     use crate::crypto::hash::Hash;
     use crate::enums::ProtocolVersion;
     use crate::msgs::base::Payload;
+    use crate::msgs::enums::KeyUpdateRequest;
     use crate::msgs::handshake::{HandshakeMessagePayload, HandshakePayload};
 
     #[test]
@@ -197,7 +154,6 @@ mod tests {
         hhb.add_raw(b"hello");
         assert_eq!(hhb.buffer.len(), 5);
         let mut hh = hhb.start_hash(&SHA256);
-        assert!(hh.client_auth.is_none());
         hh.add_raw(b"world");
         let h = hh.current_hash();
         let h = h.as_ref();
@@ -209,11 +165,11 @@ mod tests {
 
     #[test]
     fn hashes_message_types() {
-        // handshake protocol encoding of 0x0e 00 00 00
-        let server_hello_done_message = Message {
-            version: ProtocolVersion::TLSv1_2,
+        // handshake protocol encoding of 0x18 00 00 01 00
+        let key_update_message = Message {
+            version: ProtocolVersion::TLSv1_3,
             payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ServerHelloDone,
+                HandshakePayload::KeyUpdate(KeyUpdateRequest::UpdateNotRequested),
             )),
         };
 
@@ -229,7 +185,7 @@ mod tests {
 
         // buffered mode
         let mut hhb = HandshakeHashBuffer::new();
-        hhb.add_message(&server_hello_done_message);
+        hhb.add_message(&key_update_message);
         hhb.add_message(&app_data_ignored);
         hhb.add_message(&end_of_early_data_flight);
         assert_eq!(
@@ -237,90 +193,32 @@ mod tests {
                 .current_hash()
                 .as_ref(),
             SHA256
-                .hash(b"\x0e\x00\x00\x00\x05\x00\x00\x00")
+                .hash(b"\x18\x00\x00\x01\x00\x05\x00\x00\x00")
                 .as_ref()
         );
 
         // non-buffered mode
         let mut hh = HandshakeHashBuffer::new().start_hash(&SHA256);
-        hh.add_message(&server_hello_done_message);
+        hh.add_message(&key_update_message);
         hh.add_message(&app_data_ignored);
         hh.add_message(&end_of_early_data_flight);
         assert_eq!(
             hh.current_hash().as_ref(),
             SHA256
-                .hash(b"\x0e\x00\x00\x00\x05\x00\x00\x00")
+                .hash(b"\x18\x00\x00\x01\x00\x05\x00\x00\x00")
                 .as_ref()
         );
-    }
-
-    #[cfg(feature = "tls12")]
-    #[test]
-    fn buffers_correctly() {
-        let mut hhb = HandshakeHashBuffer::new();
-        hhb.set_client_auth_enabled();
-        hhb.add_raw(b"hello");
-        assert_eq!(hhb.buffer.len(), 5);
-        let mut hh = hhb.start_hash(&SHA256);
-        assert_eq!(
-            hh.client_auth
-                .as_ref()
-                .map(|buf| buf.len()),
-            Some(5)
-        );
-        hh.add_raw(b"world");
-        assert_eq!(
-            hh.client_auth
-                .as_ref()
-                .map(|buf| buf.len()),
-            Some(10)
-        );
-        let h = hh.current_hash();
-        let h = h.as_ref();
-        assert_eq!(h[0], 0x93);
-        assert_eq!(h[1], 0x6a);
-        assert_eq!(h[2], 0x18);
-        assert_eq!(h[3], 0x5c);
-        let buf = hh.take_handshake_buf();
-        assert_eq!(Some(b"helloworld".to_vec()), buf);
-    }
-
-    #[test]
-    fn abandon() {
-        let mut hhb = HandshakeHashBuffer::new();
-        hhb.set_client_auth_enabled();
-        hhb.add_raw(b"hello");
-        assert_eq!(hhb.buffer.len(), 5);
-        let mut hh = hhb.start_hash(&SHA256);
-        assert_eq!(
-            hh.client_auth
-                .as_ref()
-                .map(|buf| buf.len()),
-            Some(5)
-        );
-        hh.abandon_client_auth();
-        assert_eq!(hh.client_auth, None);
-        hh.add_raw(b"world");
-        assert_eq!(hh.client_auth, None);
-        let h = hh.current_hash();
-        let h = h.as_ref();
-        assert_eq!(h[0], 0x93);
-        assert_eq!(h[1], 0x6a);
-        assert_eq!(h[2], 0x18);
-        assert_eq!(h[3], 0x5c);
     }
 
     #[test]
     fn clones_correctly() {
         let mut hhb = HandshakeHashBuffer::new();
-        hhb.set_client_auth_enabled();
         hhb.add_raw(b"hello");
         assert_eq!(hhb.buffer.len(), 5);
 
-        // Cloning the HHB should result in the same buffer and client auth state.
+        // Cloning the HHB should result in the same buffer.
         let mut hhb_prime = hhb.clone();
         assert_eq!(hhb_prime.buffer, hhb.buffer);
-        assert!(hhb_prime.client_auth_enabled);
 
         // Updating the HHB clone shouldn't affect the original.
         hhb_prime.add_raw(b"world");

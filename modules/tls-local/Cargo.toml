@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 aws-lc-rs = { version = "1", features = ["bindgen"] }
 rustls = { version = "0.23.37", default-features = false, features = [
-    "tls12",
     "std",
     "aws_lc_rs",
 ] }

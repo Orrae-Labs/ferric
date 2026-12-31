@@ -7,7 +7,7 @@ use super::hs::{self, HandshakeHashOrBuffer, ServerContext};
 use super::server_conn::ServerConnectionData;
 use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{
-    CommonState, HandshakeFlightTls13, HandshakeKind, Protocol, Side, State,
+    CommonState, HandshakeFlight, HandshakeKind, Protocol, Side, State,
 };
 use crate::conn::ConnectionRandoms;
 use crate::conn::kernel::{Direction, KernelContext, KernelState};
@@ -231,10 +231,6 @@ mod client_hello {
                 let next = Box::new(hs::ExpectClientHello {
                     config: self.config,
                     transcript: HandshakeHashOrBuffer::Hash(self.transcript),
-                    #[cfg(feature = "tls12")]
-                    session_id: SessionId::empty(),
-                    #[cfg(feature = "tls12")]
-                    using_ems: false,
                     previous_hello: Some(PreviousClientHello {
                         suite: self.suite.common.suite,
                     }),
@@ -293,7 +289,7 @@ mod client_hello {
                             resumedata.set_freshness(psk_id.obfuscated_ticket_age, now)
                         })
                         .filter(|resumedata| {
-                            hs::can_resume(self.suite.into(), &cx.data.sni, false, resumedata)
+                            hs::can_resume(self.suite.into(), &cx.data.sni, resumedata)
                         });
 
                     let Some(resume) = maybe_resume_data else {
@@ -382,7 +378,7 @@ mod client_hello {
             }
 
             let mut ocsp_response = server_key.get_ocsp();
-            let mut flight = HandshakeFlightTls13::new(&mut self.transcript);
+            let mut flight = HandshakeFlight::new(&mut self.transcript);
             let doing_early_data = emit_encrypted_extensions(
                 &mut flight,
                 self.suite,
@@ -695,7 +691,7 @@ mod client_hello {
     }
 
     fn emit_encrypted_extensions(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut HandshakeFlight<'_>,
         suite: &'static Tls13CipherSuite,
         cx: &mut ServerContext<'_>,
         ocsp_response: &mut Option<&[u8]>,
@@ -739,7 +735,7 @@ mod client_hello {
     }
 
     fn emit_certificate_req_tls13(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut HandshakeFlight<'_>,
         config: &ServerConfig,
     ) -> Result<bool, Error> {
         if !config.verifier.offer_client_auth() {
@@ -778,7 +774,7 @@ mod client_hello {
     }
 
     fn emit_certificate_tls13(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut HandshakeFlight<'_>,
         payload: CertificatePayloadTls13<'_>,
     ) {
         let cert = HandshakeMessagePayload(HandshakePayload::CertificateTls13(payload));
@@ -788,7 +784,7 @@ mod client_hello {
     }
 
     fn emit_compressed_certificate_tls13(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut HandshakeFlight<'_>,
         config: &ServerConfig,
         payload: CertificatePayloadTls13<'_>,
         cert_compressor: &'static dyn CertCompressor,
@@ -809,7 +805,7 @@ mod client_hello {
     }
 
     fn emit_certificate_verify_tls13(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut HandshakeFlight<'_>,
         common: &mut CommonState,
         signing_key: &dyn sign::SigningKey,
         schemes: &[SignatureScheme],
@@ -838,7 +834,7 @@ mod client_hello {
     }
 
     fn emit_finished_tls13(
-        mut flight: HandshakeFlightTls13<'_>,
+        mut flight: HandshakeFlight<'_>,
         randoms: &ConnectionRandoms,
         cx: &mut ServerContext<'_>,
         key_schedule: KeyScheduleHandshake,
@@ -1113,7 +1109,6 @@ impl State<ServerConnectionData> for ExpectCertificate {
         let Some((end_entity, intermediates)) = client_cert.split_first() else {
             if !mandatory {
                 debug!("client auth requested but no certificate supplied");
-                self.transcript.abandon_client_auth();
                 return Ok(Box::new(ExpectFinished {
                     config: self.config,
                     suite: self.suite,
@@ -1179,7 +1174,6 @@ impl State<ServerConnectionData> for ExpectCertificateVerify {
                 HandshakePayload::CertificateVerify
             )?;
             let handshake_hash = self.transcript.current_hash();
-            self.transcript.abandon_client_auth();
             let certs = &self.client_cert;
             let msg = construct_client_verify_message(&handshake_hash);
 
@@ -1311,7 +1305,7 @@ struct ExpectFinished {
 
 impl ExpectFinished {
     fn emit_ticket(
-        flight: &mut HandshakeFlightTls13<'_>,
+        flight: &mut HandshakeFlight<'_>,
         suite: &'static Tls13CipherSuite,
         cx: &ServerContext<'_>,
         resumption: &KeyScheduleResumption,
@@ -1401,7 +1395,7 @@ impl State<ServerConnectionData> for ExpectFinished {
         let (key_schedule_traffic, resumption) =
             key_schedule_before_finished.into_traffic(self.transcript.current_hash());
 
-        let mut flight = HandshakeFlightTls13::new(&mut self.transcript);
+        let mut flight = HandshakeFlight::new(&mut self.transcript);
         for _ in 0..self.send_tickets {
             Self::emit_ticket(&mut flight, self.suite, cx, &resumption, &self.config)?;
         }

@@ -3,22 +3,17 @@ use pki_types::{CertificateDer, DnsName};
 
 use super::base::{Payload, PayloadU8, PayloadU16, PayloadU24};
 use super::codec::{Codec, Reader, put_u16};
-use super::enums::{
-    ClientCertificateType, Compression, ECCurveType, ExtensionType, KeyUpdateRequest, NamedGroup,
-};
+use super::enums::{Compression, ExtensionType, KeyUpdateRequest, NamedGroup};
 use super::handshake::{
-    CertificateChain, CertificateEntry, CertificateExtensions, CertificatePayloadTls13,
-    CertificateRequestExtensions, CertificateRequestPayload, CertificateRequestPayloadTls13,
-    CertificateStatus, CertificateStatusRequest, ClientExtensions, ClientHelloPayload,
-    ClientSessionTicket, CompressedCertificatePayload, DistinguishedName, EcParameters,
-    EncryptedClientHello, HandshakeMessagePayload, HandshakePayload, HelloRetryRequest,
-    HelloRetryRequestExtensions, KeyShareEntry, NewSessionTicketExtensions,
-    NewSessionTicketPayload, NewSessionTicketPayloadTls13, PresharedKeyBinder,
+    CertificateEntry, CertificateExtensions, CertificatePayloadTls13, CertificateRequestExtensions,
+    CertificateRequestPayloadTls13, CertificateStatus, CertificateStatusRequest, ClientExtensions,
+    ClientHelloPayload, CompressedCertificatePayload, DistinguishedName, EncryptedClientHello,
+    HandshakeMessagePayload, HandshakePayload, HelloRetryRequest, HelloRetryRequestExtensions,
+    KeyShareEntry, NewSessionTicketExtensions, NewSessionTicketPayloadTls13, PresharedKeyBinder,
     PresharedKeyIdentity, PresharedKeyOffer, ProtocolName, PskKeyExchangeModes, Random,
-    ServerDhParams, ServerEcdhParams, ServerEncryptedClientHello, ServerExtensions,
-    ServerHelloPayload, ServerKeyExchange, ServerKeyExchangeParams, ServerKeyExchangePayload,
-    ServerNamePayload, SessionId, SingleProtocolName, SupportedEcPointFormats,
-    SupportedProtocolVersions,
+    ServerEncryptedClientHello, ServerExtensions, ServerHelloPayload, ServerNamePayload, SessionId,
+    SingleProtocolName, SupportedEcPointFormats, SupportedProtocolVersions,
+    TrustAnchorId,
 };
 use crate::enums::{
     CertificateCompressionAlgorithm, CertificateType, CipherSuite, HandshakeType, ProtocolVersion,
@@ -81,8 +76,6 @@ fn accepts_short_session_id() {
     let sess = SessionId::read(&mut rd).unwrap();
     println!("{sess:?}");
 
-    #[cfg(feature = "tls12")]
-    assert!(!sess.is_empty());
     assert_ne!(sess, SessionId::empty());
     assert!(!rd.any_left());
 }
@@ -94,8 +87,6 @@ fn accepts_empty_session_id() {
     let sess = SessionId::read(&mut rd).unwrap();
     println!("{sess:?}");
 
-    #[cfg(feature = "tls12")]
-    assert!(sess.is_empty());
     assert_eq!(sess, SessionId::empty());
     assert!(!rd.any_left());
 }
@@ -560,70 +551,6 @@ fn can_clone_all_server_extensions() {
 }
 
 #[test]
-fn can_round_trip_all_tls12_handshake_payloads() {
-    for hm in all_tls12_handshake_payloads().iter() {
-        println!("{:?}", hm.0.handshake_type());
-        let bytes = hm.get_encoding();
-        let mut rd = Reader::init(&bytes);
-        let other = HandshakeMessagePayload::read(&mut rd).unwrap();
-        assert!(!rd.any_left());
-        assert_eq!(hm.get_encoding(), other.get_encoding());
-
-        println!("{hm:?}");
-        println!("{other:?}");
-    }
-}
-
-#[test]
-fn can_into_owned_all_tls12_handshake_payloads() {
-    for hm in all_tls12_handshake_payloads().drain(..) {
-        let enc = hm.get_encoding();
-        let debug = format!("{hm:?}");
-        let other = hm.into_owned();
-        assert_eq!(enc, other.get_encoding());
-        assert_eq!(debug, format!("{other:?}"));
-    }
-}
-
-#[test]
-fn can_detect_truncation_of_all_tls12_handshake_payloads() {
-    for hm in all_tls12_handshake_payloads().iter() {
-        let mut enc = hm.get_encoding();
-        println!("test {hm:?} enc {enc:?}");
-
-        // outer truncation
-        for l in 0..enc.len() {
-            assert!(HandshakeMessagePayload::read_bytes(&enc[..l]).is_err())
-        }
-
-        // inner truncation
-        for l in 0..enc.len() - 4 {
-            put_u24(l as u32, &mut enc[1..]);
-            println!("  check len {l:?} enc {enc:?}");
-
-            match (hm.0.handshake_type(), l) {
-                (HandshakeType::ClientHello, 41)
-                | (HandshakeType::ServerHello, 38)
-                | (HandshakeType::ServerKeyExchange, _)
-                | (HandshakeType::ClientKeyExchange, _)
-                | (HandshakeType::Finished, _)
-                | (HandshakeType::Unknown(_), _) => continue,
-                _ => {}
-            };
-
-            assert!(
-                HandshakeMessagePayload::read_version(
-                    &mut Reader::init(&enc),
-                    ProtocolVersion::TLSv1_2
-                )
-                .is_err()
-            );
-            assert!(HandshakeMessagePayload::read_bytes(&enc).is_err());
-        }
-    }
-}
-
-#[test]
 fn can_round_trip_all_tls13_handshake_payloads() {
     for hm in all_tls13_handshake_payloads().iter() {
         println!("{:?}", hm.0.handshake_type());
@@ -670,8 +597,6 @@ fn can_detect_truncation_of_all_tls13_handshake_payloads() {
             match (hm.0.handshake_type(), l) {
                 (HandshakeType::ClientHello, 41)
                 | (HandshakeType::ServerHello, 38)
-                | (HandshakeType::ServerKeyExchange, _)
-                | (HandshakeType::ClientKeyExchange, _)
                 | (HandshakeType::Finished, _)
                 | (HandshakeType::Unknown(_), _) => continue,
                 _ => {}
@@ -706,37 +631,36 @@ fn cannot_read_message_hash_from_network() {
 fn cannot_decode_huge_certificate() {
     let mut buf = [0u8; 65 * 1024];
     // exactly 64KB decodes fine
-    buf[0] = 0x0b;
-    buf[1] = 0x01;
-    buf[2] = 0x00;
-    buf[3] = 0x03;
-    buf[4] = 0x01;
-    buf[5] = 0x00;
-    buf[6] = 0x00;
-    buf[7] = 0x00;
-    buf[8] = 0xff;
-    buf[9] = 0xfd;
-    HandshakeMessagePayload::read_bytes(&buf[..0x10000 + 7]).unwrap();
-
-    // however 64KB + 1 byte does not
-    buf[1] = 0x01;
+    buf[0] = 0x0b; // Certificate
+    buf[1] = 0x01; // message length
     buf[2] = 0x00;
     buf[3] = 0x04;
-    buf[4] = 0x01;
-    buf[5] = 0x00;
-    buf[6] = 0x01;
+    buf[4] = 0x00; // certificate_request_context
+    buf[5] = 0x01; // certificate_list length
+    buf[6] = 0x00;
+    buf[7] = 0x00;
+    buf[8] = 0x00; // cert_data length
+    buf[9] = 0xff;
+    buf[10] = 0xfb;
+    // and an empty extensions list at the end
+    HandshakeMessagePayload::read_version(
+        &mut Reader::init(&buf[..0x10000 + 8]),
+        ProtocolVersion::TLSv1_3,
+    )
+    .unwrap();
+
+    // however 64KB + 1 byte does not
+    buf[3] = 0x05;
+    buf[7] = 0x01;
+    buf[10] = 0xfc;
     assert_eq!(
-        HandshakeMessagePayload::read_bytes(&buf[..0x10001 + 7]).unwrap_err(),
+        HandshakeMessagePayload::read_version(
+            &mut Reader::init(&buf[..0x10001 + 8]),
+            ProtocolVersion::TLSv1_3,
+        )
+        .unwrap_err(),
         InvalidMessage::CertificatePayloadTooLarge
     );
-}
-
-#[test]
-fn can_decode_server_hello_from_api_devicecheck_apple_com() {
-    let data = include_bytes!("../testdata/hello-api.devicecheck.apple.com.bin");
-    let mut r = Reader::init(data);
-    let hm = HandshakeMessagePayload::read(&mut r).unwrap();
-    println!("msg: {hm:?}");
 }
 
 #[test]
@@ -776,14 +700,10 @@ fn sample_client_hello_payload() -> ClientHelloPayload {
             )),
             cookie: Some(PayloadU16::new(vec![1, 2, 3])),
             signature_schemes: Some(vec![SignatureScheme::ECDSA_NISTP256_SHA256]),
-            session_ticket: Some(ClientSessionTicket::Request),
             ec_point_formats: Some(SupportedEcPointFormats::default()),
             named_groups: Some(vec![NamedGroup::X25519]),
             protocols: Some(vec![ProtocolName::from(vec![0])]),
-            supported_versions: Some(SupportedProtocolVersions {
-                tls13: true,
-                ..Default::default()
-            }),
+            supported_versions: Some(SupportedProtocolVersions { tls13: true }),
             key_shares: Some(vec![KeyShareEntry::new(NamedGroup::X25519, &[1, 2, 3][..])]),
             preshared_key_modes: Some(PskKeyExchangeModes {
                 psk_dhe: true,
@@ -806,6 +726,7 @@ fn sample_client_hello_payload() -> ClientHelloPayload {
             transport_parameters: Some(Payload::new(vec![1, 2, 3])),
             early_data_request: Some(()),
             certificate_compression_algorithms: Some(vec![CertificateCompressionAlgorithm::Brotli]),
+            trust_anchors: Some(vec![TrustAnchorId::new(vec![1, 2, 3]).unwrap()]),
             encrypted_client_hello: Some(EncryptedClientHello::Inner),
             encrypted_client_hello_outer: Some(vec![ExtensionType::SCT]),
             ..Default::default()
@@ -840,64 +761,14 @@ fn sample_server_hello_payload() -> ServerHelloPayload {
             transport_parameters_draft: None,
             client_certificate_type: Some(CertificateType::RawPublicKey),
             server_certificate_type: Some(CertificateType::RawPublicKey),
+            available_trust_anchors: Some(vec![TrustAnchorId::new(vec![1, 2, 3]).unwrap()]),
             unknown_extensions: Default::default(),
         }),
     }
 }
 
-fn all_tls12_handshake_payloads() -> Vec<HandshakeMessagePayload<'static>> {
-    vec![
-        HandshakeMessagePayload(HandshakePayload::HelloRequest),
-        HandshakeMessagePayload(HandshakePayload::ClientHello(sample_client_hello_payload())),
-        HandshakeMessagePayload(HandshakePayload::ServerHello(sample_server_hello_payload())),
-        HandshakeMessagePayload(HandshakePayload::HelloRetryRequest(
-            sample_hello_retry_request(),
-        )),
-        HandshakeMessagePayload(HandshakePayload::Certificate(CertificateChain(vec![
-            CertificateDer::from(vec![1, 2, 3]),
-        ]))),
-        HandshakeMessagePayload(HandshakePayload::ServerKeyExchange(
-            sample_ecdhe_server_key_exchange_payload(),
-        )),
-        HandshakeMessagePayload(HandshakePayload::ServerKeyExchange(
-            sample_dhe_server_key_exchange_payload(),
-        )),
-        HandshakeMessagePayload(HandshakePayload::ServerKeyExchange(
-            sample_unknown_server_key_exchange_payload(),
-        )),
-        HandshakeMessagePayload(HandshakePayload::CertificateRequest(
-            sample_certificate_request_payload(),
-        )),
-        HandshakeMessagePayload(HandshakePayload::ServerHelloDone),
-        HandshakeMessagePayload(HandshakePayload::ClientKeyExchange(Payload::Borrowed(&[
-            1, 2, 3,
-        ]))),
-        HandshakeMessagePayload(HandshakePayload::NewSessionTicket(
-            sample_new_session_ticket_payload(),
-        )),
-        HandshakeMessagePayload(HandshakePayload::EncryptedExtensions(
-            sample_encrypted_extensions(),
-        )),
-        HandshakeMessagePayload(HandshakePayload::KeyUpdate(
-            KeyUpdateRequest::UpdateRequested,
-        )),
-        HandshakeMessagePayload(HandshakePayload::KeyUpdate(
-            KeyUpdateRequest::UpdateNotRequested,
-        )),
-        HandshakeMessagePayload(HandshakePayload::Finished(Payload::Borrowed(&[1, 2, 3]))),
-        HandshakeMessagePayload(HandshakePayload::CertificateStatus(
-            sample_certificate_status(),
-        )),
-        HandshakeMessagePayload(HandshakePayload::Unknown((
-            HandshakeType::Unknown(99),
-            Payload::Borrowed(&[1, 2, 3]),
-        ))),
-    ]
-}
-
 fn all_tls13_handshake_payloads() -> Vec<HandshakeMessagePayload<'static>> {
     vec![
-        HandshakeMessagePayload(HandshakePayload::HelloRequest),
         HandshakeMessagePayload(HandshakePayload::ClientHello(sample_client_hello_payload())),
         HandshakeMessagePayload(HandshakePayload::ServerHello(sample_server_hello_payload())),
         HandshakeMessagePayload(HandshakePayload::HelloRetryRequest(
@@ -909,25 +780,12 @@ fn all_tls13_handshake_payloads() -> Vec<HandshakeMessagePayload<'static>> {
         HandshakeMessagePayload(HandshakePayload::CompressedCertificate(
             sample_compressed_certificate(),
         )),
-        HandshakeMessagePayload(HandshakePayload::ServerKeyExchange(
-            sample_ecdhe_server_key_exchange_payload(),
-        )),
-        HandshakeMessagePayload(HandshakePayload::ServerKeyExchange(
-            sample_dhe_server_key_exchange_payload(),
-        )),
-        HandshakeMessagePayload(HandshakePayload::ServerKeyExchange(
-            sample_unknown_server_key_exchange_payload(),
-        )),
         HandshakeMessagePayload(HandshakePayload::CertificateRequestTls13(
             sample_certificate_request_payload_tls13(),
         )),
         HandshakeMessagePayload(HandshakePayload::CertificateVerify(
             DigitallySignedStruct::new(SignatureScheme::ECDSA_NISTP256_SHA256, vec![1, 2, 3]),
         )),
-        HandshakeMessagePayload(HandshakePayload::ServerHelloDone),
-        HandshakeMessagePayload(HandshakePayload::ClientKeyExchange(Payload::Borrowed(&[
-            1, 2, 3,
-        ]))),
         HandshakeMessagePayload(HandshakePayload::NewSessionTicketTls13(
             sample_new_session_ticket_payload_tls13(),
         )),
@@ -941,9 +799,6 @@ fn all_tls13_handshake_payloads() -> Vec<HandshakeMessagePayload<'static>> {
             KeyUpdateRequest::UpdateNotRequested,
         )),
         HandshakeMessagePayload(HandshakePayload::Finished(Payload::Borrowed(&[1, 2, 3]))),
-        HandshakeMessagePayload(HandshakePayload::CertificateStatus(
-            sample_certificate_status(),
-        )),
         HandshakeMessagePayload(HandshakePayload::Unknown((
             HandshakeType::Unknown(99),
             Payload::Borrowed(&[1, 2, 3]),
@@ -960,6 +815,7 @@ fn sample_certificate_payload_tls13() -> CertificatePayloadTls13<'static> {
                 status: Some(CertificateStatus {
                     ocsp_response: PayloadU24::from(Payload::new(vec![1, 2, 3])),
                 }),
+                matches_trust_anchor: Some(()),
             },
         }],
     }
@@ -973,42 +829,6 @@ fn sample_compressed_certificate() -> CompressedCertificatePayload<'static> {
     }
 }
 
-fn sample_ecdhe_server_key_exchange_payload() -> ServerKeyExchangePayload {
-    ServerKeyExchangePayload::Known(ServerKeyExchange {
-        params: ServerKeyExchangeParams::Ecdh(ServerEcdhParams {
-            curve_params: EcParameters {
-                curve_type: ECCurveType::NamedCurve,
-                named_group: NamedGroup::X25519,
-            },
-            public: PayloadU8::new(vec![1, 2, 3]),
-        }),
-        dss: DigitallySignedStruct::new(SignatureScheme::RSA_PSS_SHA256, vec![1, 2, 3]),
-    })
-}
-
-fn sample_dhe_server_key_exchange_payload() -> ServerKeyExchangePayload {
-    ServerKeyExchangePayload::Known(ServerKeyExchange {
-        params: ServerKeyExchangeParams::Dh(ServerDhParams {
-            dh_p: PayloadU16::new(vec![1, 2, 3]),
-            dh_g: PayloadU16::new(vec![2]),
-            dh_Ys: PayloadU16::new(vec![1, 2]),
-        }),
-        dss: DigitallySignedStruct::new(SignatureScheme::RSA_PSS_SHA256, vec![1, 2, 3]),
-    })
-}
-
-fn sample_unknown_server_key_exchange_payload() -> ServerKeyExchangePayload {
-    ServerKeyExchangePayload::Unknown(Payload::Borrowed(&[1, 2, 3]))
-}
-
-fn sample_certificate_request_payload() -> CertificateRequestPayload {
-    CertificateRequestPayload {
-        certtypes: vec![ClientCertificateType::RSASign],
-        sigschemes: vec![SignatureScheme::ECDSA_NISTP256_SHA256],
-        canames: vec![DistinguishedName::from(vec![1, 2, 3])],
-    }
-}
-
 fn sample_certificate_request_payload_tls13() -> CertificateRequestPayloadTls13 {
     CertificateRequestPayloadTls13 {
         context: PayloadU8::new(vec![1, 2, 3]),
@@ -1017,13 +837,6 @@ fn sample_certificate_request_payload_tls13() -> CertificateRequestPayloadTls13 
             authority_names: Some(vec![DistinguishedName::from(vec![1, 2, 3])]),
             certificate_compression_algorithms: Some(vec![CertificateCompressionAlgorithm::Zlib]),
         },
-    }
-}
-
-fn sample_new_session_ticket_payload() -> NewSessionTicketPayload {
-    NewSessionTicketPayload {
-        lifetime_hint: 1234,
-        ticket: Arc::new(PayloadU16::new(vec![1, 2, 3])),
     }
 }
 
@@ -1041,10 +854,4 @@ fn sample_new_session_ticket_payload_tls13() -> NewSessionTicketPayloadTls13 {
 
 fn sample_encrypted_extensions() -> Box<ServerExtensions<'static>> {
     sample_server_hello_payload().extensions
-}
-
-fn sample_certificate_status() -> CertificateStatus<'static> {
-    CertificateStatus {
-        ocsp_response: PayloadU24::from(Payload::new(vec![1, 2, 3])),
-    }
 }

@@ -1,9 +1,9 @@
 
 use super::ServerConnectionData;
 use crate::common_state::Context;
-use crate::enums::{CipherSuite, SignatureScheme};
+use crate::enums::{AlertDescription, CipherSuite, ContentType, SignatureScheme};
 use crate::msgs::base::PayloadU16;
-use crate::msgs::enums::{Compression, NamedGroup};
+use crate::msgs::enums::{AlertLevel, Compression, NamedGroup};
 use crate::msgs::handshake::{
     ClientExtensions, ClientHelloPayload, HandshakeMessagePayload, HandshakePayload, KeyShareEntry,
     Random, ServerNamePayload, SessionId, SupportedProtocolVersions,
@@ -64,10 +64,7 @@ mod tests {
     use crate::crypto::aws_lc_rs as provider;
 
     use super::*;
-    use crate::common_state::KxState;
-    use crate::crypto::{
-        ActiveKeyExchange, CryptoProvider, KeyExchangeAlgorithm, SupportedKxGroup,
-    };
+    use crate::crypto::CryptoProvider;
     use crate::enums::CertificateType;
     use crate::msgs::codec::{Codec, Reader};
     use crate::msgs::handshake::{
@@ -81,129 +78,91 @@ mod tests {
     use crate::sign::CertifiedKey;
     use std::sync::Arc;
     use crate::tls13::key_schedule::KeyScheduleEarly;
-    use crate::{
-        CipherSuiteCommon, SupportedCipherSuite, Tls12CipherSuite, Tls13CipherSuite, version,
-    };
+    use crate::{CipherSuiteCommon, SupportedCipherSuite, Tls13CipherSuite, version};
 
-    #[cfg(feature = "tls12")]
+    /// RFC 8446 section 4.2.1: a server that does not support any version the client offers
+    /// aborts the handshake with a "protocol_version" alert.
     #[test]
-    fn test_server_rejects_no_extended_master_secret_extension_when_require_ems_or_fips() {
-        let provider = provider::default_provider();
-        let mut config = ServerConfig::builder_with_provider(provider.into())
-            .with_protocol_versions(&[&version::TLS12])
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(server_cert(), server_key())
-            .unwrap();
+    fn server_refuses_clients_that_do_not_offer_tls13() {
+        // control: the same hello, with TLS 1.3 offered, is answered.
+        let (result, sent) = answer_to_client_hello(&encode(minimal_client_hello()));
+        assert_eq!(result, Ok(()));
+        assert_eq!(sent[0], u8::from(ContentType::Handshake));
 
-        if config.provider.fips() {
-            assert!(config.require_ems);
-        } else {
-            config.require_ems = true;
+        // an offer of TLS 1.2 in the "supported_versions" extension
+        const ONLY_TLS13: &[u8] = b"\x00\x2b\x00\x03\x02\x03\x04";
+        const ONLY_TLS12: &[u8] = b"\x00\x2b\x00\x03\x02\x03\x03";
+        let mut only_tls12 = encode(minimal_client_hello());
+        let position = only_tls12
+            .windows(ONLY_TLS13.len())
+            .position(|window| window == ONLY_TLS13)
+            .unwrap();
+        only_tls12[position..][..ONLY_TLS12.len()].copy_from_slice(ONLY_TLS12);
+        assert_refused_for_version(&only_tls12, PeerIncompatible::Tls12NotOfferedOrEnabled);
+
+        // TLS 1.2, and TLS 1.1, clients that do not know this extension
+        for (version, reason) in [
+            (
+                ProtocolVersion::TLSv1_2,
+                PeerIncompatible::SupportedVersionsExtensionRequired,
+            ),
+            (ProtocolVersion::TLSv1_1, PeerIncompatible::Tls12NotOffered),
+        ] {
+            let mut hello = minimal_client_hello();
+            hello.client_version = version;
+            hello.extensions.supported_versions = None;
+            assert_refused_for_version(&encode(hello), reason);
         }
-        let mut conn = ServerConnection::new(config.into()).unwrap();
+    }
 
-        let mut ch = minimal_client_hello();
-        ch.extensions
-            .extended_master_secret_request
-            .take();
-        let ch = Message {
-            version: ProtocolVersion::TLSv1_3,
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ClientHello(ch),
-            )),
-        };
-        conn.read_tls(&mut ch.into_wire_bytes().as_slice())
-            .unwrap();
-
+    fn assert_refused_for_version(hello: &[u8], reason: PeerIncompatible) {
+        let (result, sent) = answer_to_client_hello(hello);
+        assert_eq!(result, Err(reason.into()));
         assert_eq!(
-            conn.process_new_packets(),
-            Err(Error::PeerIncompatible(
-                PeerIncompatible::ExtendedMasterSecretExtensionRequired
-            ))
+            sent,
+            [
+                u8::from(ContentType::Alert),
+                0x03,
+                0x03,
+                0x00,
+                0x02,
+                u8::from(AlertLevel::Fatal),
+                u8::from(AlertDescription::ProtocolVersion),
+            ]
         );
     }
 
-    #[cfg(feature = "tls12")]
-    #[test]
-    fn server_picks_ffdhe_group_when_clienthello_has_no_ffdhe_group_in_groups_ext() {
-        let config = ServerConfig::builder_with_provider(ffdhe_provider().into())
-            .with_protocol_versions(&[&version::TLS12])
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(server_cert(), server_key())
-            .unwrap();
-
-        let mut ch = minimal_client_hello();
-        ch.cipher_suites
-            .push(TLS_DHE_RSA_WITH_AES_128_GCM_SHA256.suite());
-
-        server_chooses_ffdhe_group_for_client_hello(
-            ServerConnection::new(config.into()).unwrap(),
-            ch,
-        );
-    }
-
-    #[cfg(feature = "tls12")]
-    #[test]
-    fn server_picks_ffdhe_group_when_clienthello_has_no_groups_ext() {
-        let config = ServerConfig::builder_with_provider(ffdhe_provider().into())
-            .with_protocol_versions(&[&version::TLS12])
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(server_cert(), server_key())
-            .unwrap();
-
-        let mut ch = minimal_client_hello();
-        ch.cipher_suites
-            .push(TLS_DHE_RSA_WITH_AES_128_GCM_SHA256.suite());
-        ch.extensions.named_groups.take();
-
-        server_chooses_ffdhe_group_for_client_hello(
-            ServerConnection::new(config.into()).unwrap(),
-            ch,
-        );
-    }
-
-    #[cfg(feature = "tls12")]
-    #[test]
-    fn server_accepts_client_with_no_ecpoints_extension_and_only_ffdhe_cipher_suites() {
-        let config = ServerConfig::builder_with_provider(ffdhe_provider().into())
-            .with_protocol_versions(&[&version::TLS12])
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(server_cert(), server_key())
-            .unwrap();
-
-        let mut ch = minimal_client_hello();
-        ch.cipher_suites
-            .push(TLS_DHE_RSA_WITH_AES_128_GCM_SHA256.suite());
-        ch.extensions.ec_point_formats.take();
-
-        server_chooses_ffdhe_group_for_client_hello(
-            ServerConnection::new(config.into()).unwrap(),
-            ch,
-        );
-    }
-
-    fn server_chooses_ffdhe_group_for_client_hello(
-        mut conn: ServerConnection,
-        client_hello: ClientHelloPayload,
-    ) {
-        let ch = Message {
-            version: ProtocolVersion::TLSv1_3,
+    fn encode(hello: ClientHelloPayload) -> Vec<u8> {
+        Message {
+            version: ProtocolVersion::TLSv1_2,
             payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ClientHello(client_hello),
+                HandshakePayload::ClientHello(hello),
             )),
-        };
-        conn.read_tls(&mut ch.into_wire_bytes().as_slice())
-            .unwrap();
-        conn.process_new_packets().unwrap();
+        }
+        .into_wire_bytes()
+    }
 
-        let KxState::Start(skxg) = &conn.kx_state else {
-            panic!("unexpected kx_state");
+    /// The outcome of a `ClientHello`, and the bytes the server sends in reply.
+    fn answer_to_client_hello(mut hello: &[u8]) -> (Result<(), Error>, Vec<u8>) {
+        let provider = CryptoProvider {
+            kx_groups: vec![provider::kx_group::X25519],
+            ..provider::default_provider()
         };
-        assert_eq!(skxg.name(), FAKE_FFDHE_GROUP.name());
+        let config = ServerConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(server_cert(), server_key())
+            .unwrap();
+        let mut conn = ServerConnection::new(config.into()).unwrap();
+        conn.read_tls(&mut hello).unwrap();
+        let result = conn.process_new_packets().map(|_| ());
+
+        let mut sent = Vec::new();
+        while conn.wants_write() {
+            conn.write_tls(&mut sent).unwrap();
+        }
+        (result, sent)
     }
 
     #[test]
@@ -384,10 +343,7 @@ mod tests {
         config.max_early_data_size = 1024;
 
         let SupportedCipherSuite::Tls13(suite) =
-            provider::cipher_suite::TLS13_AES_128_GCM_SHA256
-        else {
-            unreachable!();
-        };
+            provider::cipher_suite::TLS13_AES_128_GCM_SHA256;
 
         let secret = [0x42u8; 32];
         let ticket = b"resumable ticket";
@@ -478,7 +434,6 @@ mod tests {
                 },
                 ..**provider
             },
-            _ => unreachable!(),
         };
 
     fn server_config_for_rpk() -> ServerConfig {
@@ -511,76 +466,18 @@ mod tests {
 
     fn server_key() -> PrivateKeyDer<'static> {
         PrivateKeyDer::from_pem_reader(
-            &mut include_bytes!("../../../test-ca/rsa-2048/end.key").as_slice(),
+            &mut include_bytes!("../testdata/test-ca/rsa-2048/end.key").as_slice(),
         )
         .unwrap()
     }
 
     fn server_cert() -> Vec<CertificateDer<'static>> {
         vec![
-            CertificateDer::from(&include_bytes!("../../../test-ca/rsa-2048/end.der")[..]),
-            CertificateDer::from(&include_bytes!("../../../test-ca/rsa-2048/inter.der")[..]),
+            CertificateDer::from(&include_bytes!("../testdata/test-ca/rsa-2048/end.der")[..]),
+            CertificateDer::from(&include_bytes!("../testdata/test-ca/rsa-2048/inter.der")[..]),
         ]
     }
 
-    fn ffdhe_provider() -> CryptoProvider {
-        CryptoProvider {
-            kx_groups: vec![FAKE_FFDHE_GROUP],
-            cipher_suites: vec![TLS_DHE_RSA_WITH_AES_128_GCM_SHA256],
-            ..provider::default_provider()
-        }
-    }
-
-    static FAKE_FFDHE_GROUP: &'static dyn SupportedKxGroup = &FakeFfdheGroup;
-
-    #[derive(Debug)]
-    struct FakeFfdheGroup;
-
-    impl SupportedKxGroup for FakeFfdheGroup {
-        fn name(&self) -> NamedGroup {
-            NamedGroup::FFDHE2048
-        }
-
-        fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-            Ok(Box::new(ActiveFakeFfdhe))
-        }
-    }
-
-    #[derive(Debug)]
-    struct ActiveFakeFfdhe;
-
-    impl ActiveKeyExchange for ActiveFakeFfdhe {
-        fn complete(
-            self: Box<Self>,
-            _peer_pub_key: &[u8],
-        ) -> Result<crate::crypto::SharedSecret, Error> {
-            todo!()
-        }
-
-        fn pub_key(&self) -> &[u8] {
-            b"ActiveFakeFfdhe pub key"
-        }
-
-        fn group(&self) -> NamedGroup {
-            NamedGroup::FFDHE2048
-        }
-    }
-
-    static TLS_DHE_RSA_WITH_AES_128_GCM_SHA256: SupportedCipherSuite =
-        SupportedCipherSuite::Tls12(&TLS12_DHE_RSA_WITH_AES_128_GCM_SHA256);
-
-    static TLS12_DHE_RSA_WITH_AES_128_GCM_SHA256: Tls12CipherSuite =
-        match &provider::cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 {
-            SupportedCipherSuite::Tls12(provider) => Tls12CipherSuite {
-                common: CipherSuiteCommon {
-                    suite: CipherSuite::TLS_DHE_RSA_WITH_AES_128_GCM_SHA256,
-                    ..provider.common
-                },
-                kx: KeyExchangeAlgorithm::DHE,
-                ..**provider
-            },
-            _ => unreachable!(),
-        };
 }
 
 fn minimal_client_hello() -> ClientHelloPayload {
@@ -596,10 +493,7 @@ fn minimal_client_hello() -> ClientHelloPayload {
         extensions: Box::new(ClientExtensions {
             signature_schemes: Some(vec![SignatureScheme::RSA_PSS_SHA256]),
             named_groups: Some(vec![NamedGroup::X25519, NamedGroup::secp256r1]),
-            supported_versions: Some(SupportedProtocolVersions {
-                tls12: true,
-                tls13: true,
-            }),
+            supported_versions: Some(SupportedProtocolVersions { tls13: true }),
             key_shares: Some(vec![KeyShareEntry {
                 group: NamedGroup::X25519,
                 payload: PayloadU16::new(vec![0xab; 32]),

@@ -222,8 +222,6 @@ mod limited_cache;
 mod rand;
 mod record_layer;
 mod stream;
-#[cfg(feature = "tls12")]
-mod tls12;
 mod tls13;
 mod vecbuf;
 mod verify;
@@ -334,15 +332,12 @@ pub use crate::error::{
 pub use crate::key_log::{KeyLog, NoKeyLog};
 pub use crate::key_log_file::KeyLogFile;
 pub use crate::msgs::enums::NamedGroup;
-pub use crate::msgs::ffdhe_groups;
 pub use crate::msgs::handshake::{DistinguishedName, TrustAnchorId};
 pub use crate::stream::{Stream, StreamOwned};
 pub use crate::suites::{
     CipherSuiteCommon, ConnectionTrafficSecrets, ExtractedSecrets, SupportedCipherSuite,
 };
 pub use crate::ticketer::TicketRotator;
-#[cfg(feature = "tls12")]
-pub use crate::tls12::Tls12CipherSuite;
 pub use crate::tls13::Tls13CipherSuite;
 pub use crate::verify::DigitallySignedStruct;
 pub use crate::versions::{ALL_VERSIONS, DEFAULT_VERSIONS, SupportedProtocolVersion};
@@ -358,15 +353,13 @@ pub mod client {
     mod hs;
     #[cfg(test)]
     mod test;
-    #[cfg(feature = "tls12")]
-    mod tls12;
     mod tls13;
 
     pub use builder::WantsClientCert;
     pub use client_conn::{
         ClientConfig, ClientConnectionData, ClientSessionStore, EarlyDataError, KeyShareSelection,
         KeyShareSelector, PostQuantumAndClassical, ResolvesClientCert, Resumption,
-        ServerTrustAnchors, TicketRequest, Tls12Resumption, UnbufferedClientConnection,
+        ServerTrustAnchors, TicketRequest, UnbufferedClientConnection,
     };
     pub use client_conn::{ClientConnection, WriteEarlyData};
     pub use ech::{EchConfig, EchGreaseConfig, EchMode, EchStatus};
@@ -380,7 +373,7 @@ pub mod client {
         pub use crate::verify::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     }
 
-    pub use crate::msgs::persist::{Tls12ClientSessionValue, Tls13ClientSessionValue};
+    pub use crate::msgs::persist::Tls13ClientSessionValue;
     pub use crate::webpki::{
         ServerCertVerifierBuilder, VerifierBuilderError, WebPkiServerVerifier,
         verify_server_cert_signed_by_trust_anchor, verify_server_name,
@@ -399,8 +392,6 @@ pub mod server {
     mod server_conn;
     #[cfg(test)]
     mod test;
-    #[cfg(feature = "tls12")]
-    mod tls12;
     mod tls13;
 
     pub use builder::WantsServerCert;
@@ -432,8 +423,6 @@ pub use server::ServerConnection;
 ///
 /// ALL_VERSIONS is a provided as an array of all of these values.
 pub mod version {
-    #[cfg(feature = "tls12")]
-    pub use crate::versions::TLS12;
     pub use crate::versions::TLS13;
 }
 

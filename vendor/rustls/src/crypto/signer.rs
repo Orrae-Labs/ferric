@@ -107,10 +107,6 @@ impl ResolvesClientCert for SingleCertAndKey {
     ) -> Option<Arc<CertifiedKey>> {
         Some(self.0.clone())
     }
-
-    fn has_certs(&self) -> bool {
-        true
-    }
 }
 
 impl ResolvesServerCert for SingleCertAndKey {

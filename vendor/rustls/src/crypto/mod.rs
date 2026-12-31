@@ -3,10 +3,7 @@ use core::fmt::Debug;
 use pki_types::PrivateKeyDer;
 use zeroize::Zeroize;
 
-#[cfg(all(doc, feature = "tls12"))]
-use crate::Tls12CipherSuite;
 use crate::enums::CipherSuite;
-use crate::msgs::ffdhe_groups::FfdheGroup;
 use crate::sign::SigningKey;
 use std::sync::Arc;
 pub use crate::webpki::{
@@ -17,9 +14,7 @@ pub use crate::webpki::{
 use crate::{
     ClientConfig, ConfigBuilder, ServerConfig, Tls13CipherSuite, client, crypto, server, sign,
 };
-use crate::{
-    Error, NamedGroup, ProtocolVersion, SupportedCipherSuite, SupportedProtocolVersion, quic,
-};
+use crate::{Error, NamedGroup, SupportedCipherSuite, quic};
 
 /// aws-lc-rs-based CryptoProvider.
 pub mod aws_lc_rs;
@@ -33,10 +28,6 @@ pub mod hash;
 /// HMAC interfaces.
 pub mod hmac;
 
-#[cfg(feature = "tls12")]
-/// Cryptography specific to TLS1.2.
-pub mod tls12;
-
 /// Cryptography specific to TLS1.3.
 pub mod tls13;
 
@@ -47,7 +38,6 @@ pub mod hpke;
 // avoid having two import paths to the same types.
 pub(crate) mod signer;
 
-pub use crate::msgs::handshake::KeyExchangeAlgorithm;
 pub use crate::rand::GetRandomFailed;
 pub use crate::suites::CipherSuiteCommon;
 
@@ -133,8 +123,7 @@ pub use crate::suites::CipherSuiteCommon;
 /// The elements are documented separately:
 ///
 /// - **Random** - see [`crypto::SecureRandom::fill()`].
-/// - **Cipher suites** - see [`SupportedCipherSuite`], [`Tls12CipherSuite`], and
-///   [`Tls13CipherSuite`].
+/// - **Cipher suites** - see [`SupportedCipherSuite`] and [`Tls13CipherSuite`].
 /// - **Key exchange groups** - see [`crypto::SupportedKxGroup`].
 /// - **Signature verification algorithms** - see [`crypto::WebPkiSupportedAlgorithms`].
 /// - **Authentication key loading** - see [`crypto::KeyProvider::load_private_key()`] and
@@ -151,9 +140,6 @@ pub struct CryptoProvider {
     /// is the highest priority.
     ///
     /// The `SupportedCipherSuite` type carries both configuration and implementation.
-    ///
-    /// A valid `CryptoProvider` must ensure that all cipher suites are accompanied by at least
-    /// one matching key exchange group in [`CryptoProvider::kx_groups`].
     pub cipher_suites: Vec<SupportedCipherSuite>,
 
     /// List of supported key exchange groups, in preference order -- the
@@ -239,9 +225,7 @@ impl CryptoProvider {
     /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>).
     pub(crate) fn quic_initial(&self) -> Result<quic::Suite, Error> {
         for cs in &self.cipher_suites {
-            let SupportedCipherSuite::Tls13(cs) = cs else {
-                continue;
-            };
+            let SupportedCipherSuite::Tls13(cs) = cs;
 
             if cs.common.suite == CipherSuite::TLS13_AES_128_GCM_SHA256 {
                 if let Some(quic_suite) = cs.quic_suite() {
@@ -342,21 +326,6 @@ pub trait SupportedKxGroup: Send + Sync + Debug {
         })
     }
 
-    /// FFDHE group the `SupportedKxGroup` operates in.
-    ///
-    /// Return `None` if this group is not a FFDHE one.
-    ///
-    /// The default implementation calls `FfdheGroup::from_named_group`: this function
-    /// is extremely linker-unfriendly so it is recommended all key exchange implementers
-    /// provide this function.
-    ///
-    /// `rustls::ffdhe_groups` contains suitable values to return from this,
-    /// for example [`rustls::ffdhe_groups::FFDHE2048`][crate::ffdhe_groups::FFDHE2048].
-    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
-        #[allow(deprecated)]
-        FfdheGroup::from_named_group(self.name())
-    }
-
     /// Named group the SupportedKxGroup operates in.
     ///
     /// If the `NamedGroup` enum does not have a name for the algorithm you are implementing,
@@ -366,13 +335,6 @@ pub trait SupportedKxGroup: Send + Sync + Debug {
     /// Return `true` if this is backed by a FIPS-approved implementation.
     fn fips(&self) -> bool {
         false
-    }
-
-    /// Return `true` if this should be offered/selected with the given version.
-    ///
-    /// The default implementation returns true for all versions.
-    fn usable_for_version(&self, _version: ProtocolVersion) -> bool {
-        true
     }
 }
 
@@ -385,55 +347,13 @@ pub trait ActiveKeyExchange: Send + Sync {
     /// in a small order subgroup).
     ///
     /// If the key exchange algorithm is FFDHE, the result must be left-padded with zeros,
-    /// as required by [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446#section-7.4.1)
-    /// (see [`complete_for_tls_version()`](Self::complete_for_tls_version) for more details).
+    /// as required by [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446#section-7.4.1).
     ///
     /// The shared secret is returned as a [`SharedSecret`] which can be constructed
     /// from a `&[u8]`.
     ///
     /// This consumes and so terminates the [`ActiveKeyExchange`].
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error>;
-
-    /// Completes the key exchange for the given TLS version, given the peer's public key.
-    ///
-    /// Note that finite-field Diffie–Hellman key exchange has different requirements for the derived
-    /// shared secret in TLS 1.2 and TLS 1.3 (ECDHE key exchange is the same in TLS 1.2 and TLS 1.3):
-    ///
-    /// In TLS 1.2, the calculated secret is required to be stripped of leading zeros
-    /// [(RFC 5246)](https://www.rfc-editor.org/rfc/rfc5246#section-8.1.2).
-    ///
-    /// In TLS 1.3, the calculated secret is required to be padded with leading zeros to be the same
-    /// byte-length as the group modulus [(RFC 8446)](https://www.rfc-editor.org/rfc/rfc8446#section-7.4.1).
-    ///
-    /// The default implementation of this method delegates to [`complete()`](Self::complete) assuming it is
-    /// implemented for TLS 1.3 (i.e., for FFDHE KX, removes padding as needed). Implementers of this trait
-    /// are encouraged to just implement [`complete()`](Self::complete) assuming TLS 1.3, and let the default
-    /// implementation of this method handle TLS 1.2-specific requirements.
-    ///
-    /// This method must return an error if `peer_pub_key` is invalid: either
-    /// mis-encoded, or an invalid public key (such as, but not limited to, being
-    /// in a small order subgroup).
-    ///
-    /// The shared secret is returned as a [`SharedSecret`] which can be constructed
-    /// from a `&[u8]`.
-    ///
-    /// This consumes and so terminates the [`ActiveKeyExchange`].
-    fn complete_for_tls_version(
-        self: Box<Self>,
-        peer_pub_key: &[u8],
-        tls_version: &SupportedProtocolVersion,
-    ) -> Result<SharedSecret, Error> {
-        if tls_version.version != ProtocolVersion::TLSv1_2 {
-            return self.complete(peer_pub_key);
-        }
-
-        let group = self.group();
-        let mut complete_res = self.complete(peer_pub_key)?;
-        if group.key_exchange_algorithm() == KeyExchangeAlgorithm::DHE {
-            complete_res.strip_leading_zeros();
-        }
-        Ok(complete_res)
-    }
 
     /// For hybrid key exchanges, returns the [`NamedGroup`] and key share
     /// for the classical half of this key exchange.
@@ -483,7 +403,7 @@ pub trait ActiveKeyExchange: Send + Sync {
     /// of [`CryptoProvider::kx_groups`].  rustls follows these steps:
     ///
     /// 1. If the return value is `None`, nothing further happens.
-    /// 2. If the given [`NamedGroup`] is not usable with TLS1.3, was not also chosen by the
+    /// 2. If the given [`NamedGroup`] is not supported, was not also chosen by the
     ///    selector, or already has a key share, nothing further happens.
     /// 3. Otherwise, the given key share is also added to the `ClientHello`, instead of
     ///    starting a separate key exchange for the component group.
@@ -532,21 +452,6 @@ pub trait ActiveKeyExchange: Send + Sync {
     /// [RFC8446 section 4.2.8.1](https://www.rfc-editor.org/rfc/rfc8446#section-4.2.8.1).
     fn pub_key(&self) -> &[u8];
 
-    /// FFDHE group the `ActiveKeyExchange` is operating in.
-    ///
-    /// Return `None` if this group is not a FFDHE one.
-    ///
-    /// The default implementation calls `FfdheGroup::from_named_group`: this function
-    /// is extremely linker-unfriendly so it is recommended all key exchange implementers
-    /// provide this function.
-    ///
-    /// `rustls::ffdhe_groups` contains suitable values to return from this,
-    /// for example [`rustls::ffdhe_groups::FFDHE2048`][crate::ffdhe_groups::FFDHE2048].
-    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
-        #[allow(deprecated)]
-        FfdheGroup::from_named_group(self.group())
-    }
-
     /// Return the group being used.
     fn group(&self) -> NamedGroup;
 }
@@ -566,27 +471,12 @@ pub struct CompletedKeyExchange {
 /// The result from [`ActiveKeyExchange::complete`] or [`ActiveKeyExchange::complete_hybrid_component`].
 pub struct SharedSecret {
     buf: Vec<u8>,
-    offset: usize,
 }
 
 impl SharedSecret {
     /// Returns the shared secret as a slice of bytes.
     pub fn secret_bytes(&self) -> &[u8] {
-        &self.buf[self.offset..]
-    }
-
-    /// Removes leading zeros from `secret_bytes()` by adjusting the `offset`.
-    ///
-    /// This function does not re-allocate.
-    fn strip_leading_zeros(&mut self) {
-        let start = self
-            .secret_bytes()
-            .iter()
-            .enumerate()
-            .find(|(_i, x)| **x != 0)
-            .map(|(i, _x)| i)
-            .unwrap_or(self.secret_bytes().len());
-        self.offset += start;
+        &self.buf
     }
 }
 
@@ -600,14 +490,13 @@ impl From<&[u8]> for SharedSecret {
     fn from(source: &[u8]) -> Self {
         Self {
             buf: source.to_vec(),
-            offset: 0,
         }
     }
 }
 
 impl From<Vec<u8>> for SharedSecret {
     fn from(buf: Vec<u8>) -> Self {
-        Self { buf, offset: 0 }
+        Self { buf }
     }
 }
 
@@ -663,28 +552,4 @@ mod static_default {
     }
 
     static PROCESS_DEFAULT_PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-}
-
-#[cfg(test)]
-mod tests {
-
-    use super::SharedSecret;
-
-    #[test]
-    fn test_shared_secret_strip_leading_zeros() {
-        let test_cases = [
-            (vec![0, 1], vec![1]),
-            (vec![1], vec![1]),
-            (vec![1, 0, 2], vec![1, 0, 2]),
-            (vec![0, 0, 1, 2], vec![1, 2]),
-            (vec![0, 0, 0], vec![]),
-            (vec![], vec![]),
-        ];
-        for (buf, expected) in test_cases {
-            let mut secret = SharedSecret::from(&buf[..]);
-            assert_eq!(secret.secret_bytes(), buf);
-            secret.strip_leading_zeros();
-            assert_eq!(secret.secret_bytes(), expected);
-        }
-    }
 }

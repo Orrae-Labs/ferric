@@ -256,7 +256,7 @@ pub(crate) enum PreEncryptAction {
 
     /// A `key_update` request should be sent ASAP.
     ///
-    /// If that is not possible (for example, the connection is TLS1.2), a `close_notify`
+    /// If that is not possible (for example, the client is sending early data), a `close_notify`
     /// alert should be sent instead.
     RefreshOrClose,
 

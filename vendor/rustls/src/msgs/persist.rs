@@ -8,12 +8,8 @@ use crate::enums::{CipherSuite, ProtocolVersion};
 use crate::error::InvalidMessage;
 use crate::msgs::base::{MaybeEmpty, PayloadU8, PayloadU16};
 use crate::msgs::codec::{Codec, Reader};
-#[cfg(feature = "tls12")]
-use crate::msgs::handshake::SessionId;
 use crate::msgs::handshake::{CertificateChain, ProtocolName};
 use std::sync::{Arc, Weak};
-#[cfg(feature = "tls12")]
-use crate::tls12::Tls12CipherSuite;
 use crate::tls13::Tls13CipherSuite;
 use crate::verify::ServerCertVerifier;
 
@@ -30,11 +26,11 @@ impl<T> Retrieved<T> {
         }
     }
 
-    pub(crate) fn map<M>(&self, f: impl FnOnce(&T) -> Option<&M>) -> Option<Retrieved<&M>> {
-        Some(Retrieved {
-            value: f(&self.value)?,
+    pub(crate) fn as_ref(&self) -> Retrieved<&T> {
+        Retrieved {
+            value: &self.value,
             retrieved_at: self.retrieved_at,
-        })
+        }
     }
 }
 
@@ -166,77 +162,6 @@ impl fmt::Debug for Tls13ClientSessionValue {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Tls12ClientSessionValue {
-    #[cfg(feature = "tls12")]
-    suite: &'static Tls12CipherSuite,
-    #[cfg(feature = "tls12")]
-    pub(crate) session_id: SessionId,
-    #[cfg(feature = "tls12")]
-    extended_ms: bool,
-    #[doc(hidden)]
-    #[cfg(feature = "tls12")]
-    pub(crate) common: ClientSessionCommon,
-}
-
-#[cfg(feature = "tls12")]
-impl Tls12ClientSessionValue {
-    pub(crate) fn new(
-        suite: &'static Tls12CipherSuite,
-        session_id: SessionId,
-        ticket: Arc<PayloadU16>,
-        master_secret: &[u8],
-        server_cert_chain: CertificateChain<'static>,
-        server_cert_verifier: &Arc<dyn ServerCertVerifier>,
-        client_creds: &Arc<dyn ResolvesClientCert>,
-        time_now: UnixTime,
-        lifetime_secs: u32,
-        extended_ms: bool,
-    ) -> Self {
-        Self {
-            suite,
-            session_id,
-            extended_ms,
-            common: ClientSessionCommon::new(
-                ticket,
-                master_secret,
-                time_now,
-                lifetime_secs,
-                server_cert_chain,
-                server_cert_verifier,
-                client_creds,
-            ),
-        }
-    }
-
-    pub(crate) fn ticket(&mut self) -> Arc<PayloadU16> {
-        self.common.ticket.clone()
-    }
-
-    pub(crate) fn extended_ms(&self) -> bool {
-        self.extended_ms
-    }
-
-    pub(crate) fn suite(&self) -> &'static Tls12CipherSuite {
-        self.suite
-    }
-
-    #[doc(hidden)]
-    /// Test only: rewind epoch by `delta` seconds.
-    pub fn rewind_epoch(&mut self, delta: u32) {
-        self.common.epoch -= delta as u64;
-    }
-}
-
-#[cfg(feature = "tls12")]
-impl core::ops::Deref for Tls12ClientSessionValue {
-    type Target = ClientSessionCommon;
-
-    fn deref(&self) -> &Self::Target {
-        &self.common
-    }
-}
-
 #[derive(Clone)]
 pub struct ClientSessionCommon {
     ticket: Arc<PayloadU16>,
@@ -344,7 +269,6 @@ pub struct ServerSessionValue {
     pub(crate) version: ProtocolVersion,
     pub(crate) cipher_suite: CipherSuite,
     pub(crate) master_secret: Zeroizing<PayloadU8>,
-    pub(crate) extended_ms: bool,
     pub(crate) client_cert_chain: Option<CertificateChain<'static>>,
     pub(crate) alpn: Option<PayloadU8>,
     pub(crate) application_data: PayloadU16,
@@ -360,7 +284,6 @@ impl fmt::Debug for ServerSessionValue {
             version,
             cipher_suite,
             master_secret: _,
-            extended_ms,
             client_cert_chain,
             alpn,
             application_data,
@@ -372,7 +295,6 @@ impl fmt::Debug for ServerSessionValue {
             .field("sni", sni)
             .field("version", version)
             .field("cipher_suite", cipher_suite)
-            .field("extended_ms", extended_ms)
             .field("client_cert_chain", client_cert_chain)
             .field("alpn", alpn)
             .field("application_data", application_data)
@@ -395,7 +317,6 @@ impl Codec<'_> for ServerSessionValue {
         self.version.encode(bytes);
         self.cipher_suite.encode(bytes);
         self.master_secret.encode(bytes);
-        (u8::from(self.extended_ms)).encode(bytes);
         if let Some(chain) = &self.client_cert_chain {
             1u8.encode(bytes);
             chain.encode(bytes);
@@ -431,7 +352,6 @@ impl Codec<'_> for ServerSessionValue {
         let v = ProtocolVersion::read(r)?;
         let cs = CipherSuite::read(r)?;
         let ms = Zeroizing::new(PayloadU8::read(r)?);
-        let ems = u8::read(r)?;
         let has_ccert = u8::read(r)? == 1;
         let ccert = if has_ccert {
             Some(CertificateChain::read(r)?.into_owned())
@@ -453,7 +373,6 @@ impl Codec<'_> for ServerSessionValue {
             version: v,
             cipher_suite: cs,
             master_secret: ms,
-            extended_ms: ems == 1u8,
             client_cert_chain: ccert,
             alpn,
             application_data,
@@ -481,7 +400,6 @@ impl ServerSessionValue {
             version: v,
             cipher_suite: cs,
             master_secret: Zeroizing::new(PayloadU8::new(ms.to_vec())),
-            extended_ms: false,
             client_cert_chain,
             alpn: alpn.map(|p| PayloadU8::new(p.as_ref().to_vec())),
             application_data: PayloadU16::new(application_data),
@@ -489,11 +407,6 @@ impl ServerSessionValue {
             age_obfuscation_offset,
             freshness: None,
         }
-    }
-
-    #[cfg(feature = "tls12")]
-    pub(crate) fn set_extended_ms_used(&mut self) {
-        self.extended_ms = true;
     }
 
     pub(crate) fn set_freshness(
@@ -545,8 +458,8 @@ mod tests {
     #[test]
     fn serversessionvalue_no_sni() {
         let bytes = [
-            0x00, 0x03, 0x03, 0xc0, 0x23, 0x03, 0x01, 0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89, 0xfe, 0xed, 0xf0, 0x0d,
+            0x00, 0x03, 0x03, 0xc0, 0x23, 0x03, 0x01, 0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x12,
+            0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89, 0xfe, 0xed, 0xf0, 0x0d,
         ];
         let mut rd = Reader::init(&bytes);
         let ssv = ServerSessionValue::read(&mut rd).unwrap();
@@ -556,8 +469,8 @@ mod tests {
     #[test]
     fn serversessionvalue_with_cert() {
         let bytes = [
-            0x00, 0x03, 0x03, 0xc0, 0x23, 0x03, 0x01, 0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89, 0xfe, 0xed, 0xf0, 0x0d,
+            0x00, 0x03, 0x03, 0xc0, 0x23, 0x03, 0x01, 0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x12,
+            0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89, 0xfe, 0xed, 0xf0, 0x0d,
         ];
         let mut rd = Reader::init(&bytes);
         let ssv = ServerSessionValue::read(&mut rd).unwrap();

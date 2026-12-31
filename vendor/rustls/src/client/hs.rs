@@ -1,10 +1,5 @@
-use core::ops::Deref;
-
 use pki_types::ServerName;
 
-#[cfg(feature = "tls12")]
-use super::tls12;
-use super::{ResolvesClientCert, Tls12Resumption};
 use crate::SupportedCipherSuite;
 use crate::bs_debug;
 use crate::check::inappropriate_handshake_message;
@@ -14,18 +9,16 @@ use crate::client::ech::EchState;
 use crate::client::{ClientConfig, EchMode, EchStatus, tls13};
 use crate::common_state::{CommonState, HandshakeKind, State};
 use crate::conn::ConnectionRandoms;
-use crate::crypto::KeyExchangeAlgorithm;
 use crate::enums::{
-    AlertDescription, CertificateType, CipherSuite, ContentType, HandshakeType, ProtocolVersion,
+    AlertDescription, CertificateType, ContentType, HandshakeType, ProtocolVersion,
 };
 use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHashBuffer;
 use log::{debug, trace};
-use crate::msgs::base::Payload;
 use crate::msgs::enums::{Compression, ExtensionType};
 use crate::msgs::handshake::{
     CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
-    ClientSessionTicket, ClientTicketRequest, EncryptedClientHello, HandshakeMessagePayload,
+    ClientTicketRequest, EncryptedClientHello, HandshakeMessagePayload,
     HandshakePayload, HelloRetryRequest, ProtocolName, PskKeyExchangeModes, Random,
     ServerNamePayload, SessionId, SupportedEcPointFormats, SupportedProtocolVersions,
     TransportParameters,
@@ -34,7 +27,6 @@ use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist;
 use std::sync::Arc;
 use crate::tls13::key_schedule::KeyScheduleEarly;
-use crate::verify::ServerCertVerifier;
 
 pub(super) type NextState<'a> = Box<dyn State<ClientConnectionData> + 'a>;
 pub(super) type NextStateOrError<'a> = Result<NextState<'a>, Error>;
@@ -51,7 +43,7 @@ struct ExpectServerHello {
     //
     // If this is `None` then we do not support early data.
     early_data_key_schedule: Option<KeyScheduleEarly>,
-    key_shares: Option<tls13::KeyShares>,
+    key_shares: tls13::KeyShares,
     suite: Option<SupportedCipherSuite>,
     ech_state: Option<EchState>,
 }
@@ -63,7 +55,7 @@ struct ExpectServerHelloOrHelloRetryRequest {
 
 pub(super) struct ClientHelloInput {
     pub(super) config: Arc<ClientConfig>,
-    pub(super) resuming: Option<persist::Retrieved<ClientSessionValue>>,
+    pub(super) resuming: Option<persist::Retrieved<persist::Tls13ClientSessionValue>>,
     pub(super) random: Random,
     pub(super) sent_tls13_fake_ccs: bool,
     pub(super) hello: ClientHelloDetails,
@@ -79,39 +71,18 @@ impl ClientHelloInput {
         cx: &mut ClientContext<'_>,
         config: Arc<ClientConfig>,
     ) -> Result<Self, Error> {
-        let mut resuming = ClientSessionValue::retrieve(&server_name, &config, cx);
-        let session_id = match &mut resuming {
-            Some(_resuming) => {
-                debug!("Resuming session");
-                match &mut _resuming.value {
-                    #[cfg(feature = "tls12")]
-                    ClientSessionValue::Tls12(inner) => {
-                        // If we have a ticket, we use the sessionid as a signal that
-                        // we're  doing an abbreviated handshake.  See section 3.4 in
-                        // RFC5077.
-                        if !inner.ticket().0.is_empty() {
-                            inner.session_id = SessionId::random(config.provider.secure_random)?;
-                        }
-                        Some(inner.session_id)
-                    }
-                    _ => None,
-                }
-            }
-            _ => {
-                debug!("Not resuming any session");
-                None
-            }
-        };
+        let resuming = retrieve_session(&server_name, &config, cx);
+        if resuming.is_some() {
+            debug!("Resuming session");
+        } else {
+            debug!("Not resuming any session");
+        }
 
         // https://tools.ietf.org/html/rfc8446#appendix-D.4
         // https://tools.ietf.org/html/draft-ietf-quic-tls-34#section-8.4
-        let session_id = match session_id {
-            Some(session_id) => session_id,
-            None if cx.common.is_quic() => SessionId::empty(),
-            None if !config.supports_version(ProtocolVersion::TLSv1_3, cx.common.protocol) => {
-                SessionId::empty()
-            }
-            None => SessionId::random(config.provider.secure_random)?,
+        let session_id = match cx.common.is_quic() {
+            true => SessionId::empty(),
+            false => SessionId::random(config.provider.secure_random)?,
         };
 
         let hello = ClientHelloDetails::new(
@@ -139,20 +110,8 @@ impl ClientHelloInput {
         extra_exts: ClientExtensionsInput<'static>,
         cx: &mut ClientContext<'_>,
     ) -> NextStateOrError<'static> {
-        let mut transcript_buffer = HandshakeHashBuffer::new();
-        if self
-            .config
-            .client_auth_cert_resolver
-            .has_certs()
-        {
-            transcript_buffer.set_client_auth_enabled();
-        }
-
-        let key_shares = if self.config.needs_key_share() {
-            Some(tls13::KeyShares::initial(&self.server_name, &self.config)?)
-        } else {
-            None
-        };
+        let transcript_buffer = HandshakeHashBuffer::new();
+        let key_shares = tls13::KeyShares::initial(&self.server_name, &self.config)?;
 
         let ech_state = match self.config.ech_mode.as_ref() {
             Some(EchMode::Enable(ech_config)) => {
@@ -182,7 +141,7 @@ impl ClientHelloInput {
 fn emit_client_hello_for_retry(
     mut transcript_buffer: HandshakeHashBuffer,
     retryreq: Option<&HelloRetryRequest>,
-    key_shares: Option<tls13::KeyShares>,
+    key_shares: tls13::KeyShares,
     extra_exts: ClientExtensionsInput<'static>,
     suite: Option<SupportedCipherSuite>,
     mut input: ClientHelloInput,
@@ -190,31 +149,16 @@ fn emit_client_hello_for_retry(
     mut ech_state: Option<EchState>,
 ) -> NextStateOrError<'static> {
     let config = &input.config;
-    // Defense in depth: the ECH state should be None if ECH is disabled based on config
-    // builder semantics.
-    let forbids_tls12 = cx.common.is_quic() || ech_state.is_some();
-
-    let supported_versions = SupportedProtocolVersions {
-        tls12: config.supports_version(ProtocolVersion::TLSv1_2, cx.common.protocol)
-            && !forbids_tls12,
-        tls13: config.supports_version(ProtocolVersion::TLSv1_3, cx.common.protocol),
-    };
-
-    // should be unreachable thanks to config builder
-    assert!(supported_versions.any(|_| true));
-
     let mut exts = Box::new(ClientExtensions {
-        // offer groups which are usable for any offered version
         named_groups: Some(
             config
                 .provider
                 .kx_groups
                 .iter()
-                .filter(|skxg| supported_versions.any(|v| skxg.usable_for_version(v)))
                 .map(|skxg| skxg.name())
                 .collect(),
         ),
-        supported_versions: Some(supported_versions),
+        supported_versions: Some(SupportedProtocolVersions { tls13: true }),
         signature_schemes: Some(
             config
                 .verifier
@@ -226,39 +170,18 @@ fn emit_client_hello_for_retry(
         ..Default::default()
     });
 
-    if !config
-        .crypto_provider()
-        .cipher_suites
-        .iter()
-        .any(|cs| cs.tls13().is_some())
-    {
-        if let Some(schemes) = &mut exts.signature_schemes {
-            schemes.retain(|scheme| scheme.algorithm().is_some());
-        }
-    }
-
     match extra_exts.transport_parameters.clone() {
         Some(TransportParameters::Quic(v)) => exts.transport_parameters = Some(v),
         Some(TransportParameters::QuicDraft(v)) => exts.transport_parameters_draft = Some(v),
         None => {}
     };
 
-    if supported_versions.tls13 {
-        if let Some(cas_extension) = config.verifier.root_hint_subjects() {
-            exts.certificate_authority_names = Some(cas_extension.to_owned());
-        }
-        exts.trust_anchors = config.trust_anchors.clone();
+    if let Some(cas_extension) = config.verifier.root_hint_subjects() {
+        exts.certificate_authority_names = Some(cas_extension.to_owned());
     }
+    exts.trust_anchors = config.trust_anchors.clone();
 
-    // Send the ECPointFormat extension only if we are proposing ECDHE
-    if config
-        .provider
-        .kx_groups
-        .iter()
-        .any(|skxg| skxg.name().key_exchange_algorithm() == KeyExchangeAlgorithm::ECDHE)
-    {
-        exts.ec_point_formats = Some(SupportedEcPointFormats::default());
-    }
+    exts.ec_point_formats = Some(SupportedEcPointFormats::default());
 
     exts.server_name = match (ech_state.as_ref(), config.enable_sni) {
         // If we have ECH state we have a "cover name" to send in the outer hello
@@ -278,44 +201,36 @@ fn emit_client_hello_for_retry(
         (None, false) => None,
     };
 
-    if let Some(key_shares) = &key_shares {
-        debug_assert!(supported_versions.tls13);
-        exts.key_shares = Some(key_shares.entries(&config.provider.kx_groups));
-    }
+    exts.key_shares = Some(key_shares.entries(&config.provider.kx_groups));
 
     if let Some(cookie) = retryreq.and_then(|hrr| hrr.cookie.as_ref()) {
         exts.cookie = Some(cookie.clone());
     }
 
-    if supported_versions.tls13 {
-        // We could support PSK_KE here too. Such connections don't
-        // have forward secrecy, and are similar to TLS1.2 resumption.
-        exts.preshared_key_modes = Some(PskKeyExchangeModes {
-            psk: false,
-            psk_dhe: true,
-        });
+    // We could support PSK_KE here too. Such connections don't
+    // have forward secrecy, and are similar to TLS1.2 resumption.
+    exts.preshared_key_modes = Some(PskKeyExchangeModes {
+        psk: false,
+        psk_dhe: true,
+    });
 
-        if let Some(ticket_req) = &config.send_ticket_request {
-            exts.ticket_request = Some(ClientTicketRequest {
-                new_session_count: ticket_req.new_session_count,
-                resumption_count: ticket_req.resumption_count,
-            });
-        }
+    if let Some(ticket_req) = &config.send_ticket_request {
+        exts.ticket_request = Some(ClientTicketRequest {
+            new_session_count: ticket_req.new_session_count,
+            resumption_count: ticket_req.resumption_count,
+        });
     }
 
-    input.hello.offered_cert_compression =
-        if supported_versions.tls13 && !config.cert_decompressors.is_empty() {
-            exts.certificate_compression_algorithms = Some(
-                config
-                    .cert_decompressors
-                    .iter()
-                    .map(|dec| dec.algorithm())
-                    .collect(),
-            );
-            true
-        } else {
-            false
-        };
+    input.hello.offered_cert_compression = !config.cert_decompressors.is_empty();
+    if input.hello.offered_cert_compression {
+        exts.certificate_compression_algorithms = Some(
+            config
+                .cert_decompressors
+                .iter()
+                .map(|dec| dec.algorithm())
+                .collect(),
+        );
+    }
 
     if config
         .client_auth_cert_resolver
@@ -347,7 +262,7 @@ fn emit_client_hello_for_retry(
     // but they also need to keep the same order as the previous ClientHello
     exts.order_seed = input.hello.extension_order_seed;
 
-    let mut cipher_suites: Vec<_> = config
+    let cipher_suites = config
         .provider
         .cipher_suites
         .iter()
@@ -356,11 +271,6 @@ fn emit_client_hello_for_retry(
             false => None,
         })
         .collect();
-
-    if supported_versions.tls12 {
-        // We don't do renegotiation at all, in fact.
-        cipher_suites.push(CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV);
-    }
 
     let mut chp_payload = ClientHelloPayload {
         client_version: ProtocolVersion::TLSv1_2,
@@ -501,7 +411,7 @@ fn emit_client_hello_for_retry(
         ech_state,
     };
 
-    Ok(if supported_versions.tls13 && retryreq.is_none() {
+    Ok(if retryreq.is_none() {
         Box::new(ExpectServerHelloOrHelloRetryRequest {
             next,
             extra_exts: extra_exts.into_owned(),
@@ -511,8 +421,7 @@ fn emit_client_hello_for_retry(
     })
 }
 
-/// Prepares `exts` and `cx` with TLS 1.2 or TLS 1.3 session
-/// resumption.
+/// Prepares `exts` and `cx` with TLS 1.3 session resumption.
 ///
 /// - `suite` is `None` if this is the initial ClientHello, or
 ///   `Some` if we're retrying in response to
@@ -520,54 +429,24 @@ fn emit_client_hello_for_retry(
 ///
 /// This function will push onto `exts` to
 ///
-/// (a) request a new ticket if we don't have one,
-/// (b) send our TLS 1.2 ticket after retrieving an 1.2 session,
-/// (c) send a request for 1.3 early data if allowed and
-/// (d) send a 1.3 preshared key if we have one.
+/// (a) send a request for 1.3 early data if allowed and
+/// (b) send a 1.3 preshared key if we have one.
 ///
 /// It returns the TLS 1.3 PSKs, if any, for further processing.
 fn prepare_resumption<'a>(
-    resuming: &'a Option<persist::Retrieved<ClientSessionValue>>,
+    resuming: &'a Option<persist::Retrieved<persist::Tls13ClientSessionValue>>,
     exts: &mut ClientExtensions<'_>,
     suite: Option<SupportedCipherSuite>,
     cx: &mut ClientContext<'_>,
     config: &ClientConfig,
 ) -> Option<persist::Retrieved<&'a persist::Tls13ClientSessionValue>> {
     // Check whether we're resuming with a non-empty ticket.
-    let resuming = match resuming {
-        Some(resuming) if !resuming.ticket().is_empty() => resuming,
-        _ => {
-            if config.supports_version(ProtocolVersion::TLSv1_2, cx.common.protocol)
-                && config.resumption.tls12_resumption == Tls12Resumption::SessionIdOrTickets
-            {
-                // If we don't have a ticket, request one.
-                exts.session_ticket = Some(ClientSessionTicket::Request);
-            }
-            return None;
-        }
-    };
+    let tls13 = resuming
+        .as_ref()
+        .filter(|resuming| !resuming.ticket().is_empty())?
+        .as_ref();
 
-    let Some(tls13) = resuming.map(|csv| csv.tls13()) else {
-        // TLS 1.2; send the ticket if we have support this protocol version
-        if config.supports_version(ProtocolVersion::TLSv1_2, cx.common.protocol)
-            && config.resumption.tls12_resumption == Tls12Resumption::SessionIdOrTickets
-        {
-            exts.session_ticket = Some(ClientSessionTicket::Offer(Payload::new(resuming.ticket())));
-        }
-        return None; // TLS 1.2, so nothing to return here
-    };
-
-    if !config.supports_version(ProtocolVersion::TLSv1_3, cx.common.protocol) {
-        return None;
-    }
-
-    // If the server selected TLS 1.2, we can't resume.
-    let suite = match suite {
-        Some(SupportedCipherSuite::Tls13(suite)) => Some(suite),
-        #[cfg(feature = "tls12")]
-        Some(SupportedCipherSuite::Tls12(_)) => return None,
-        None => None,
-    };
+    let suite = suite.map(|SupportedCipherSuite::Tls13(suite)| suite);
 
     // If the selected cipher suite can't select from the session's, we can't resume.
     if let Some(suite) = suite {
@@ -663,7 +542,6 @@ impl State<ClientConnectionData> for ExpectServerHello {
 
         use crate::ProtocolVersion::{TLSv1_2, TLSv1_3};
         let config = &self.input.config;
-        let tls13_supported = config.supports_version(TLSv1_3, cx.common.protocol);
 
         let server_version = if server_hello.legacy_version == TLSv1_2 {
             server_hello
@@ -673,36 +551,20 @@ impl State<ClientConnectionData> for ExpectServerHello {
             server_hello.legacy_version
         };
 
-        let version = match server_version {
-            TLSv1_3 if tls13_supported => TLSv1_3,
-            TLSv1_2 if config.supports_version(TLSv1_2, cx.common.protocol) => {
-                if cx.data.early_data.is_enabled() && cx.common.early_traffic {
-                    // The client must fail with a dedicated error code if the server
-                    // responds with TLS 1.2 when offering 0-RTT.
-                    return Err(PeerMisbehaved::OfferedEarlyDataWithOldProtocolVersion.into());
-                }
-
-                if server_hello.selected_version.is_some() {
-                    return Err({
-                        cx.common.send_fatal_alert(
-                            AlertDescription::IllegalParameter,
-                            PeerMisbehaved::SelectedTls12UsingTls13VersionExtension,
-                        )
-                    });
-                }
-
-                TLSv1_2
-            }
+        match server_version {
+            TLSv1_3 => {}
+            // RFC 8446 section 4.2.1: a version we did not offer is refused.  That makes it
+            // unnecessary to look for the downgrade sentinels of section 4.1.3 in the random.
             _ => {
                 let reason = match server_version {
-                    TLSv1_2 | TLSv1_3 => PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
+                    TLSv1_2 => PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
                     _ => PeerIncompatible::ServerDoesNotSupportTls12Or13,
                 };
                 return Err(cx
                     .common
                     .send_fatal_alert(AlertDescription::ProtocolVersion, reason));
             }
-        };
+        }
 
         if server_hello.compression_method != Compression::Null {
             return Err({
@@ -713,11 +575,10 @@ impl State<ClientConnectionData> for ExpectServerHello {
             });
         }
 
-        let allowed_unsolicited = [ExtensionType::RenegotiationInfo];
         if self
             .input
             .hello
-            .server_sent_unsolicited_extensions(server_hello, &allowed_unsolicited)
+            .server_sent_unsolicited_extensions(server_hello, &[])
         {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::UnsupportedExtension,
@@ -725,31 +586,7 @@ impl State<ClientConnectionData> for ExpectServerHello {
             ));
         }
 
-        cx.common.negotiated_version = Some(version);
-
-        // Extract ALPN protocol
-        if !cx.common.is_tls13() {
-            process_alpn_protocol(
-                cx.common,
-                &self.input.hello.alpn_protocols,
-                server_hello
-                    .selected_protocol
-                    .as_ref()
-                    .map(|s| s.as_ref()),
-                self.input.config.check_selected_alpn,
-            )?;
-        }
-
-        // If ECPointFormats extension is supplied by the server, it must contain
-        // Uncompressed.  But it's allowed to be omitted.
-        if let Some(point_fmts) = &server_hello.ec_point_formats {
-            if !point_fmts.uncompressed {
-                return Err(cx.common.send_fatal_alert(
-                    AlertDescription::HandshakeFailure,
-                    PeerMisbehaved::ServerHelloMustOfferUncompressedEcPoints,
-                ));
-            }
-        }
+        cx.common.negotiated_version = Some(TLSv1_3);
 
         let Some(Some(suite)) = self
             .input
@@ -763,15 +600,6 @@ impl State<ClientConnectionData> for ExpectServerHello {
                 PeerMisbehaved::SelectedUnofferedCipherSuite,
             ));
         };
-
-        if version != suite.version().version {
-            return Err({
-                cx.common.send_fatal_alert(
-                    AlertDescription::IllegalParameter,
-                    PeerMisbehaved::SelectedUnusableCipherSuiteForVersion,
-                )
-            });
-        }
 
         match self.suite {
             Some(prev_suite) if prev_suite != suite => {
@@ -798,27 +626,19 @@ impl State<ClientConnectionData> for ExpectServerHello {
         let randoms = ConnectionRandoms::new(self.input.random, server_hello.random);
         // For TLS1.3, start message encryption using
         // handshake_traffic_secret.
-        match suite {
-            SupportedCipherSuite::Tls13(suite) => tls13::handle_server_hello(
-                cx,
-                server_hello,
-                randoms,
-                suite,
-                transcript,
-                self.early_data_key_schedule,
-                self.key_shares,
-                &m,
-                self.ech_state,
-                self.input,
-            ),
-            #[cfg(feature = "tls12")]
-            SupportedCipherSuite::Tls12(suite) => tls12::CompleteServerHelloHandling {
-                randoms,
-                transcript,
-                input: self.input,
-            }
-            .handle_server_hello(cx, suite, server_hello, tls13_supported),
-        }
+        let SupportedCipherSuite::Tls13(suite) = suite;
+        tls13::handle_server_hello(
+            cx,
+            server_hello,
+            randoms,
+            suite,
+            transcript,
+            self.early_data_key_schedule,
+            self.key_shares,
+            &m,
+            self.ech_state,
+            self.input,
+        )
     }
 
     fn into_owned(self: Box<Self>) -> NextState<'static> {
@@ -853,8 +673,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
             if self
                 .next
                 .key_shares
-                .as_ref()
-                .is_some_and(|shares| shares.offers(req_group))
+                .offers(req_group)
             {
                 return Err({
                     cx.common.send_fatal_alert(
@@ -950,9 +769,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
 
         // If we offered ECH, we need to confirm that the server accepted it.
         if let Some(ech_state) = self.next.ech_state.as_mut() {
-            let Some(tls13_cs) = cs.tls13() else {
-                unreachable!("ECH state should only be set when TLS 1.3 was negotiated")
-            };
+            let SupportedCipherSuite::Tls13(tls13_cs) = cs;
 
             if !ech_state.confirm_hrr_acceptance(hrr, tls13_cs, cx.common)? {
                 // If the server did not confirm, then note the new ECH status but
@@ -983,14 +800,14 @@ impl ExpectServerHelloOrHelloRetryRequest {
 
         let key_shares = match hrr.key_share {
             Some(group) => {
-                let Some(skxg) = config.find_kx_group(group, ProtocolVersion::TLSv1_3) else {
+                let Some(skxg) = config.find_kx_group(group) else {
                     return Err(cx.common.send_fatal_alert(
                         AlertDescription::IllegalParameter,
                         PeerMisbehaved::IllegalHelloRetryRequestWithUnofferedNamedGroup,
                     ));
                 };
 
-                Some(tls13::KeyShares::single(skxg)?)
+                tls13::KeyShares::single(skxg)?
             }
             None => self.next.key_shares,
         };
@@ -1062,104 +879,39 @@ fn process_cert_type_extension(
     }
 }
 
-pub(super) enum ClientSessionValue {
-    Tls13(persist::Tls13ClientSessionValue),
-    #[cfg(feature = "tls12")]
-    Tls12(persist::Tls12ClientSessionValue),
-}
+/// Takes a session for `server_name` which `config` can still use.
+fn retrieve_session(
+    server_name: &ServerName<'static>,
+    config: &ClientConfig,
+    cx: &mut ClientContext<'_>,
+) -> Option<persist::Retrieved<persist::Tls13ClientSessionValue>> {
+    let found = config
+        .resumption
+        .store
+        .take_tls13_ticket(server_name)
+        .filter(|resuming| {
+            resuming.compatible_config(&config.verifier, &config.client_auth_cert_resolver)
+        })
+        .and_then(|resuming| {
+            let now = config
+                .current_time()
+                .map_err(|err| debug!("Could not get current time: {err}"))
+                .ok()?;
 
-impl ClientSessionValue {
-    fn retrieve(
-        server_name: &ServerName<'static>,
-        config: &ClientConfig,
-        cx: &mut ClientContext<'_>,
-    ) -> Option<persist::Retrieved<Self>> {
-        let found = config
-            .resumption
-            .store
-            .take_tls13_ticket(server_name)
-            .map(ClientSessionValue::Tls13)
-            .or_else(|| {
-                #[cfg(feature = "tls12")]
-                {
-                    config
-                        .resumption
-                        .store
-                        .tls12_session(server_name)
-                        .map(ClientSessionValue::Tls12)
-                }
-
-                #[cfg(not(feature = "tls12"))]
-                None
-            })
-            .and_then(|resuming| {
-                resuming.compatible_config(&config.verifier, &config.client_auth_cert_resolver)
-            })
-            .and_then(|resuming| {
-                let now = config
-                    .current_time()
-                    .map_err(|_err| debug!("Could not get current time: {_err}"))
-                    .ok()?;
-
-                let retrieved = persist::Retrieved::new(resuming, now);
-                match retrieved.has_expired() {
-                    false => Some(retrieved),
-                    true => None,
-                }
-            })
-            .or_else(|| {
-                debug!("No cached session for {server_name:?}");
-                None
-            });
-
-        if let Some(resuming) = &found {
-            if cx.common.is_quic() {
-                cx.common.quic.params = resuming
-                    .tls13()
-                    .map(|v| v.quic_params());
+            let retrieved = persist::Retrieved::new(resuming, now);
+            match retrieved.has_expired() {
+                false => Some(retrieved),
+                true => None,
             }
+        });
+
+    match &found {
+        Some(resuming) if cx.common.is_quic() => {
+            cx.common.quic.params = Some(resuming.quic_params());
         }
-
-        found
+        Some(_) => {}
+        None => debug!("No cached session for {server_name:?}"),
     }
 
-    fn common(&self) -> &persist::ClientSessionCommon {
-        match self {
-            Self::Tls13(inner) => &inner.common,
-            #[cfg(feature = "tls12")]
-            Self::Tls12(inner) => &inner.common,
-        }
-    }
-
-    fn tls13(&self) -> Option<&persist::Tls13ClientSessionValue> {
-        match self {
-            Self::Tls13(v) => Some(v),
-            #[cfg(feature = "tls12")]
-            Self::Tls12(_) => None,
-        }
-    }
-
-    fn compatible_config(
-        self,
-        server_cert_verifier: &Arc<dyn ServerCertVerifier>,
-        client_creds: &Arc<dyn ResolvesClientCert>,
-    ) -> Option<Self> {
-        match &self {
-            Self::Tls13(v) => v
-                .compatible_config(server_cert_verifier, client_creds)
-                .then_some(self),
-            #[cfg(feature = "tls12")]
-            Self::Tls12(v) => v
-                .compatible_config(server_cert_verifier, client_creds)
-                .then_some(self),
-        }
-    }
-}
-
-impl Deref for ClientSessionValue {
-    type Target = persist::ClientSessionCommon;
-
-    fn deref(&self) -> &Self::Target {
-        self.common()
-    }
+    found
 }

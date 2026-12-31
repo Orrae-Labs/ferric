@@ -11,7 +11,7 @@ use crate::sign::{CertifiedKey, SingleCertAndKey};
 use std::sync::Arc;
 use crate::versions::TLS13;
 use crate::webpki::{self, WebPkiServerVerifier};
-use crate::{WantsVersions, compress, verify, versions};
+use crate::{WantsVersions, compress, verify};
 
 impl ConfigBuilder<ClientConfig, WantsVersions> {
     /// Enable Encrypted Client Hello (ECH) in the given mode.
@@ -69,7 +69,6 @@ impl ConfigBuilder<ClientConfig, WantsVerifier> {
     ) -> ConfigBuilder<ClientConfig, WantsClientCert> {
         ConfigBuilder {
             state: WantsClientCert {
-                versions: self.state.versions,
                 verifier,
                 client_ech_mode: self.state.client_ech_mode,
             },
@@ -109,7 +108,6 @@ pub(super) mod danger {
         ) -> ConfigBuilder<ClientConfig, WantsClientCert> {
             ConfigBuilder {
                 state: WantsClientCert {
-                    versions: self.cfg.state.versions,
                     verifier,
                     client_ech_mode: self.cfg.state.client_ech_mode,
                 },
@@ -127,7 +125,6 @@ pub(super) mod danger {
 /// For more information, see the [`ConfigBuilder`] documentation.
 #[derive(Clone)]
 pub struct WantsClientCert {
-    versions: versions::EnabledVersions,
     verifier: Arc<dyn verify::ServerCertVerifier>,
     client_ech_mode: Option<EchMode>,
 }
@@ -161,9 +158,6 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
         self,
         client_auth_cert_resolver: Arc<dyn ResolvesClientCert>,
     ) -> ClientConfig {
-        #[cfg(feature = "tls12")]
-        let require_ems = self.provider.fips();
-
         ClientConfig {
             provider: self.provider,
             alpn_protocols: Vec::new(),
@@ -172,14 +166,11 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             kx_selector: &PostQuantumAndClassical,
             max_fragment_size: None,
             client_auth_cert_resolver,
-            versions: self.state.versions,
             enable_sni: true,
             verifier: self.state.verifier,
             key_log: Arc::new(NoKeyLog {}),
             enable_secret_extraction: false,
             enable_early_data: false,
-            #[cfg(feature = "tls12")]
-            require_ems,
             time_provider: self.time_provider,
             cert_compressors: compress::default_cert_compressors().to_vec(),
             cert_compression_cache: Arc::new(compress::CompressionCache::default()),

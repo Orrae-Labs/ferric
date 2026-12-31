@@ -3,7 +3,6 @@ use core::iter;
 use pki_types::{DnsName, EchConfigListBytes, ServerName};
 use subtle::ConstantTimeEq;
 
-use crate::CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV;
 use crate::client::tls13;
 use crate::crypto::SecureRandom;
 use crate::crypto::hash::Hash;
@@ -162,9 +161,6 @@ impl EchConfig {
         EchState::new(
             self,
             server_name.clone(),
-            config
-                .client_auth_cert_resolver
-                .has_certs(),
             config.provider.secure_random,
             config.enable_sni,
         )
@@ -242,7 +238,6 @@ impl EchGreaseConfig {
                 suite: self.suite,
             },
             inner_name,
-            false,
             secure_random,
             false, // Does not matter if we enable/disable SNI here. Inner hello is not used.
         )?;
@@ -331,7 +326,6 @@ impl EchState {
     pub(crate) fn new(
         config: &EchConfig,
         inner_name: ServerName<'static>,
-        client_auth_enabled: bool,
         secure_random: &'static dyn SecureRandom,
         enable_sni: bool,
     ) -> Result<Self, Error> {
@@ -350,10 +344,7 @@ impl EchState {
         )?;
 
         // Start a new transcript buffer for the inner hello.
-        let mut inner_hello_transcript = HandshakeHashBuffer::new();
-        if client_auth_enabled {
-            inner_hello_transcript.set_client_auth_enabled();
-        }
+        let inner_hello_transcript = HandshakeHashBuffer::new();
 
         Ok(Self {
             secure_random,
@@ -609,15 +600,7 @@ impl EchState {
             // whether ECH was accepted or not.
             random: self.inner_hello_random,
 
-            // We remove the empty renegotiation info SCSV from the outer hello's ciphersuite.
-            // Similar to the TLS 1.2 specific extensions we will filter out, this is seen as a
-            // TLS 1.2 only feature by bogo.
-            cipher_suites: outer_hello
-                .cipher_suites
-                .iter()
-                .filter(|cs| **cs != TLS_EMPTY_RENEGOTIATION_INFO_SCSV)
-                .cloned()
-                .collect(),
+            cipher_suites: outer_hello.cipher_suites.clone(),
         };
 
         inner_hello.order_seed = outer_hello.order_seed;
@@ -647,7 +630,6 @@ impl EchState {
             if matches!(
                 ext,
                 ExtensionType::ExtendedMasterSecret
-                    | ExtensionType::SessionTicket
                     | ExtensionType::ECPointFormats
             ) {
                 continue;
@@ -1092,7 +1074,7 @@ mod tests {
                 suite: &MockHpke,
             };
 
-            EchState::new(&config, inner_name(), false, &FixedRandom, true).unwrap()
+            EchState::new(&config, inner_name(), &FixedRandom, true).unwrap()
         }
 
         fn inner_name() -> ServerName<'static> {
@@ -1114,7 +1096,6 @@ mod tests {
                     server_name: Some(ServerNamePayload::from(&public_name())),
                     supported_versions: Some(SupportedProtocolVersions {
                         tls13: true,
-                        tls12: false,
                     }),
                     ..Default::default()
                 }),
@@ -1233,7 +1214,6 @@ mod tests {
         EchState::new(
             &config,
             ServerName::from(name.clone()),
-            false,
             &FixedRandom,
             enable_sni,
         )

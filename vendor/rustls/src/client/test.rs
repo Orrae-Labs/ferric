@@ -1,15 +1,11 @@
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use pki_types::{CertificateDer, ServerName};
 
-use crate::client::{
-    ClientConfig, ClientConnection, KeyShareSelection, Resumption, Tls12Resumption,
-};
+use crate::client::{ClientConfig, ClientConnection, KeyShareSelection};
 use crate::crypto::CryptoProvider;
-use crate::enums::{CipherSuite, ProtocolVersion, SignatureScheme};
+use crate::enums::{AlertDescription, CipherSuite, ContentType, ProtocolVersion, SignatureScheme};
 use crate::msgs::base::PayloadU16;
 use crate::msgs::codec::Reader;
-use crate::msgs::enums::{Compression, NamedGroup};
+use crate::msgs::enums::{AlertLevel, Compression, NamedGroup};
 use crate::msgs::handshake::{
     ClientHelloPayload, HandshakeMessagePayload, HandshakePayload, HelloRetryRequest, Random,
     ServerHelloPayload, SessionId,
@@ -27,14 +23,8 @@ mod tests {
     use crate::crypto::cipher::MessageEncrypter;
     use crate::crypto::tls13::OkmBlock;
     use crate::enums::CertificateType;
-    use crate::msgs::base::PayloadU8;
     use crate::msgs::ccs::ChangeCipherSpecPayload;
-    use crate::msgs::enums::ECCurveType;
-    use crate::msgs::handshake::{
-        CertificateChain, EcParameters, HelloRetryRequestExtensions, KeyShareEntry,
-        ServerEcdhParams, ServerExtensions, ServerKeyExchange, ServerKeyExchangeParams,
-        ServerKeyExchangePayload,
-    };
+    use crate::msgs::handshake::{HelloRetryRequestExtensions, KeyShareEntry, ServerExtensions};
     use crate::msgs::message::PlainMessage;
     use crate::pki_types::pem::PemObject;
     use crate::pki_types::{PrivateKeyDer, UnixTime};
@@ -43,20 +33,111 @@ mod tests {
     use crate::verify::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use crate::{DigitallySignedStruct, DistinguishedName, KeyLog, version};
 
-    /// Tests that session_ticket(35) extension
-    /// is not sent if the client does not support TLS 1.2.
+    /// RFC 8446 section 4.1.2 and 4.2.1: the client sends a "protocol_version" alert if the
+    /// server selects a version that was not offered.  The random does not matter, so a
+    /// server that asserts a downgrade (section 4.1.3) is refused alike.
     #[test]
-    fn test_no_session_ticket_request_on_tls_1_3() {
-        let mut config =
-            ClientConfig::builder_with_provider(provider::default_provider().into())
-                .with_protocol_versions(&[&version::TLS13])
-                .unwrap()
-                .with_root_certificates(roots())
-                .with_no_client_auth();
-        config.resumption = Resumption::in_memory_sessions(128)
-            .tls12_resumption(Tls12Resumption::SessionIdOrTickets);
-        let ch = client_hello_sent_for_config(config).unwrap();
-        assert!(ch.extensions.session_ticket.is_none());
+    fn client_refuses_servers_that_do_not_select_tls13() {
+        // control: the same server hello with TLS 1.3 is accepted.
+        let (result, sent) = answer_to_server_hello(
+            ProtocolVersion::TLSv1_2,
+            Some(ProtocolVersion::TLSv1_3),
+            [0; 32],
+        );
+        assert_eq!(result, Ok(()));
+        assert_ne!(sent.first(), Some(&u8::from(ContentType::Alert)));
+
+        let mut tls12_sentinel = [0; 32];
+        tls12_sentinel[24..].copy_from_slice(b"DOWNGRD\x01");
+
+        for (legacy_version, selected_version, random, reason) in [
+            (
+                ProtocolVersion::TLSv1_2,
+                None,
+                [0; 32],
+                PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
+            ),
+            (
+                ProtocolVersion::TLSv1_2,
+                None,
+                tls12_sentinel,
+                PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
+            ),
+            (
+                ProtocolVersion::TLSv1_2,
+                Some(ProtocolVersion::TLSv1_2),
+                [0; 32],
+                PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
+            ),
+            (
+                ProtocolVersion::TLSv1_1,
+                None,
+                [0; 32],
+                PeerIncompatible::ServerDoesNotSupportTls12Or13,
+            ),
+        ] {
+            let (result, sent) = answer_to_server_hello(legacy_version, selected_version, random);
+            assert_eq!(result, Err(reason.into()));
+            assert_eq!(
+                sent,
+                [
+                    u8::from(ContentType::Alert),
+                    0x03,
+                    0x03,
+                    0x00,
+                    0x02,
+                    u8::from(AlertLevel::Fatal),
+                    u8::from(AlertDescription::ProtocolVersion),
+                ]
+            );
+        }
+    }
+
+    /// The outcome of a `ServerHello`, and the bytes the client sends in reply.
+    fn answer_to_server_hello(
+        legacy_version: ProtocolVersion,
+        selected_version: Option<ProtocolVersion>,
+        random: [u8; 32],
+    ) -> (Result<(), Error>, Vec<u8>) {
+        let config = ClientConfig::builder_with_provider(x25519_provider().into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots())
+            .with_no_client_auth();
+        let mut conn =
+            ClientConnection::new(config.into(), ServerName::try_from("localhost").unwrap())
+                .unwrap();
+        conn.write_tls(&mut Vec::new()).unwrap();
+
+        let server_hello = Message {
+            version: ProtocolVersion::TLSv1_2,
+            payload: MessagePayload::handshake(HandshakeMessagePayload(
+                HandshakePayload::ServerHello(ServerHelloPayload {
+                    random: Random(random),
+                    compression_method: Compression::Null,
+                    cipher_suite: CipherSuite::TLS13_AES_128_GCM_SHA256,
+                    legacy_version,
+                    session_id: SessionId::empty(),
+                    extensions: Box::new(ServerExtensions {
+                        key_share: Some(KeyShareEntry {
+                            group: NamedGroup::X25519,
+                            payload: PayloadU16::new(vec![0xaa; 32]),
+                        }),
+                        selected_version,
+                        ..ServerExtensions::default()
+                    }),
+                }),
+            )),
+        };
+        conn.read_tls(&mut server_hello.into_wire_bytes().as_slice())
+            .unwrap();
+        let result = conn.process_new_packets().map(|_| ());
+
+        let mut sent = Vec::new();
+        while conn.wants_write() {
+            conn.write_tls(&mut sent).unwrap();
+        }
+        (result, sent)
     }
 
     #[test]
@@ -134,209 +215,26 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "tls12")]
-    #[test]
-    fn test_client_rejects_no_extended_master_secret_extension_when_require_ems_or_fips() {
-        let mut config =
-            ClientConfig::builder_with_provider(provider::default_provider().into())
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots())
-                .with_no_client_auth();
-        if config.provider.fips() {
-            assert!(config.require_ems);
-        } else {
-            config.require_ems = true;
-        }
-
-        let config = Arc::new(config);
-        let mut conn =
-            ClientConnection::new(config.clone(), ServerName::try_from("localhost").unwrap())
-                .unwrap();
-        let mut sent = Vec::new();
-        conn.write_tls(&mut sent).unwrap();
-
-        let sh = Message {
-            version: ProtocolVersion::TLSv1_3,
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ServerHello(ServerHelloPayload {
-                    random: Random::new(config.provider.secure_random).unwrap(),
-                    compression_method: Compression::Null,
-                    cipher_suite: CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-                    legacy_version: ProtocolVersion::TLSv1_2,
-                    session_id: SessionId::empty(),
-                    extensions: Box::new(ServerExtensions::default()),
-                }),
-            )),
-        };
-        conn.read_tls(&mut sh.into_wire_bytes().as_slice())
-            .unwrap();
-
-        assert_eq!(
-            conn.process_new_packets(),
-            Err(PeerIncompatible::ExtendedMasterSecretExtensionRequired.into())
-        );
-    }
-
     #[test]
     fn cas_extension_in_client_hello_if_server_verifier_requests_it() {
         let cas_sending_server_verifier =
             ServerVerifierWithAuthorityNames(vec![DistinguishedName::from(b"hello".to_vec())]);
 
-        for (protocol_version, cas_extension_expected) in
-            [(&version::TLS12, false), (&version::TLS13, true)]
-        {
-            let client_hello = client_hello_sent_for_config(
-                ClientConfig::builder_with_provider(provider::default_provider().into())
-                    .with_protocol_versions(&[protocol_version])
-                    .unwrap()
-                    .dangerous()
-                    .with_custom_certificate_verifier(Arc::new(cas_sending_server_verifier.clone()))
-                    .with_no_client_auth(),
-            )
-            .unwrap();
-            assert_eq!(
-                client_hello
-                    .extensions
-                    .certificate_authority_names
-                    .is_some(),
-                cas_extension_expected
-            );
-        }
-    }
-
-    /// Regression test for <https://github.com/seanmonstar/reqwest/issues/2191>
-    #[cfg(feature = "tls12")]
-    #[test]
-    fn test_client_with_custom_verifier_can_accept_ecdsa_sha1_signatures() {
-        let verifier = Arc::new(ExpectSha1EcdsaVerifier::default());
-        let config = ClientConfig::builder_with_provider(x25519_provider().into())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .dangerous()
-            .with_custom_certificate_verifier(verifier.clone())
-            .with_no_client_auth();
-
-        let mut conn =
-            ClientConnection::new(config.into(), ServerName::try_from("localhost").unwrap())
-                .unwrap();
-        let mut sent = Vec::new();
-        conn.write_tls(&mut sent).unwrap();
-
-        let sh = Message {
-            version: ProtocolVersion::TLSv1_2,
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ServerHello(ServerHelloPayload {
-                    random: Random([0u8; 32]),
-                    compression_method: Compression::Null,
-                    cipher_suite: CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-                    legacy_version: ProtocolVersion::TLSv1_2,
-                    session_id: SessionId::empty(),
-                    extensions: Box::new(ServerExtensions {
-                        extended_master_secret_ack: Some(()),
-                        ..ServerExtensions::default()
-                    }),
-                }),
-            )),
-        };
-        conn.read_tls(&mut sh.into_wire_bytes().as_slice())
-            .unwrap();
-        conn.process_new_packets().unwrap();
-
-        let cert = Message {
-            version: ProtocolVersion::TLSv1_2,
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::Certificate(CertificateChain(vec![CertificateDer::from(
-                    &b"does not matter"[..],
-                )])),
-            )),
-        };
-        conn.read_tls(&mut cert.into_wire_bytes().as_slice())
-            .unwrap();
-        conn.process_new_packets().unwrap();
-
-        let server_kx = Message {
-            version: ProtocolVersion::TLSv1_2,
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ServerKeyExchange(ServerKeyExchangePayload::Known(
-                    ServerKeyExchange {
-                        dss: DigitallySignedStruct::new(
-                            SignatureScheme::ECDSA_SHA1_Legacy,
-                            b"also does not matter".to_vec(),
-                        ),
-                        params: ServerKeyExchangeParams::Ecdh(ServerEcdhParams {
-                            curve_params: EcParameters {
-                                curve_type: ECCurveType::NamedCurve,
-                                named_group: NamedGroup::X25519,
-                            },
-                            public: PayloadU8::new(vec![0xab; 32]),
-                        }),
-                    },
-                )),
-            )),
-        };
-        conn.read_tls(&mut server_kx.into_wire_bytes().as_slice())
-            .unwrap();
-        conn.process_new_packets().unwrap();
-
-        let server_done = Message {
-            version: ProtocolVersion::TLSv1_2,
-            payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ServerHelloDone,
-            )),
-        };
-        conn.read_tls(&mut server_done.into_wire_bytes().as_slice())
-            .unwrap();
-        conn.process_new_packets().unwrap();
-
+        let client_hello = client_hello_sent_for_config(
+            ClientConfig::builder_with_provider(provider::default_provider().into())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(cas_sending_server_verifier))
+                .with_no_client_auth(),
+        )
+        .unwrap();
         assert!(
-            verifier
-                .seen_sha1_signature
-                .load(Ordering::SeqCst)
+            client_hello
+                .extensions
+                .certificate_authority_names
+                .is_some()
         );
-    }
-
-    #[derive(Debug, Default)]
-    struct ExpectSha1EcdsaVerifier {
-        seen_sha1_signature: AtomicBool,
-    }
-
-    impl ServerCertVerifier for ExpectSha1EcdsaVerifier {
-        fn verify_server_cert(
-            &self,
-            _end_entity: &CertificateDer<'_>,
-            _intermediates: &[CertificateDer<'_>],
-            _server_name: &ServerName<'_>,
-            _ocsp_response: &[u8],
-            _now: UnixTime,
-        ) -> Result<ServerCertVerified, Error> {
-            Ok(ServerCertVerified::assertion())
-        }
-
-        fn verify_tls12_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            assert_eq!(dss.scheme, SignatureScheme::ECDSA_SHA1_Legacy);
-            self.seen_sha1_signature
-                .store(true, Ordering::SeqCst);
-            Ok(HandshakeSignatureValid::assertion())
-        }
-
-        fn verify_tls13_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            todo!()
-        }
-
-        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            vec![SignatureScheme::ECDSA_SHA1_Legacy]
-        }
     }
 
     #[test]
@@ -530,7 +428,7 @@ mod tests {
 
     fn client_key() -> PrivateKeyDer<'static> {
         PrivateKeyDer::from_pem_reader(
-            &mut include_bytes!("../../../test-ca/rsa-2048/client.key").as_slice(),
+            &mut include_bytes!("../testdata/test-ca/rsa-2048/client.key").as_slice(),
         )
         .unwrap()
     }
@@ -563,15 +461,6 @@ mod tests {
             unreachable!()
         }
 
-        fn verify_tls12_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            unreachable!()
-        }
-
         fn verify_tls13_signature(
             &self,
             _message: &[u8],
@@ -598,15 +487,6 @@ mod tests {
             _ocsp_response: &[u8],
             _now: UnixTime,
         ) -> Result<ServerCertVerified, Error> {
-            todo!()
-        }
-
-        fn verify_tls12_signature(
-            &self,
-            _message: &[u8],
-            _cert: &CertificateDer<'_>,
-            _dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
             todo!()
         }
 
@@ -872,7 +752,7 @@ fn client_hello_sent_for_config(config: ClientConfig) -> Result<ClientHelloPaylo
 fn roots() -> RootCertStore {
     let mut r = RootCertStore::empty();
     r.add(CertificateDer::from_slice(include_bytes!(
-        "../../../test-ca/rsa-2048/ca.der"
+        "../testdata/test-ca/rsa-2048/ca.der"
     )))
     .unwrap();
     r

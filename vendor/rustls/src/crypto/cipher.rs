@@ -38,52 +38,6 @@ pub trait Tls13AeadAlgorithm: Send + Sync {
     }
 }
 
-/// Factory trait for building `MessageEncrypter` and `MessageDecrypter` for a TLS1.2 cipher suite.
-pub trait Tls12AeadAlgorithm: Send + Sync + 'static {
-    /// Build a `MessageEncrypter` for the given key/iv and extra key block (which can be used for
-    /// improving explicit nonce size security, if needed).
-    ///
-    /// The length of `key` is set by [`KeyBlockShape::enc_key_len`].
-    ///
-    /// The length of `iv` is set by [`KeyBlockShape::fixed_iv_len`].
-    ///
-    /// The length of `extra` is set by [`KeyBlockShape::explicit_nonce_len`].
-    fn encrypter(&self, key: AeadKey, iv: &[u8], extra: &[u8]) -> Box<dyn MessageEncrypter>;
-
-    /// Build a `MessageDecrypter` for the given key/iv.
-    ///
-    /// The length of `key` is set by [`KeyBlockShape::enc_key_len`].
-    ///
-    /// The length of `iv` is set by [`KeyBlockShape::fixed_iv_len`].
-    fn decrypter(&self, key: AeadKey, iv: &[u8]) -> Box<dyn MessageDecrypter>;
-
-    /// Return a `KeyBlockShape` that defines how large the `key_block` is and how it
-    /// is split up prior to calling `encrypter()`, `decrypter()` and/or `extract_keys()`.
-    fn key_block_shape(&self) -> KeyBlockShape;
-
-    /// Convert the key material from `key`/`iv`, into a `ConnectionTrafficSecrets` item.
-    ///
-    /// The length of `key` is set by [`KeyBlockShape::enc_key_len`].
-    ///
-    /// The length of `iv` is set by [`KeyBlockShape::fixed_iv_len`].
-    ///
-    /// The length of `extra` is set by [`KeyBlockShape::explicit_nonce_len`].
-    ///
-    /// May return [`UnsupportedOperationError`] if the AEAD algorithm is not a supported
-    /// variant of `ConnectionTrafficSecrets`.
-    fn extract_keys(
-        &self,
-        key: AeadKey,
-        iv: &[u8],
-        explicit: &[u8],
-    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError>;
-
-    /// Return `true` if this is backed by a FIPS-approved implementation.
-    fn fips(&self) -> bool {
-        false
-    }
-}
-
 /// An error indicating that the AEAD algorithm does not support the requested operation.
 #[derive(Debug, Eq, PartialEq, Clone, Copy)]
 pub struct UnsupportedOperationError;
@@ -101,34 +55,6 @@ impl fmt::Display for UnsupportedOperationError {
 }
 
 impl std::error::Error for UnsupportedOperationError {}
-
-/// How a TLS1.2 `key_block` is partitioned.
-///
-/// Note: ciphersuites with non-zero `mac_key_length` are  not currently supported.
-pub struct KeyBlockShape {
-    /// How long keys are.
-    ///
-    /// `enc_key_length` terminology is from the standard ([RFC5246 A.6]).
-    ///
-    /// [RFC5246 A.6]: <https://www.rfc-editor.org/rfc/rfc5246#appendix-A.6>
-    pub enc_key_len: usize,
-
-    /// How long the fixed part of the 'IV' is.
-    ///
-    /// `fixed_iv_length` terminology is from the standard ([RFC5246 A.6]).
-    ///
-    /// This isn't usually an IV, but we continue the
-    /// terminology misuse to match the standard.
-    ///
-    /// [RFC5246 A.6]: <https://www.rfc-editor.org/rfc/rfc5246#appendix-A.6>
-    pub fixed_iv_len: usize,
-
-    /// This is a non-standard extension which extends the
-    /// key block to provide an initial explicit nonce offset,
-    /// in a deterministic and safe way.  GCM needs this,
-    /// chacha20poly1305 works this way by design.
-    pub explicit_nonce_len: usize,
-}
 
 /// Objects with this trait can decrypt TLS messages.
 pub trait MessageDecrypter: Send + Sync {
@@ -171,23 +97,6 @@ impl dyn MessageDecrypter {
 /// A write or read IV.
 #[derive(Default)]
 pub struct Iv([u8; NONCE_LEN]);
-
-impl Iv {
-    /// Create a new `Iv` from a byte array, of precisely `NONCE_LEN` bytes.
-    #[cfg(feature = "tls12")]
-    pub fn new(value: [u8; NONCE_LEN]) -> Self {
-        Self(value)
-    }
-
-    /// Create a new `Iv` from a byte slice, of precisely `NONCE_LEN` bytes.
-    #[cfg(feature = "tls12")]
-    pub fn copy(value: &[u8]) -> Self {
-        debug_assert_eq!(value.len(), NONCE_LEN);
-        let mut iv = Self::new(Default::default());
-        iv.0.copy_from_slice(value);
-        iv
-    }
-}
 
 impl From<[u8; NONCE_LEN]> for Iv {
     fn from(bytes: [u8; NONCE_LEN]) -> Self {
@@ -259,26 +168,6 @@ pub fn make_tls13_aad(payload_len: usize) -> [u8; 5] {
     ]
 }
 
-/// Returns a TLS1.2 `additional_data` encoding.
-///
-/// See RFC5246 s6.2.3.3 for the `additional_data` definition.
-#[inline]
-pub fn make_tls12_aad(
-    seq: u64,
-    typ: ContentType,
-    vers: ProtocolVersion,
-    len: usize,
-) -> [u8; TLS12_AAD_SIZE] {
-    let mut out = [0; TLS12_AAD_SIZE];
-    codec::put_u64(seq, &mut out[0..]);
-    out[8] = typ.into();
-    codec::put_u16(vers.into(), &mut out[9..]);
-    codec::put_u16(len as u16, &mut out[11..]);
-    out
-}
-
-const TLS12_AAD_SIZE: usize = 8 + 1 + 2 + 2;
-
 /// A key for an AEAD algorithm.
 ///
 /// This is a value type for a byte string up to `AeadKey::MAX_LEN` bytes in length.
@@ -288,15 +177,6 @@ pub struct AeadKey {
 }
 
 impl AeadKey {
-    #[cfg(feature = "tls12")]
-    pub(crate) fn new(buf: &[u8]) -> Self {
-        debug_assert!(buf.len() <= Self::MAX_LEN);
-        let mut key = Self::from([0u8; Self::MAX_LEN]);
-        key.buf[..buf.len()].copy_from_slice(buf);
-        key.used = buf.len();
-        key
-    }
-
     pub(crate) fn with_length(self, len: usize) -> Self {
         assert!(len <= self.used);
         Self {

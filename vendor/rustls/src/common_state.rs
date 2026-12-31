@@ -3,7 +3,7 @@ use pki_types::CertificateDer;
 
 use crate::conn::kernel::KernelState;
 use crate::crypto::SupportedKxGroup;
-use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
+use crate::enums::{AlertDescription, ContentType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use log::{debug, error, warn};
@@ -19,8 +19,6 @@ use crate::msgs::message::{
 };
 use crate::record_layer::PreEncryptAction;
 use crate::suites::{PartiallyExtractedSecrets, SupportedCipherSuite};
-#[cfg(feature = "tls12")]
-use crate::tls12::ConnectionSecrets;
 use crate::unbuffered::{EncryptError, InsufficientSizeError};
 use crate::vecbuf::ChunkVecBuffer;
 use crate::{quic, record_layer};
@@ -53,7 +51,7 @@ pub struct CommonState {
     pub(crate) sendable_tls: ChunkVecBuffer,
     queued_key_update_message: Option<Vec<u8>>,
 
-    /// Protocol whose key schedule should be used. Unused for TLS < 1.3.
+    /// Protocol whose key schedule should be used.
     pub(crate) protocol: Protocol,
     pub(crate) quic: quic::Quic,
     pub(crate) enable_secret_extraction: bool,
@@ -158,13 +156,9 @@ impl CommonState {
 
     /// Retrieves the key exchange group agreed with the peer.
     ///
-    /// This function may return `None` depending on the state of the connection,
-    /// the type of handshake, and the protocol version.
+    /// This function may return `None` depending on the state of the connection.
     ///
     /// If [`CommonState::is_handshaking()`] is true this function will return `None`.
-    /// Similarly, if the [`CommonState::handshake_kind()`] is [`HandshakeKind::Resumed`]
-    /// and the [`CommonState::protocol_version()`] is TLS 1.2, then no key exchange will have
-    /// occurred and this function will return `None`.
     pub fn negotiated_key_exchange_group(&self) -> Option<&'static dyn SupportedKxGroup> {
         match self.kx_state {
             KxState::Complete(group) => Some(group),
@@ -200,21 +194,6 @@ impl CommonState {
         data: &mut Data,
         sendable_plaintext: Option<&mut ChunkVecBuffer>,
     ) -> Result<Box<dyn State<Data>>, Error> {
-        // For TLS1.2, outside of the handshake, send rejection alerts for
-        // renegotiation requests.  These can occur any time.
-        if self.may_receive_application_data && !self.is_tls13() {
-            let reject_ty = match self.side {
-                Side::Client => HandshakeType::HelloRequest,
-                Side::Server => HandshakeType::ClientHello,
-            };
-            if msg.is_handshake_type(reject_ty) {
-                self.temper_counters
-                    .received_renegotiation_request()?;
-                self.send_warning_alert(AlertDescription::NoRenegotiation);
-                return Ok(state);
-            }
-        }
-
         let mut cx = Context {
             common: self,
             data,
@@ -568,28 +547,8 @@ impl CommonState {
             .append(bytes.into_vec());
     }
 
-    #[cfg(feature = "tls12")]
-    pub(crate) fn start_encryption_tls12(&mut self, secrets: &ConnectionSecrets, side: Side) {
-        let (dec, enc) = secrets.make_cipher_pair(side);
-        self.record_layer
-            .prepare_message_encrypter(
-                enc,
-                secrets
-                    .suite()
-                    .common
-                    .confidentiality_limit,
-            );
-        self.record_layer
-            .prepare_message_decrypter(dec);
-    }
-
     pub(crate) fn missing_extension(&mut self, why: PeerMisbehaved) -> Error {
         self.send_fatal_alert(AlertDescription::MissingExtension, why)
-    }
-
-    fn send_warning_alert(&mut self, desc: AlertDescription) {
-        warn!("Sending warning alert {desc:?}");
-        self.send_warning_alert_no_log(desc);
     }
 
     pub(crate) fn process_alert(&mut self, alert: &AlertMessagePayload) -> Result<(), Error> {
@@ -608,8 +567,8 @@ impl CommonState {
             return Ok(());
         }
 
-        // Warnings are nonfatal for TLS1.2, but outlawed in TLS1.3
-        // (except, for no good reason, user_cancelled).
+        // Warnings are outlawed in TLS1.3 (except, for no good reason,
+        // user_cancelled).  Before that is negotiated, they are nonfatal.
         let err = Error::AlertReceived(alert.description);
         if alert.level == AlertLevel::Warning {
             self.temper_counters
@@ -991,15 +950,6 @@ pub(crate) enum Protocol {
     Quic,
 }
 
-impl Protocol {
-    pub(crate) fn supports_version(&self, version: ProtocolVersion) -> bool {
-        match self {
-            Self::Quic => version == ProtocolVersion::TLSv1_3,
-            Self::Tcp => true,
-        }
-    }
-}
-
 enum Limit {
     Yes,
     No,
@@ -1009,7 +959,6 @@ enum Limit {
 /// that we limit to avoid denial-of-service vectors.
 struct TemperCounters {
     allowed_warning_alerts: u8,
-    allowed_renegotiation_requests: u8,
     allowed_key_update_requests: u8,
     allowed_middlebox_ccs: u8,
 }
@@ -1020,16 +969,6 @@ impl TemperCounters {
             0 => Err(PeerMisbehaved::TooManyWarningAlertsReceived.into()),
             _ => {
                 self.allowed_warning_alerts -= 1;
-                Ok(())
-            }
-        }
-    }
-
-    fn received_renegotiation_request(&mut self) -> Result<(), Error> {
-        match self.allowed_renegotiation_requests {
-            0 => Err(PeerMisbehaved::TooManyRenegotiationRequests.into()),
-            _ => {
-                self.allowed_renegotiation_requests -= 1;
                 Ok(())
             }
         }
@@ -1071,10 +1010,6 @@ impl Default for TemperCounters {
             // <https://github.com/google/boringssl/blob/dec5989b793c56ad4dd32173bd2d8595ca78b398/ssl/tls_record.cc#L137-L139>
             allowed_warning_alerts: 4,
 
-            // we rebuff renegotiation requests with a `NoRenegotiation` warning alerts.
-            // a second request after this is fatal.
-            allowed_renegotiation_requests: 1,
-
             allowed_key_update_requests: Self::INITIAL_KEY_UPDATE_REQUESTS,
 
             // At most two CCS are allowed: one after each ClientHello (recall a second
@@ -1103,12 +1038,12 @@ impl KxState {
     }
 }
 
-pub(crate) struct HandshakeFlight<'a, const TLS13: bool> {
+pub(crate) struct HandshakeFlight<'a> {
     pub(crate) transcript: &'a mut HandshakeHash,
     body: Vec<u8>,
 }
 
-impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
+impl<'a> HandshakeFlight<'a> {
     pub(crate) fn new(transcript: &'a mut HandshakeHash) -> Self {
         Self {
             transcript,
@@ -1126,20 +1061,13 @@ impl<'a, const TLS13: bool> HandshakeFlight<'a, TLS13> {
     pub(crate) fn finish(self, common: &mut CommonState) {
         common.send_msg(
             Message {
-                version: match TLS13 {
-                    true => ProtocolVersion::TLSv1_3,
-                    false => ProtocolVersion::TLSv1_2,
-                },
+                version: ProtocolVersion::TLSv1_3,
                 payload: MessagePayload::HandshakeFlight(Payload::new(self.body)),
             },
-            TLS13,
+            true,
         );
     }
 }
-
-#[cfg(feature = "tls12")]
-pub(crate) type HandshakeFlightTls12<'a> = HandshakeFlight<'a, false>;
-pub(crate) type HandshakeFlightTls13<'a> = HandshakeFlight<'a, true>;
 
 const DEFAULT_RECEIVED_PLAINTEXT_LIMIT: usize = 16 * 1024;
 pub(crate) const DEFAULT_BUFFER_LIMIT: usize = 64 * 1024;

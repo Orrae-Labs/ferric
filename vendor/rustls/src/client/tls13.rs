@@ -3,13 +3,13 @@ use pki_types::ServerName;
 use subtle::ConstantTimeEq;
 
 use super::client_conn::ClientConnectionData;
-use super::hs::{ClientContext, ClientHelloInput, ClientSessionValue};
+use super::hs::{ClientContext, ClientHelloInput};
 use crate::check::inappropriate_handshake_message;
 use crate::client::common::{ClientAuthDetails, ClientHelloDetails, ServerCertDetails};
 use crate::client::ech::{self, EchState, EchStatus};
 use crate::client::{ClientConfig, ClientSessionStore, hs};
 use crate::common_state::{
-    CommonState, HandshakeFlightTls13, HandshakeKind, KxState, Protocol, Side, State,
+    CommonState, HandshakeFlight, HandshakeKind, KxState, Protocol, Side, State,
 };
 use crate::conn::ConnectionRandoms;
 use crate::conn::kernel::{Direction, KernelContext, KernelState};
@@ -71,7 +71,7 @@ pub(super) fn handle_server_hello(
     suite: &'static Tls13CipherSuite,
     mut transcript: HandshakeHash,
     early_data_key_schedule: Option<KeyScheduleEarly>,
-    our_key_shares: Option<KeyShares>,
+    our_key_shares: KeyShares,
     server_hello_msg: &Message<'_>,
     ech_state: Option<EchState>,
     input: ClientHelloInput,
@@ -97,17 +97,9 @@ pub(super) fn handle_server_hello(
         ..
     } = input;
 
-    let mut resuming_session = match resuming {
-        Some(Retrieved {
-            value: ClientSessionValue::Tls13(value),
-            ..
-        }) => Some(value),
-        _ => None,
-    };
+    let mut resuming_session = resuming.map(|resuming| resuming.value);
 
-    let Some((group, our_key_share)) =
-        our_key_shares.and_then(|shares| shares.take(their_key_share.group))
-    else {
+    let Some((group, our_key_share)) = our_key_shares.take(their_key_share.group) else {
         return Err(cx.common.send_fatal_alert(
             AlertDescription::IllegalParameter,
             PeerMisbehaved::WrongGroupForKeyShare,
@@ -281,7 +273,7 @@ impl KeyShares {
 
             let component = match kx
                 .hybrid_component()
-                .and_then(|(name, _)| config.find_kx_group(name, ProtocolVersion::TLSv1_3))
+                .and_then(|(name, _)| config.find_kx_group(name))
             {
                 Some(component)
                     if !shares.offers(component.name())
@@ -973,9 +965,6 @@ impl State<ClientConnectionData> for ExpectCertificateRequest {
         self.transcript.add_message(&m);
         debug!("Got CertificateRequest {certreq:?}");
 
-        // Fortunately the problems here in TLS1.2 and prior are corrected in
-        // TLS1.3.
-
         // Must be empty during handshake.
         if !certreq.context.0.is_empty() {
             warn!("Server sent non-empty certreq context");
@@ -1344,7 +1333,7 @@ impl State<ClientConnectionData> for ExpectCertificateVerify<'_> {
 }
 
 fn emit_compressed_certificate_tls13(
-    flight: &mut HandshakeFlightTls13<'_>,
+    flight: &mut HandshakeFlight<'_>,
     certkey: &CertifiedKey,
     auth_context: Option<Vec<u8>>,
     compressor: &dyn compress::CertCompressor,
@@ -1366,7 +1355,7 @@ fn emit_compressed_certificate_tls13(
 }
 
 fn emit_certificate_tls13(
-    flight: &mut HandshakeFlightTls13<'_>,
+    flight: &mut HandshakeFlight<'_>,
     certkey: Option<&CertifiedKey>,
     auth_context: Option<Vec<u8>>,
 ) {
@@ -1382,7 +1371,7 @@ fn emit_certificate_tls13(
 }
 
 fn emit_certverify_tls13(
-    flight: &mut HandshakeFlightTls13<'_>,
+    flight: &mut HandshakeFlight<'_>,
     signer: &dyn Signer,
 ) -> Result<(), Error> {
     let message = construct_client_verify_message(&flight.transcript.current_hash());
@@ -1397,7 +1386,7 @@ fn emit_certverify_tls13(
     Ok(())
 }
 
-fn emit_finished_tls13(flight: &mut HandshakeFlightTls13<'_>, verify_data: &crypto::hmac::Tag) {
+fn emit_finished_tls13(flight: &mut HandshakeFlight<'_>, verify_data: &crypto::hmac::Tag) {
     let verify_data_payload = Payload::new(verify_data.as_ref());
 
     flight.add(HandshakeMessagePayload(HandshakePayload::Finished(
@@ -1476,7 +1465,7 @@ impl State<ClientConnectionData> for ExpectFinished {
                 .set_handshake_encrypter(cx.common);
         }
 
-        let mut flight = HandshakeFlightTls13::new(&mut st.transcript);
+        let mut flight = HandshakeFlight::new(&mut st.transcript);
 
         /* Send our authentication/finished messages.  These are still encrypted
          * with our handshake keys. */
@@ -1534,13 +1523,6 @@ impl State<ClientConnectionData> for ExpectFinished {
             .resumption
             .store
             .set_kx_hint(st.server_name.clone(), st.kx_group);
-
-        /* We're now sure this server supports TLS1.3.  But if we run out of TLS1.3 tickets
-         * when connecting to it again, we definitely don't want to attempt a TLS1.2 resumption. */
-        st.config
-            .resumption
-            .store
-            .remove_tls12_session(&st.server_name);
 
         /* Now move to our application traffic keys. */
         cx.common.check_aligned_handshake()?;

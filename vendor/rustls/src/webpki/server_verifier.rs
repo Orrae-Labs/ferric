@@ -9,7 +9,7 @@ use crate::verify::{
     DigitallySignedStruct, HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
 };
 use crate::webpki::verify::{
-    ParsedCertificate, verify_server_cert_signed_by_trust_anchor_impl, verify_tls12_signature,
+    ParsedCertificate, verify_server_cert_signed_by_trust_anchor_impl,
     verify_tls13_signature,
 };
 use crate::webpki::{VerifierBuilderError, parse_crls, verify_server_name};
@@ -280,15 +280,6 @@ impl ServerCertVerifier for WebPkiServerVerifier {
         Ok(ServerCertVerified::assertion())
     }
 
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        verify_tls12_signature(message, cert, dss, &self.supported)
-    }
-
     fn verify_tls13_signature(
         &self,
         message: &[u8],
@@ -323,8 +314,8 @@ mod tests {
 
     fn test_crls() -> Vec<CertificateRevocationListDer<'static>> {
         load_crls(&[
-            include_bytes!("../../../test-ca/ecdsa-p256/client.revoked.crl.pem").as_slice(),
-            include_bytes!("../../../test-ca/rsa-2048/client.revoked.crl.pem").as_slice(),
+            include_bytes!("../testdata/test-ca/ecdsa-p256/client.revoked.crl.pem").as_slice(),
+            include_bytes!("../testdata/test-ca/rsa-2048/client.revoked.crl.pem").as_slice(),
         ])
     }
 
@@ -340,8 +331,8 @@ mod tests {
 
     fn test_roots() -> Arc<RootCertStore> {
         load_roots(&[
-            include_bytes!("../../../test-ca/ecdsa-p256/ca.der").as_slice(),
-            include_bytes!("../../../test-ca/rsa-2048/ca.der").as_slice(),
+            include_bytes!("../testdata/test-ca/ecdsa-p256/ca.der").as_slice(),
+            include_bytes!("../testdata/test-ca/rsa-2048/ca.der").as_slice(),
         ])
     }
 
@@ -363,7 +354,7 @@ mod tests {
         let initial_crls = test_crls();
         let extra_crls =
             load_crls(&[
-                include_bytes!("../../../test-ca/eddsa/client.revoked.crl.pem").as_slice(),
+                include_bytes!("../testdata/test-ca/eddsa/client.revoked.crl.pem").as_slice(),
             ]);
 
         let builder = WebPkiServerVerifier::builder_with_provider(

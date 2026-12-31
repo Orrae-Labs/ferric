@@ -20,7 +20,6 @@ pub trait KeyLog: Debug + Send + Sync {
     /// session identification.  `label` describes precisely what
     /// `secret` means:
     ///
-    /// - `CLIENT_RANDOM`: `secret` is the master secret for a TLSv1.2 session.
     /// - `CLIENT_EARLY_TRAFFIC_SECRET`: `secret` encrypts early data
     ///   transmitted by a client
     /// - `SERVER_HANDSHAKE_TRAFFIC_SECRET`: `secret` encrypts

@@ -10,7 +10,6 @@ getrandom = "0.4"
 http = "1"
 rustls = { version = "0.23.37", default-features = false, features = [
     "std",
-    "tls12",
     "aws_lc_rs",
 ] }
 rustls-pki-types = "1"

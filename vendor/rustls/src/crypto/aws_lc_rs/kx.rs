@@ -2,7 +2,7 @@ use core::fmt;
 
 use aws_lc_rs::agreement;
 use aws_lc_rs::rand::SystemRandom;
-use crate::crypto::{ActiveKeyExchange, FfdheGroup, SharedSecret, SupportedKxGroup};
+use crate::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
 use crate::error::{Error, PeerMisbehaved};
 use crate::msgs::enums::NamedGroup;
 use crate::rand::GetRandomFailed;
@@ -24,10 +24,7 @@ struct KxGroup {
     /// aws-lc-rs 1.9 and later accepts more formats of public keys than
     /// just uncompressed.
     ///
-    /// That is not compatible with TLS:
-    /// - TLS1.3 outlaws other encodings,
-    /// - TLS1.2 negotiates other encodings (we only offer uncompressed), and
-    ///   defaults to uncompressed if negotiation is not done.
+    /// That is not compatible with TLS1.3, which outlaws other encodings.
     ///
     /// This function should return `true` if the basic shape of its argument
     /// is consistent with an uncompressed point encoding.  It does not need
@@ -53,10 +50,6 @@ impl SupportedKxGroup for KxGroup {
             pub_key,
             pub_key_validator: self.pub_key_validator,
         }))
-    }
-
-    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
-        None
     }
 
     fn name(&self) -> NamedGroup {
@@ -135,10 +128,6 @@ impl ActiveKeyExchange for KeyExchange {
             PeerMisbehaved::InvalidKeyShare.into(),
             |secret| Ok(SharedSecret::from(secret)),
         )
-    }
-
-    fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
-        None
     }
 
     /// Return the group being used.

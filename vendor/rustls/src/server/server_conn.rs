@@ -10,12 +10,12 @@ use super::hs;
 use crate::WantsVerifier;
 use crate::builder::ConfigBuilder;
 use crate::common_state::State;
-use crate::common_state::{CommonState, Protocol, Side};
+use crate::common_state::{CommonState, Side};
 use crate::conn::{ConnectionCommon, ConnectionCore, UnbufferedConnectionCommon};
 #[cfg(doc)]
 use crate::crypto;
 use crate::crypto::CryptoProvider;
-use crate::enums::{CertificateType, CipherSuite, ProtocolVersion, SignatureScheme};
+use crate::enums::{CertificateType, CipherSuite, SignatureScheme};
 use crate::error::Error;
 use crate::kernel::KernelConnection;
 use log::trace;
@@ -376,10 +376,6 @@ pub struct ServerConfig {
     /// If empty we don't do ALPN at all.
     pub alpn_protocols: Vec<Vec<u8>>,
 
-    /// Supported protocol versions, in no particular order.
-    /// The default is all supported versions.
-    pub(super) versions: versions::EnabledVersions,
-
     /// How to verify client certificates.
     pub(super) verifier: Arc<dyn verify::ClientCertVerifier>,
 
@@ -415,9 +411,7 @@ pub struct ServerConfig {
     /// `ClientHello` is indirectly authenticated because it is included
     /// in the transcript used to derive the keys used to encrypt the data.
     ///
-    /// This only applies to TLS1.3 connections.  TLS1.2 connections cannot
-    /// do this optimisation and this setting is ignored for them.  It is
-    /// also ignored for TLS1.3 connections that even attempt client
+    /// This is ignored for connections that even attempt client
     /// authentication.
     ///
     /// This defaults to false.  This means the first application data
@@ -449,22 +443,6 @@ pub struct ServerConfig {
     /// [RFC 9149]: https://datatracker.ietf.org/doc/html/rfc9149
     pub max_tls13_tickets: usize,
 
-    /// If set to `true`, requires the client to support the extended
-    /// master secret extraction method defined in [RFC 7627].
-    ///
-    /// The default is `true` if the configured [`CryptoProvider`] is
-    /// FIPS-compliant (i.e., [`CryptoProvider::fips()`] returns `true`),
-    /// `false` otherwise.
-    ///
-    /// It must be set to `true` to meet FIPS requirement mentioned in section
-    /// **D.Q Transition of the TLS 1.2 KDF to Support the Extended Master
-    /// Secret** from [FIPS 140-3 IG.pdf].
-    ///
-    /// [RFC 7627]: https://datatracker.ietf.org/doc/html/rfc7627
-    /// [FIPS 140-3 IG.pdf]: https://csrc.nist.gov/csrc/media/Projects/cryptographic-module-validation-program/documents/fips%20140-3/FIPS%20140-3%20IG.pdf
-    #[cfg(feature = "tls12")]
-    pub require_ems: bool,
-
     /// Provides the current system time
     pub time_provider: Arc<dyn TimeProvider>,
 
@@ -473,9 +451,6 @@ pub struct ServerConfig {
     /// If a client supports this extension, and advertises support
     /// for one of the compression algorithms included here, the
     /// server certificate will be compressed according to [RFC8779].
-    ///
-    /// This only applies to TLS1.3 connections.  It is ignored for
-    /// TLS1.2 connections.
     ///
     /// [RFC8779]: https://datatracker.ietf.org/doc/rfc8879/
     pub cert_compressors: Vec<&'static dyn compress::CertCompressor>,
@@ -492,9 +467,6 @@ pub struct ServerConfig {
     /// extension is offered when requesting client authentication,
     /// and any compressed certificates are transparently decompressed
     /// during the handshake.
-    ///
-    /// This only applies to TLS1.3 connections.  It is ignored for
-    /// TLS1.2 connections.
     ///
     /// [RFC8779]: https://datatracker.ietf.org/doc/rfc8879/
     pub cert_decompressors: Vec<&'static dyn compress::CertDecompressor>,
@@ -595,12 +567,6 @@ impl ServerConfig {
     /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>). These are the
     /// same checks made when creating a QUIC server connection.
     pub fn quic_initial_suite(&self) -> Result<quic::Suite, Error> {
-        if !self.supports_version(ProtocolVersion::TLSv1_3, Protocol::Quic) {
-            return Err(Error::General(
-                "TLS 1.3 support is required for QUIC".into(),
-            ));
-        }
-
         let suite = self.provider.quic_initial()?;
 
         if self.max_early_data_size != 0 && self.max_early_data_size != 0xffff_ffff {
@@ -619,33 +585,12 @@ impl ServerConfig {
     /// is concerned only with cryptography, whereas this _also_ covers TLS-level
     /// configuration that NIST recommends.
     pub fn fips(&self) -> bool {
-        #[cfg(feature = "tls12")]
-        {
-            self.provider.fips() && self.require_ems
-        }
-
-        #[cfg(not(feature = "tls12"))]
-        {
-            self.provider.fips()
-        }
+        self.provider.fips()
     }
 
     /// Return the crypto provider used to construct this client configuration.
     pub fn crypto_provider(&self) -> &Arc<CryptoProvider> {
         &self.provider
-    }
-
-    /// We support a given TLS version if it's quoted in the configured
-    /// versions *and* at least one ciphersuite for this version is
-    /// also configured.
-    pub(crate) fn supports_version(&self, v: ProtocolVersion, protocol: Protocol) -> bool {
-        self.versions.contains(v)
-            && self
-                .provider
-                .cipher_suites
-                .iter()
-                .any(|cs| cs.version().version == v)
-            && protocol.supports_version(v)
     }
 
     pub(super) fn current_time(&self) -> Result<UnixTime, Error> {

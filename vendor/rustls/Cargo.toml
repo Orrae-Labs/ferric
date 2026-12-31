@@ -20,7 +20,6 @@ license = "Apache-2.0 OR ISC OR MIT"
 repository = "https://github.com/rustls/rustls"
 
 [features]
-default = ["tls12"]
 brotli = [
     "dep:brotli",
     "dep:brotli-decompressor",
@@ -29,15 +28,16 @@ fips = [
     "aws-lc-rs/fips",
     "webpki/aws-lc-rs-fips",
 ]
-tls12 = []
 zlib = ["dep:zlib-rs"]
 
 # These do nothing. Dependents enable them: `aws_lc_rs` hyper-rustls, tokio-rustls, quinn
-# and quinn-proto, `aws-lc-rs` dns-update-lite, `logging` hickory-net, and `std` almost all.
+# and quinn-proto, `aws-lc-rs` dns-update-lite, `logging` hickory-net,
+# `tls12` hickory-net and hyper-rustls, and `std` almost all.
 aws-lc-rs = []
 aws_lc_rs = []
 logging = []
 std = []
+tls12 = []
 # Named, but never enabled, by hyper-rustls, tokio-rustls and dns-update-lite.
 ring = []
 

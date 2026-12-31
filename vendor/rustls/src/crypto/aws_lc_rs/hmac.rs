@@ -3,7 +3,6 @@ use crate::crypto;
 
 pub(crate) static HMAC_SHA256: Hmac = Hmac(&aws_lc_rs::hmac::HMAC_SHA256);
 pub(crate) static HMAC_SHA384: Hmac = Hmac(&aws_lc_rs::hmac::HMAC_SHA384);
-#[allow(dead_code)] // Only used for TLS 1.2 prf test, and aws-lc-rs HPKE suites.
 pub(crate) static HMAC_SHA512: Hmac = Hmac(&aws_lc_rs::hmac::HMAC_SHA512);
 
 pub(crate) struct Hmac(&'static aws_lc_rs::hmac::Algorithm);

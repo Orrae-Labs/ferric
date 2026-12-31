@@ -12,7 +12,7 @@ use crate::client::{EchMode, EchStatus};
 use crate::common_state::{CommonState, Protocol, Side};
 use crate::conn::{ConnectionCore, UnbufferedConnectionCommon};
 use crate::crypto::{CryptoProvider, SupportedKxGroup};
-use crate::enums::{CipherSuite, ProtocolVersion, SignatureScheme};
+use crate::enums::{CipherSuite, SignatureScheme};
 use crate::error::Error;
 use crate::kernel::KernelConnection;
 use log::trace;
@@ -48,24 +48,6 @@ pub trait ClientSessionStore: fmt::Debug + Send + Sync {
     /// This is passed to [`ClientConfig::kx_selector`] when choosing key shares.  An extra
     /// round trip might happen if the resulting choice is unsatisfactory to the server.
     fn kx_hint(&self, server_name: &ServerName<'_>) -> Option<NamedGroup>;
-
-    /// Remember a TLS1.2 session.
-    ///
-    /// At most one of these can be remembered at a time, per `server_name`.
-    fn set_tls12_session(
-        &self,
-        server_name: ServerName<'static>,
-        value: persist::Tls12ClientSessionValue,
-    );
-
-    /// Get the most recently saved TLS1.2 session for `server_name` provided to `set_tls12_session`.
-    fn tls12_session(
-        &self,
-        server_name: &ServerName<'_>,
-    ) -> Option<persist::Tls12ClientSessionValue>;
-
-    /// Remove and forget any saved TLS1.2 session for `server_name`.
-    fn remove_tls12_session(&self, server_name: &ServerName<'static>);
 
     /// Remember a TLS1.3 ticket that might be retrieved later from `take_tls13_ticket`, allowing
     /// resumption of this session.
@@ -123,9 +105,6 @@ pub trait ResolvesClientCert: fmt::Debug + Send + Sync {
     fn only_raw_public_keys(&self) -> bool {
         false
     }
-
-    /// Return true if any certificates at all are available.
-    fn has_certs(&self) -> bool;
 }
 
 /// Common configuration for (typically) all connections made by a program.
@@ -227,31 +206,11 @@ pub struct ClientConfig {
     /// The default is false.
     pub enable_early_data: bool,
 
-    /// If set to `true`, requires the server to support the extended
-    /// master secret extraction method defined in [RFC 7627].
-    ///
-    /// The default is `true` if the configured [`CryptoProvider`] is
-    /// FIPS-compliant (i.e., [`CryptoProvider::fips()`] returns `true`),
-    /// `false` otherwise.
-    ///
-    /// It must be set to `true` to meet FIPS requirement mentioned in section
-    /// **D.Q Transition of the TLS 1.2 KDF to Support the Extended Master
-    /// Secret** from [FIPS 140-3 IG.pdf].
-    ///
-    /// [RFC 7627]: https://datatracker.ietf.org/doc/html/rfc7627
-    /// [FIPS 140-3 IG.pdf]: https://csrc.nist.gov/csrc/media/Projects/cryptographic-module-validation-program/documents/fips%20140-3/FIPS%20140-3%20IG.pdf
-    #[cfg(feature = "tls12")]
-    pub require_ems: bool,
-
     /// Provides the current system time
     pub time_provider: Arc<dyn TimeProvider>,
 
     /// Source of randomness and other crypto.
     pub(super) provider: Arc<CryptoProvider>,
-
-    /// Supported versions, in no particular order.  The default
-    /// is all supported versions.
-    pub(super) versions: versions::EnabledVersions,
 
     /// How to verify the server certificate chain.
     pub(super) verifier: Arc<dyn verify::ServerCertVerifier>,
@@ -262,9 +221,6 @@ pub struct ClientConfig {
     /// extension is offered, and any compressed certificates are
     /// transparently decompressed during the handshake.
     ///
-    /// This only applies to TLS1.3 connections.  It is ignored for
-    /// TLS1.2 connections.
-    ///
     /// [RFC8779]: https://datatracker.ietf.org/doc/rfc8879/
     pub cert_decompressors: Vec<&'static dyn compress::CertDecompressor>,
 
@@ -273,9 +229,6 @@ pub struct ClientConfig {
     /// If a server supports this extension, and advertises support
     /// for one of the compression algorithms included here, the
     /// client certificate will be compressed according to [RFC8779].
-    ///
-    /// This only applies to TLS1.3 connections.  It is ignored for
-    /// TLS1.2 connections.
     ///
     /// [RFC8779]: https://datatracker.ietf.org/doc/rfc8879/
     pub cert_compressors: Vec<&'static dyn compress::CertCompressor>,
@@ -404,11 +357,6 @@ impl ClientConfig {
     pub fn fips(&self) -> bool {
         let mut is_fips = self.provider.fips();
 
-        #[cfg(feature = "tls12")]
-        {
-            is_fips = is_fips && self.require_ems
-        }
-
         if let Some(ech_mode) = &self.ech_mode {
             is_fips = is_fips && ech_mode.fips();
         }
@@ -434,33 +382,7 @@ impl ClientConfig {
     /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>), which is returned
     /// on success. These are the same checks made when creating a QUIC client connection.
     pub fn check_quic(&self) -> Result<quic::Suite, Error> {
-        if !self
-            .versions
-            .contains(ProtocolVersion::TLSv1_3)
-        {
-            return Err(Error::General(
-                "TLS 1.3 support is required for QUIC".into(),
-            ));
-        }
-
         self.provider.quic_initial()
-    }
-
-    pub(super) fn needs_key_share(&self) -> bool {
-        self.supports_version(ProtocolVersion::TLSv1_3, Protocol::Tcp)
-    }
-
-    /// We support a given TLS version if it's quoted in the configured
-    /// versions *and* at least one ciphersuite for this version is
-    /// also configured.
-    pub(crate) fn supports_version(&self, v: ProtocolVersion, protocol: Protocol) -> bool {
-        self.versions.contains(v)
-            && self
-                .provider
-                .cipher_suites
-                .iter()
-                .any(|cs| cs.version().version == v)
-            && protocol.supports_version(v)
     }
 
     pub(super) fn find_cipher_suite(
@@ -478,13 +400,12 @@ impl ClientConfig {
     pub(super) fn find_kx_group(
         &self,
         group: NamedGroup,
-        version: ProtocolVersion,
     ) -> Option<&'static dyn SupportedKxGroup> {
         self.provider
             .kx_groups
             .iter()
             .copied()
-            .find(|skxg| skxg.usable_for_version(version) && skxg.name() == group)
+            .find(|skxg| skxg.name() == group)
     }
 
     pub(super) fn current_time(&self) -> Result<UnixTime, Error> {
@@ -617,73 +538,36 @@ pub struct Resumption {
     /// How we store session data or tickets. The default is to use an in-memory
     /// [super::handy::ClientSessionMemoryCache].
     pub(super) store: Arc<dyn ClientSessionStore>,
-
-    /// What mechanism is used for resuming a TLS 1.2 session.
-    pub(super) tls12_resumption: Tls12Resumption,
 }
 
 impl Resumption {
     /// Create a new `Resumption` that stores data for the given number of sessions in memory.
     ///
-    /// This is the default `Resumption` choice, and enables resuming a TLS 1.2 session with
-    /// a session id or RFC 5077 ticket.
+    /// This is the default `Resumption` choice.
     pub fn in_memory_sessions(num: usize) -> Self {
         Self {
             store: Arc::new(super::handy::ClientSessionMemoryCache::new(num)),
-            tls12_resumption: Tls12Resumption::SessionIdOrTickets,
         }
     }
 
     /// Use a custom [`ClientSessionStore`] implementation to store sessions.
-    ///
-    /// By default, enables resuming a TLS 1.2 session with a session id or RFC 5077 ticket.
     pub fn store(store: Arc<dyn ClientSessionStore>) -> Self {
-        Self {
-            store,
-            tls12_resumption: Tls12Resumption::SessionIdOrTickets,
-        }
+        Self { store }
     }
 
     /// Disable all use of session resumption.
     pub fn disabled() -> Self {
         Self {
             store: Arc::new(NoClientSessionStorage),
-            tls12_resumption: Tls12Resumption::Disabled,
         }
-    }
-
-    /// Configure whether TLS 1.2 sessions may be resumed, and by what mechanism.
-    ///
-    /// This is meaningless if you've disabled resumption entirely, which is the case in `no-std`
-    /// contexts.
-    pub fn tls12_resumption(mut self, tls12: Tls12Resumption) -> Self {
-        self.tls12_resumption = tls12;
-        self
     }
 }
 
 impl Default for Resumption {
-    /// Create an in-memory session store resumption with up to 256 server names, allowing
-    /// a TLS 1.2 session to resume with a session id or RFC 5077 ticket.
+    /// Create an in-memory session store resumption with up to 256 server names.
     fn default() -> Self {
         Self::in_memory_sessions(256)
     }
-}
-
-/// What mechanisms to support for resuming a TLS 1.2 session.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Tls12Resumption {
-    /// Disable 1.2 resumption.
-    Disabled,
-    /// Support 1.2 resumption using session ids only.
-    SessionIdOnly,
-    /// Support 1.2 resumption using session ids or RFC 5077 tickets.
-    ///
-    /// See[^1] for why you might like to disable RFC 5077 by instead choosing the `SessionIdOnly`
-    /// option. Note that TLS 1.3 tickets do not have those issues.
-    ///
-    /// [^1]: <https://words.filippo.io/we-need-to-talk-about-session-tickets/>
-    SessionIdOrTickets,
 }
 
 /// Container for unsafe APIs

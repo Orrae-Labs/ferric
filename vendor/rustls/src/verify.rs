@@ -3,7 +3,7 @@ use core::fmt::Debug;
 use pki_types::{CertificateDer, ServerName, UnixTime};
 
 use crate::enums::SignatureScheme;
-use crate::error::{Error, InvalidMessage};
+use crate::error::{Error, InvalidMessage, PeerIncompatible};
 use crate::msgs::base::PayloadU16;
 use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::handshake::DistinguishedName;
@@ -88,6 +88,19 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
         now: UnixTime,
     ) -> Result<ServerCertVerified, Error>;
 
+    /// Verify a TLS1.2 signature allegedly by the given server certificate.
+    ///
+    /// This is not called: TLS1.2 is not supported.  The default implementation
+    /// refuses the signature.  `rustls-platform-verifier` implements this method.
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        Err(PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig.into())
+    }
+
     /// Verify a signature allegedly by the given server certificate.
     ///
     /// `message` is not hashed, and needs hashing during the verification.
@@ -100,30 +113,9 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
     /// Otherwise, return an error -- rustls will send an alert and abort the
     /// connection.
     ///
-    /// This method is only called for TLS1.2 handshakes.  Note that, in TLS1.2,
-    /// SignatureSchemes such as `SignatureScheme::ECDSA_NISTP256_SHA256` are not
-    /// in fact bound to the specific curve implied in their name.
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error>;
-
-    /// Verify a signature allegedly by the given server certificate.
-    ///
-    /// This method is only called for TLS1.3 handshakes.
-    ///
-    /// This method is very similar to `verify_tls12_signature`: but note the
-    /// tighter ECDSA SignatureScheme semantics -- e.g. `SignatureScheme::ECDSA_NISTP256_SHA256`
+    /// Note the ECDSA SignatureScheme semantics -- e.g. `SignatureScheme::ECDSA_NISTP256_SHA256`
     /// must only validate signatures using public keys on the right curve --
     /// rustls does not enforce this requirement for you.
-    ///
-    /// `cert` has already been validated by [`ServerCertVerifier::verify_server_cert`].
-    ///
-    /// If and only if the signature is valid, return `Ok(HandshakeSignatureValid)`.
-    /// Otherwise, return an error -- rustls will send an alert and abort the
-    /// connection.
     fn verify_tls13_signature(
         &self,
         message: &[u8],
@@ -132,7 +124,7 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
     ) -> Result<HandshakeSignatureValid, Error>;
 
     /// Return the list of SignatureSchemes that this verifier will handle,
-    /// in `verify_tls12_signature` and `verify_tls13_signature` calls.
+    /// in `verify_tls13_signature` calls.
     ///
     /// This should be in priority order, with the most preferred first.
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme>;
@@ -146,7 +138,6 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
     /// Return the [`DistinguishedName`]s of certificate authorities that this verifier trusts.
     ///
     /// If specified, will be sent as the [`certificate_authorities`] extension in ClientHello.
-    /// Note that this is only applicable to TLS 1.3.
     ///
     /// [`certificate_authorities`]: https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.4
     fn root_hint_subjects(&self) -> Option<&[DistinguishedName]> {
@@ -222,6 +213,19 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
         now: UnixTime,
     ) -> Result<ClientCertVerified, Error>;
 
+    /// Verify a TLS1.2 signature allegedly by the given client certificate.
+    ///
+    /// This is not called: TLS1.2 is not supported.  The default implementation
+    /// refuses the signature.  `rustls-platform-verifier` implements this method.
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        Err(PeerIncompatible::Tls12NotOfferedOrEnabled.into())
+    }
+
     /// Verify a signature allegedly by the given client certificate.
     ///
     /// `message` is not hashed, and needs hashing during the verification.
@@ -234,23 +238,7 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
     /// Otherwise, return an error -- rustls will send an alert and abort the
     /// connection.
     ///
-    /// This method is only called for TLS1.2 handshakes.  Note that, in TLS1.2,
-    /// SignatureSchemes such as `SignatureScheme::ECDSA_NISTP256_SHA256` are not
-    /// in fact bound to the specific curve implied in their name.
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error>;
-
-    /// Verify a signature allegedly by the given client certificate.
-    ///
-    /// This method is only called for TLS1.3 handshakes.
-    ///
-    /// This method is very similar to `verify_tls12_signature`, but note the
-    /// tighter ECDSA SignatureScheme semantics in TLS 1.3. For example,
-    /// `SignatureScheme::ECDSA_NISTP256_SHA256`
+    /// Note the ECDSA SignatureScheme semantics -- e.g. `SignatureScheme::ECDSA_NISTP256_SHA256`
     /// must only validate signatures using public keys on the right curve --
     /// rustls does not enforce this requirement for you.
     fn verify_tls13_signature(
@@ -261,7 +249,7 @@ pub trait ClientCertVerifier: Debug + Send + Sync {
     ) -> Result<HandshakeSignatureValid, Error>;
 
     /// Return the list of SignatureSchemes that this verifier will handle,
-    /// in `verify_tls12_signature` and `verify_tls13_signature` calls.
+    /// in `verify_tls13_signature` calls.
     ///
     /// This should be in priority order, with the most preferred first.
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme>;
@@ -297,15 +285,6 @@ impl ClientCertVerifier for NoClientAuth {
         _intermediates: &[CertificateDer<'_>],
         _now: UnixTime,
     ) -> Result<ClientCertVerified, Error> {
-        unimplemented!();
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
         unimplemented!();
     }
 

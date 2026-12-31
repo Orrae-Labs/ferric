@@ -1,4 +1,4 @@
-use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
+use crate::enums::{AlertDescription, ContentType, ProtocolVersion};
 use crate::error::InvalidMessage;
 use crate::msgs::alert::AlertMessagePayload;
 use crate::msgs::base::Payload;
@@ -158,15 +158,6 @@ pub struct Message<'a> {
 }
 
 impl Message<'_> {
-    pub fn is_handshake_type(&self, hstyp: HandshakeType) -> bool {
-        // Bit of a layering violation, but OK.
-        if let MessagePayload::Handshake { parsed, .. } = &self.payload {
-            parsed.0.handshake_type() == hstyp
-        } else {
-            false
-        }
-    }
-
     pub fn build_alert(level: AlertLevel, desc: AlertDescription) -> Self {
         Self {
             version: ProtocolVersion::TLSv1_2,

@@ -208,13 +208,6 @@ impl Debug for RsaSigner {
 /// A SigningKey that uses exactly one TLS-level SignatureScheme
 /// and one aws-lc-rs-level signature::SigningAlgorithm.
 ///
-/// Compare this to RsaSigningKey, which for a particular key is
-/// willing to sign with several algorithms.  This is quite poor
-/// cryptography practice, but is necessary because a given RSA key
-/// is expected to work in TLS1.2 (PKCS#1 signatures) and TLS1.3
-/// (PSS signatures) -- nobody is willing to obtain certificates for
-/// different protocol versions.
-///
 /// Currently this is only implemented for ECDSA keys.
 struct EcdsaSigningKey {
     key: Arc<EcdsaKeyPair>,
@@ -443,13 +436,6 @@ impl PqdsaKeyKind {
 
 /// A SigningKey that uses exactly one TLS-level SignatureScheme
 /// and one aws-lc-rs-level signature::SigningAlgorithm.
-///
-/// Compare this to RsaSigningKey, which for a particular key is
-/// willing to sign with several algorithms.  This is quite poor
-/// cryptography practice, but is necessary because a given RSA key
-/// is expected to work in TLS1.2 (PKCS#1 signatures) and TLS1.3
-/// (PSS signatures) -- nobody is willing to obtain certificates for
-/// different protocol versions.
 ///
 /// Currently this is only implemented for Ed25519 keys.
 struct Ed25519SigningKey {
