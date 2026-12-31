@@ -336,17 +336,17 @@ impl<'a> Codec<'a> for ServerNamePayload<'a> {
                     Some(Self::SingleDnsName(dns_name.to_owned()))
                 }
 
-                HostNamePayload::IpAddress(_invalid) => {
+                HostNamePayload::IpAddress(invalid) => {
                     warn!(
-                        "Illegal SNI extension: ignoring IP address presented as hostname ({_invalid:?})"
+                        "Illegal SNI extension: ignoring IP address presented as hostname ({invalid:?})"
                     );
                     Some(Self::IpAddress)
                 }
 
-                HostNamePayload::Invalid(_invalid) => {
+                HostNamePayload::Invalid(invalid) => {
                     warn!(
                         "Illegal SNI hostname received {:?}",
-                        String::from_utf8_lossy(&_invalid.0)
+                        String::from_utf8_lossy(&invalid.0)
                     );
                     Some(Self::Invalid)
                 }
@@ -899,7 +899,7 @@ extension_struct! {
         ExtensionType::SupportedVersions =>
             pub(crate) supported_versions: Option<SupportedProtocolVersions>,
 
-        /// Stateless HelloRetryRequest cookie (RFC8446)
+        /// Stateless `HelloRetryRequest` cookie (RFC8446)
         ExtensionType::Cookie =>
             pub(crate) cookie: Option<PayloadU16<NonEmpty>>,
 
@@ -2223,14 +2223,14 @@ impl HandshakePayload<'_> {
         }
     }
 
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "every other type is the same on the wire"
+    )]
     const fn wire_handshake_type(&self) -> HandshakeType {
         match self.handshake_type() {
             // A `HelloRetryRequest` appears on the wire as a `ServerHello` with a magic `random` value.
             HandshakeType::HelloRetryRequest => HandshakeType::ServerHello,
-            #[expect(
-                clippy::wildcard_enum_match_arm,
-                reason = "every other type is the same on the wire"
-            )]
             other => other,
         }
     }
@@ -2283,6 +2283,10 @@ impl<'a> HandshakeMessagePayload<'a> {
         let len = codec::u24::read(r)?.0 as usize;
         let mut sub = r.sub(len)?;
 
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "all types that are not parsed stay opaque"
+        )]
         let payload = match typ {
             HandshakeType::ClientHello => {
                 HandshakePayload::ClientHello(ClientHelloPayload::read(&mut sub)?)
@@ -2340,10 +2344,6 @@ impl<'a> HandshakeMessagePayload<'a> {
                 return Err(InvalidMessage::UnexpectedMessage("HelloRetryRequest"));
             }
             // Also the types that have a TLS 1.3 form only, when `vers` is older.
-            #[expect(
-                clippy::wildcard_enum_match_arm,
-                reason = "all types that are not parsed stay opaque"
-            )]
             _ => HandshakePayload::Unknown((typ, Payload::read(&mut sub))),
         };
 
@@ -2570,7 +2570,7 @@ impl Codec<'_> for EchConfigPayload {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EchConfigExtension {
     Unknown(UnknownExtension),
 }
@@ -2598,7 +2598,10 @@ impl Codec<'_> for EchConfigExtension {
         let len = u16::read(r)? as usize;
         let mut sub = r.sub(len)?;
 
-        #[allow(clippy::match_single_binding)] // Future-proofing.
+        #[expect(
+            clippy::match_single_binding,
+            reason = "every extension is unknown so far; the match is where a known one goes"
+        )]
         let ext = match typ {
             _ => Self::Unknown(UnknownExtension::read(typ, &mut sub)),
         };

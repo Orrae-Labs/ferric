@@ -47,7 +47,7 @@ impl<'a> Payload<'a> {
         }
     }
 
-    pub fn read(r: &mut Reader<'a>) -> Self {
+    pub const fn read(r: &mut Reader<'a>) -> Self {
         Self::Borrowed(r.rest())
     }
 }

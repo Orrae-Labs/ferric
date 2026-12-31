@@ -34,7 +34,7 @@ impl HandshakeDeframer {
     /// `outer_discard` is the rightmost extent of the original message.
     pub(crate) fn input_message(
         &mut self,
-        msg: InboundPlainMessage<'_>,
+        msg: &InboundPlainMessage<'_>,
         containing_buffer: &Locator,
         outer_discard: usize,
     ) {
@@ -377,7 +377,7 @@ mod tests {
         };
         let locator = Locator::new(within);
         let discard = locator.locate(slice).end;
-        hs.input_message(msg, &locator, discard);
+        hs.input_message(&msg, &locator, discard);
     }
 
     #[test]
@@ -477,7 +477,7 @@ mod tests {
             let plain = message.unwrap().into_plain_message();
             println!("message {plain:?}");
 
-            hs.input_message(plain, &locator, iter.bytes_consumed());
+            hs.input_message(&plain, &locator, iter.bytes_consumed());
         }
 
         hs.coalesce(&mut input[..]).unwrap();

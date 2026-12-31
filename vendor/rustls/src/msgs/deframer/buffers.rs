@@ -77,7 +77,7 @@ impl<'b> Coalescer<'b> {
 
     #[inline]
     pub(crate) fn copy_within(&mut self, from: Range<usize>, to: Range<usize>) {
-        debug_assert!(from.len() == to.len());
+        debug_assert_eq!(from.len(), to.len());
         debug_assert!(self.slice.get(from.clone()).is_some());
         debug_assert!(self.slice.get(to.clone()).is_some());
         self.slice.copy_within(from, to.start);
@@ -158,7 +158,6 @@ pub(crate) struct DeframerVecBuffer {
 impl DeframerVecBuffer {
     /// Discard `taken` bytes from the start of our buffer.
     pub(crate) fn discard(&mut self, taken: usize) {
-        #[allow(clippy::comparison_chain)]
         if taken < self.used {
             /* Before:
              * +----------+----------+----------+
@@ -175,7 +174,7 @@ impl DeframerVecBuffer {
 
             self.buf.copy_within(taken..self.used, 0);
             self.used -= taken;
-        } else if taken >= self.used {
+        } else {
             self.used = 0;
         }
     }

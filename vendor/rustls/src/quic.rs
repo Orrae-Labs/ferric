@@ -418,7 +418,7 @@ mod connection {
             let range = self.deframer_buffer.extend(plaintext);
 
             self.core.hs_deframer.input_message(
-                InboundPlainMessage {
+                &InboundPlainMessage {
                     typ: ContentType::Handshake,
                     version: ProtocolVersion::TLSv1_3,
                     payload: &self.deframer_buffer.filled()[range.clone()],
