@@ -54,7 +54,6 @@ impl Order {
         }
     }
 
-    /// The identifiers of the authorizations of the order.
     pub fn identifiers(&mut self) -> Identifiers<'_> {
         Identifiers {
             inner: AuthStream {
@@ -310,7 +309,6 @@ pub struct Authorizations<'a> {
 }
 
 impl Authorizations<'_> {
-    /// The next authorization.
     pub async fn next(&mut self) -> Option<Result<AuthorizationHandle<'_>, Error>> {
         Some(self.inner.next().await?.map(|state| AuthorizationHandle {
             state,
@@ -326,7 +324,6 @@ pub struct Identifiers<'a> {
 }
 
 impl<'a> Identifiers<'a> {
-    /// The identifier of the next authorization.
     pub async fn next(&mut self) -> Option<Result<AuthorizedIdentifier<'a>, Error>> {
         Some(self.inner.next().await?.map(|state| state.identifier()))
     }
@@ -365,7 +362,6 @@ impl<'a> AuthorizationHandle<'a> {
         self.state.status
     }
 
-    /// The challenge of the given type, if the server offers one.
     pub fn challenge(&'a mut self, r#type: &ChallengeType) -> Option<ChallengeHandle<'a>> {
         let challenge = self
             .state
@@ -409,7 +405,6 @@ impl ChallengeHandle<'_> {
             .map_or_else(|| Ok(()), |problem| Err(Error::Api(problem)))
     }
 
-    /// The token of the challenge.
     #[must_use]
     pub fn token(&self) -> &str {
         &self.challenge.token

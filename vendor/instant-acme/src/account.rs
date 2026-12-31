@@ -140,7 +140,6 @@ impl Account {
         Ok((Problem::check::<RenewalInfo>(response)?, delay))
     }
 
-    /// The account URL.
     #[must_use]
     pub fn id(&self) -> &str {
         &self.inner.id

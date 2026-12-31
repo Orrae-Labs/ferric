@@ -29,7 +29,7 @@ impl JoseJson {
             url,
         })?;
         let payload = match payload {
-            Some(data) => base64(&data)?,
+            Some(payload) => base64(payload)?,
             None => String::new(),
         };
 

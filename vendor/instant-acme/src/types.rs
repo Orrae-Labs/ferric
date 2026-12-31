@@ -169,7 +169,6 @@ impl<'a> NewOrder<'a> {
         self
     }
 
-    /// The profile of the certificate.
     #[must_use]
     pub const fn profile(mut self, profile: &'a str) -> Self {
         self.profile = Some(profile);
