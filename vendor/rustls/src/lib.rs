@@ -178,7 +178,7 @@
 
 // Require docs for public APIs, deny unsafe code, etc.
 #![forbid(unsafe_code, unused_must_use)]
-#![cfg_attr(not(any(read_buf, bench, coverage_nightly)), forbid(unstable_features))]
+#![forbid(unstable_features)]
 #![warn(
     clippy::alloc_instead_of_core,
     clippy::manual_let_else,
@@ -211,24 +211,6 @@
     clippy::single_component_path_imports,
     clippy::new_without_default
 )]
-// Enable documentation for all features on docs.rs
-#![cfg_attr(rustls_docsrs, feature(doc_cfg))]
-// Enable coverage() attr for nightly coverage builds, see
-// <https://github.com/rust-lang/rust/issues/84605>
-// (`coverage_nightly` is a cfg set by `cargo-llvm-cov`)
-#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
-// XXX: Because of https://github.com/rust-lang/rust/issues/54726, we cannot
-// write `#![rustversion::attr(nightly, feature(read_buf))]` here. Instead,
-// build.rs set `read_buf` for (only) Rust Nightly to get the same effect.
-//
-// All the other conditional logic in the crate could use
-// `#[rustversion::nightly]` instead of `#[cfg(read_buf)]`; `#[cfg(read_buf)]`
-// is used to avoid needing `rustversion` to be compiled twice during
-// cross-compiling.
-#![cfg_attr(read_buf, feature(read_buf))]
-#![cfg_attr(read_buf, feature(core_io))]
-#![cfg_attr(read_buf, feature(core_io_borrowed_buf))]
-#![cfg_attr(bench, feature(test))]
 #![no_std]
 
 extern crate alloc;
@@ -244,9 +226,6 @@ extern crate std;
 use crate::crypto::CryptoProvider;
 
 // Import `test` sysroot crate for `Bencher` definitions.
-#[cfg(bench)]
-#[allow(unused_extern_crates)]
-extern crate test;
 
 // log for logging (optional).
 #[cfg(feature = "logging")]
@@ -291,8 +270,6 @@ mod tls12;
 mod tls13;
 mod vecbuf;
 mod verify;
-#[cfg(test)]
-mod verifybench;
 mod x509;
 #[macro_use]
 mod check;
@@ -537,9 +514,6 @@ pub mod quic;
 #[cfg(any(feature = "std", feature = "hashbrown"))] // < XXX: incorrect feature gate
 /// APIs for implementing TLS tickets
 pub mod ticketer;
-
-/// This is the rustls manual.
-pub mod manual;
 
 pub mod time_provider;
 

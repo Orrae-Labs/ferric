@@ -147,21 +147,3 @@ mod tests {
     }
 }
 
-#[cfg(bench)]
-mod benchmarks {
-    #[bench]
-    fn bench_sha256(b: &mut test::Bencher) {
-        use crate::crypto::aws_lc_rs::hmac;
-        use crate::crypto::hmac::Hmac;
-
-        let label = &b"extended master secret"[..];
-        let seed = [0u8; 32];
-        let key = &b"secret"[..];
-
-        b.iter(|| {
-            let mut out = [0u8; 48];
-            super::prf(&mut out, &*hmac::HMAC_SHA256.with_key(key), &label, &seed);
-            test::black_box(out);
-        });
-    }
-}

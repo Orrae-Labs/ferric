@@ -101,22 +101,6 @@ impl ChunkVecBuffer {
         first
     }
 
-    #[cfg(read_buf)]
-    /// Read data out of this object, writing it into `cursor`.
-    pub(crate) fn read_buf(
-        &mut self,
-        mut cursor: core::io::BorrowedCursor<'_, u8>,
-    ) -> io::Result<()> {
-        while !self.is_empty() && cursor.capacity() > 0 {
-            let chunk = &self.chunks[0][self.prefix_used..];
-            let used = cmp::min(chunk.len(), cursor.capacity());
-            cursor.append(&chunk[..used]);
-            self.consume(used);
-        }
-
-        Ok(())
-    }
-
     /// Inspect the first chunk from this object.
     pub(crate) fn peek(&self) -> Option<&[u8]> {
         self.chunks
@@ -292,86 +276,5 @@ mod tests {
         }
     }
 
-    #[cfg(read_buf)]
-    #[test]
-    fn read_buf() {
-        use core::io::BorrowedBuf;
-        use core::mem::MaybeUninit;
-
-        {
-            let mut cvb = ChunkVecBuffer::new(None);
-            cvb.append(b"test ".to_vec());
-            cvb.append(b"fixture ".to_vec());
-            cvb.append(b"data".to_vec());
-
-            let mut buf = [MaybeUninit::<u8>::uninit(); 8];
-            let mut buf: BorrowedBuf<'_, u8> = buf.as_mut_slice().into();
-            cvb.read_buf(buf.unfilled()).unwrap();
-            assert_eq!(buf.filled(), b"test fix");
-            buf.clear();
-            cvb.read_buf(buf.unfilled()).unwrap();
-            assert_eq!(buf.filled(), b"ture dat");
-            buf.clear();
-            cvb.read_buf(buf.unfilled()).unwrap();
-            assert_eq!(buf.filled(), b"a");
-        }
-
-        {
-            let mut cvb = ChunkVecBuffer::new(None);
-            cvb.append(b"short message".to_vec());
-
-            let mut buf = [MaybeUninit::<u8>::uninit(); 1024];
-            let mut buf: BorrowedBuf<'_, u8> = buf.as_mut_slice().into();
-            cvb.read_buf(buf.unfilled()).unwrap();
-            assert_eq!(buf.filled(), b"short message");
-        }
-    }
 }
 
-#[cfg(bench)]
-mod benchmarks {
-    use alloc::vec;
-
-    use super::ChunkVecBuffer;
-
-    #[bench]
-    fn read_one_byte_from_large_message(b: &mut test::Bencher) {
-        b.iter(|| {
-            let mut cvb = ChunkVecBuffer::new(None);
-            cvb.append(vec![0u8; 16_384]);
-            assert_eq!(1, cvb.read(&mut [0u8]).unwrap());
-        });
-    }
-
-    #[bench]
-    fn read_all_individual_from_large_message(b: &mut test::Bencher) {
-        b.iter(|| {
-            let mut cvb = ChunkVecBuffer::new(None);
-            cvb.append(vec![0u8; 16_384]);
-            loop {
-                if let Ok(0) = cvb.read(&mut [0u8]) {
-                    break;
-                }
-            }
-        });
-    }
-
-    #[bench]
-    fn read_half_bytes_from_large_message(b: &mut test::Bencher) {
-        b.iter(|| {
-            let mut cvb = ChunkVecBuffer::new(None);
-            cvb.append(vec![0u8; 16_384]);
-            assert_eq!(8192, cvb.read(&mut [0u8; 8192]).unwrap());
-            assert_eq!(8192, cvb.read(&mut [0u8; 8192]).unwrap());
-        });
-    }
-
-    #[bench]
-    fn read_entire_large_message(b: &mut test::Bencher) {
-        b.iter(|| {
-            let mut cvb = ChunkVecBuffer::new(None);
-            cvb.append(vec![0u8; 16_384]);
-            assert_eq!(16_384, cvb.read(&mut [0u8; 16_384]).unwrap());
-        });
-    }
-}

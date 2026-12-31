@@ -89,11 +89,6 @@ where
         self.conn.reader().read(buf)
     }
 
-    #[cfg(read_buf)]
-    fn read_buf(&mut self, cursor: core::io::BorrowedCursor<'_, u8>) -> Result<()> {
-        self.prepare_read()?;
-        self.conn.reader().read_buf(cursor)
-    }
 }
 
 impl<'a, C, T, S> BufRead for Stream<'a, C, T>
@@ -245,10 +240,6 @@ where
         self.as_stream().read(buf)
     }
 
-    #[cfg(read_buf)]
-    fn read_buf(&mut self, cursor: core::io::BorrowedCursor<'_, u8>) -> Result<()> {
-        self.as_stream().read_buf(cursor)
-    }
 }
 
 impl<C, T, S> BufRead for StreamOwned<C, T>

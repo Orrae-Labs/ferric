@@ -1290,7 +1290,6 @@ mod tests {
     }
 
     impl Hpke for MockHpke {
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn seal(
             &self,
             _info: &[u8],
@@ -1309,7 +1308,6 @@ mod tests {
             Ok((EncapsulatedSecret(vec![]), Box::new(MockHpkeSealer)))
         }
 
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn open(
             &self,
             _enc: &EncapsulatedSecret,
@@ -1321,7 +1319,6 @@ mod tests {
             todo!()
         }
 
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn setup_opener(
             &self,
             _enc: &EncapsulatedSecret,
@@ -1331,7 +1328,6 @@ mod tests {
             todo!()
         }
 
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn generate_key_pair(
             &self,
         ) -> Result<(HpkePublicKey, crate::crypto::hpke::HpkePrivateKey), Error> {

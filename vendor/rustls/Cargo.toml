@@ -3,7 +3,7 @@ edition = "2021"
 rust-version = "1.71"
 name = "rustls"
 version = "0.23.49"
-build = "build.rs"
+build = false
 publish = false
 autolib = false
 autobins = false
@@ -12,7 +12,7 @@ autotests = false
 autobenches = false
 description = "Rustls is a modern TLS library written in Rust."
 homepage = "https://github.com/rustls/rustls"
-readme = "README.md"
+readme = false
 categories = [
     "network-programming",
     "cryptography",
@@ -36,10 +36,6 @@ fips = [
     "webpki/aws-lc-rs-fips",
 ]
 logging = ["log"]
-read_buf = [
-    "rustversion",
-    "std",
-]
 std = [
     "webpki/std",
     "pki-types/std",
@@ -122,17 +118,3 @@ version = "1.8"
 [dependencies.zlib-rs]
 version = "0.6"
 optional = true
-
-[build-dependencies.rustversion]
-version = "1.0.6"
-optional = true
-
-[lints.rust.unexpected_cfgs]
-level = "warn"
-priority = 0
-check-cfg = [
-    "cfg(bench)",
-    "cfg(coverage_nightly)",
-    "cfg(read_buf)",
-    "cfg(rustls_docsrs)",
-]

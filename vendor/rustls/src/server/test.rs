@@ -553,7 +553,6 @@ mod tests {
     struct ActiveFakeFfdhe;
 
     impl ActiveKeyExchange for ActiveFakeFfdhe {
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn complete(
             self: Box<Self>,
             _peer_pub_key: &[u8],

@@ -328,7 +328,6 @@ mod tests {
             Ok(HandshakeSignatureValid::assertion())
         }
 
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn verify_tls13_signature(
             &self,
             _message: &[u8],
@@ -556,7 +555,6 @@ mod tests {
             Some(self.0.as_slice())
         }
 
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn verify_server_cert(
             &self,
             _end_entity: &CertificateDer<'_>,
@@ -568,7 +566,6 @@ mod tests {
             unreachable!()
         }
 
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn verify_tls12_signature(
             &self,
             _message: &[u8],
@@ -578,7 +575,6 @@ mod tests {
             unreachable!()
         }
 
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn verify_tls13_signature(
             &self,
             _message: &[u8],
@@ -597,7 +593,6 @@ mod tests {
     struct ServerVerifierRequiringRpk;
 
     impl ServerCertVerifier for ServerVerifierRequiringRpk {
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn verify_server_cert(
             &self,
             _end_entity: &CertificateDer<'_>,
@@ -609,7 +604,6 @@ mod tests {
             todo!()
         }
 
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn verify_tls12_signature(
             &self,
             _message: &[u8],
@@ -619,7 +613,6 @@ mod tests {
             todo!()
         }
 
-        #[cfg_attr(coverage_nightly, coverage(off))]
         fn verify_tls13_signature(
             &self,
             _message: &[u8],

@@ -142,23 +142,6 @@ pub use crate::suites::CipherSuiteCommon;
 /// - **Authentication key loading** - see [`crypto::KeyProvider::load_private_key()`] and
 ///   [`sign::SigningKey`].
 ///
-/// # Example code
-///
-/// See custom [`provider-example/`] for a full client and server example that uses
-/// cryptography from the [`RustCrypto`] and [`dalek-cryptography`] projects.
-///
-/// ```shell
-/// $ cargo run --example client | head -3
-/// Current ciphersuite: TLS13_CHACHA20_POLY1305_SHA256
-/// HTTP/1.1 200 OK
-/// Content-Type: text/html; charset=utf-8
-/// Content-Length: 19899
-/// ```
-///
-/// [`provider-example/`]: https://github.com/rustls/rustls/tree/main/provider-example/
-/// [`RustCrypto`]: https://github.com/RustCrypto
-/// [`dalek-cryptography`]: https://github.com/dalek-cryptography
-///
 /// # FIPS-approved cryptography
 /// The `fips` crate feature enables use of the `aws-lc-rs` crate in FIPS mode.
 ///
@@ -299,10 +282,8 @@ pub trait SecureRandom: Send + Sync + Debug {
 ///
 /// This trait is intended to be used with private key material that is sourced from DER,
 /// such as a private-key that may be present on-disk. It is not intended to be used with
-/// keys held in hardware security modules (HSMs) or physical tokens. For these use-cases
-/// see the Rustls manual section on [customizing private key usage].
-///
-/// [customizing private key usage]: <https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#customising-private-key-usage>
+/// keys held in hardware security modules (HSMs) or physical tokens. For those, implement
+/// [`SigningKey`] and return it from a certificate resolver.
 pub trait KeyProvider: Send + Sync + Debug {
     /// Decode and validate a private signing key from `key_der`.
     ///
@@ -639,9 +620,6 @@ impl From<Vec<u8>> for SharedSecret {
 /// FIPS-approved cryptography, and will not compile if you make
 /// a mistake with cargo features.
 ///
-/// See our [FIPS documentation](crate::manual::_06_fips) for
-/// more detail.
-///
 /// Install this as the process-default provider, like:
 ///
 /// ```rust
@@ -665,8 +643,7 @@ impl From<Vec<u8>> for SharedSecret {
 ///     .with_no_client_auth();
 /// # }
 /// ```
-#[cfg(any(feature = "fips", rustls_docsrs))]
-#[cfg_attr(rustls_docsrs, doc(cfg(feature = "fips")))]
+#[cfg(feature = "fips")]
 pub fn default_fips_provider() -> CryptoProvider {
     aws_lc_rs::default_provider()
 }
