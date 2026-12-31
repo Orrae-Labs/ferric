@@ -278,6 +278,8 @@ impl ClientConfig {
     /// [the process-default `CryptoProvider`][CryptoProvider#using-the-per-process-default-cryptoprovider]
     /// and the provided protocol versions.
     ///
+    /// # Panics
+    ///
     /// Panics if
     /// - the supported versions are not compatible with the provider (eg.
     ///   the combination of ciphersuites supported by the provider and supported
@@ -288,6 +290,10 @@ impl ClientConfig {
     /// For more information, see the [`ConfigBuilder`] documentation.
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
     #[must_use]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the panic is documented, and the choice depends only on the caller's setup"
+    )]
     pub fn builder_with_protocol_versions(
         versions: &[&'static versions::SupportedProtocolVersion],
     ) -> ConfigBuilder<Self, WantsVerifier> {
@@ -378,6 +384,10 @@ impl ClientConfig {
     /// a QUIC-compatible `TLS13_AES_128_GCM_SHA256` to protect initial packets
     /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>), which is returned
     /// on success. These are the same checks made when creating a QUIC client connection.
+    ///
+    /// # Errors
+    ///
+    /// The provider has no QUIC-compatible `TLS13_AES_128_GCM_SHA256`.
     pub fn check_quic(&self) -> Result<quic::Suite, Error> {
         self.provider.quic_initial()
     }
@@ -736,11 +746,20 @@ mod connection {
         /// Make a new `ClientConnection`.  `config` controls how
         /// we behave in the TLS protocol, `name` is the
         /// name of the server we want to talk to.
+        ///
+        /// # Errors
+        ///
+        /// The configuration has an invalid `max_fragment_size`, or the `ClientHello` cannot
+        /// be built, for example because randomness or a key exchange is not available.
         pub fn new(config: Arc<ClientConfig>, name: ServerName<'static>) -> Result<Self, Error> {
             Self::new_with_alpn(config.clone(), name, config.alpn_protocols.clone())
         }
 
         /// Make a new `ClientConnection` with custom ALPN protocols.
+        ///
+        /// # Errors
+        ///
+        /// The same as [`Self::new`].
         pub fn new_with_alpn(
             config: Arc<ClientConfig>,
             name: ServerName<'static>,

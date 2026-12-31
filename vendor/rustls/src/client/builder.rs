@@ -23,6 +23,10 @@ impl ConfigBuilder<ClientConfig, WantsVersions> {
     /// [`crate::client::EchConfig`] and may not be appropriate for all connections made by the program.
     /// In this case the configuration should only be shared by connections intended for domains
     /// that offer the provided [`crate::client::EchConfig`] in their DNS zone.
+    ///
+    /// # Errors
+    ///
+    /// The provider has no TLS 1.3 cipher suite or no key exchange group.
     pub fn with_ech(
         self,
         mode: EchMode,
@@ -138,7 +142,9 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
     /// `aws-lc-rs` [`CryptoProvider`][crate::CryptoProvider] supports
     /// all three encodings, but other `CryptoProviders` may not.
     ///
-    /// This function fails if `key_der` is invalid.
+    /// # Errors
+    ///
+    /// `key_der` cannot be loaded, or `cert_chain` does not give a certificate that fits the key.
     pub fn with_client_auth_cert(
         self,
         cert_chain: Vec<CertificateDer<'static>>,

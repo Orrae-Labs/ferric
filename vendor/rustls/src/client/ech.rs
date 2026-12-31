@@ -93,6 +93,12 @@ impl EchConfig {
     ///
     /// See the [`ech-client.rs`] example for a complete example of fetching ECH configs from DNS.
     ///
+    /// # Errors
+    ///
+    /// [`EncryptedClientHelloError::InvalidConfigList`] if the bytes do not decode, and
+    /// [`EncryptedClientHelloError::NoCompatibleConfig`] if no config has a supported version,
+    /// acceptable extensions and one of `hpke_suites`.
+    ///
     /// [`ech-client.rs`]: https://github.com/rustls/rustls/blob/main/examples/src/bin/ech-client.rs
     pub fn new(
         ech_config_list: EchConfigListBytes<'_>,
