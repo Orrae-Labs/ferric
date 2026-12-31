@@ -176,6 +176,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 ### Fixed
 
+- **Smaller TLS hellos to other servers**: Ferric sent two key shares, for `x25519mlkem768` and `secp384r1mlkem1024`, in the first message of each connection to a backend or another server. The second one took about 1.7 kB and one more key generation, and was meant only for a classical group.
 - **Nix package without the Argon2 sources**: the Nix package no longer downloads the C sources of Argon2, which Ferric does not use any more. The command that sets the pins of the Git submodules works again. It is now `cargo xtask nix-pins`.
 
 #### ACME
