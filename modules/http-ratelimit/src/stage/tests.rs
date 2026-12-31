@@ -1,6 +1,6 @@
 use super::*;
 use crate::loader::HttpRateLimitModuleLoader;
-use crate::test_valkey::{TEST_VALKEY_URL, closed_port_url, slow_server, unique_suffix};
+use crate::test_valkey::{TEST_VALKEY_URL, closed_port_url, config, slow_server, unique_suffix};
 use bytes::Bytes;
 use ferric_core::config::layer::LayeredConfiguration;
 use ferric_core::config::{
@@ -1004,17 +1004,13 @@ async fn an_equal_global_rule_takes_no_second_token() {
 #[test]
 fn a_new_configuration_drops_what_it_does_not_use() {
     let engine = RateLimitEngine::new();
-    let valkey = |url: &str| ValkeyConfig {
-        url: url.to_string(),
-        key_prefix: String::new(),
-        timeout: Duration::from_millis(200),
-        fail_open: true,
+    let valkey = |url| config(url, "", Duration::from_millis(200));
+    let servers = |url| {
+        let config = valkey(url);
+        let backend = ValkeyBackend::new(&config).unwrap();
+        ValkeyServers::from([(config.fingerprint(), Arc::new(backend))])
     };
     let rule = |rate| parse_rate_limit_config(&make_rate_limit_config(rate, 0)).remove(0);
-    let limits = |rate, url| ConfiguredLimits {
-        rules: vec![rule(rate)],
-        valkey: vec![valkey(url)],
-    };
     let use_rule = |rate| {
         let rule = rule(rate);
         let fingerprint = RateLimitEngine::rule_fingerprint(&rule);
@@ -1024,14 +1020,14 @@ fn a_new_configuration_drops_what_it_does_not_use() {
 
     let server = engine.valkey_backend(&valkey("valkey://a")).unwrap();
     assert!(use_rule(1));
-    engine.retain(&limits(1, "valkey://a"));
+    engine.load(&[rule(1)], servers("valkey://a"));
     assert!(Arc::ptr_eq(
         &server,
         &engine.valkey_backend(&valkey("valkey://a")).unwrap()
     ));
     assert!(!use_rule(1), "the bucket is still empty");
 
-    engine.retain(&limits(2, "valkey://b"));
+    engine.load(&[rule(2)], servers("valkey://b"));
     assert_eq!(Arc::strong_count(&server), 1);
     assert!(engine.memory_backends.lock().is_empty());
 

@@ -42,10 +42,8 @@ async fn server(delay: Duration, calls: usize) -> (String, Arc<AtomicUsize>) {
 }
 
 fn client(url: &str) -> Arc<ScriptClient> {
-    Arc::new(ScriptClient::new(
-        Server::from_url(url).unwrap(),
-        "return 0",
-    ))
+    let server = Server::from_url(url).unwrap();
+    Arc::new(ScriptClient::new(server, &TlsFiles::default(), "return 0").unwrap())
 }
 
 // Requirement: a connection that takes longer to open than callers wait still opens,

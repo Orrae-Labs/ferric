@@ -1,8 +1,9 @@
-//! The address of a Valkey server and how to sign in to it, from a `valkey://` URL.
+//! The address of a Valkey server and how to sign in to it, from its URL.
 
 use std::fmt;
 
 use percent_encoding::percent_decode_str;
+use rustls::pki_types::ServerName;
 use url::Url;
 
 const DEFAULT_PORT: u16 = 6379;
@@ -19,6 +20,8 @@ pub(crate) enum InvalidUrl {
     Malformed(url::ParseError),
     Scheme,
     NoHost,
+    /// The host is not one that a certificate can have.
+    TlsHost,
     /// There is a user, but no password.
     NoPassword,
     /// The path is not the number of a database.
@@ -31,8 +34,9 @@ impl fmt::Display for InvalidUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Malformed(error) => error.fmt(f),
-            Self::Scheme => f.write_str("the URL must start with `valkey://`"),
+            Self::Scheme => f.write_str("the URL must start with `valkey://` or `valkeys://`"),
             Self::NoHost => f.write_str("the URL has no host"),
+            Self::TlsHost => f.write_str("the host of the URL can't have a certificate"),
             Self::NoPassword => f.write_str("the URL has a user, but no password"),
             Self::Database => f.write_str("the path of the URL must be the number of a database"),
             Self::Parameters => f.write_str("the URL must not have a query or a fragment"),
@@ -53,6 +57,8 @@ pub(crate) struct Server {
     pub(super) address: String,
     pub(super) credentials: Option<Credentials>,
     pub(super) database: u32,
+    /// The name that the certificate of the server must have. `None` without TLS.
+    pub(super) tls_name: Option<ServerName<'static>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -63,16 +69,19 @@ pub(super) struct Credentials {
 }
 
 impl Server {
-    /// Reads `valkey://[[user]:password@]host[:port][/database]`.
+    /// Reads `valkey://[[user]:password@]host[:port][/database]`, or the same with
+    /// `valkeys://` for TLS.
     ///
     /// # Errors
     ///
     /// Returns an error if the URL has another form.
     pub(crate) fn from_url(url: &str) -> Result<Self, InvalidUrl> {
         let url = Url::parse(url).map_err(InvalidUrl::Malformed)?;
-        if url.scheme() != "valkey" {
-            return Err(InvalidUrl::Scheme);
-        }
+        let has_tls = match url.scheme() {
+            "valkey" => false,
+            "valkeys" => true,
+            _ => return Err(InvalidUrl::Scheme),
+        };
         let host = url
             .host_str()
             .filter(|host| !host.is_empty())
@@ -80,6 +89,15 @@ impl Server {
         if url.query().is_some() || url.fragment().is_some() {
             return Err(InvalidUrl::Parameters);
         }
+        let tls_name = if has_tls {
+            let name = host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_owned();
+            Some(ServerName::try_from(name).map_err(|_error| InvalidUrl::TlsHost)?)
+        } else {
+            None
+        };
         let database = match url.path().trim_start_matches('/') {
             "" => 0,
             database => database.parse().map_err(|_error| InvalidUrl::Database)?,
@@ -88,7 +106,12 @@ impl Server {
             address: format!("{host}:{}", url.port().unwrap_or(DEFAULT_PORT)),
             credentials: Credentials::from_url(&url)?,
             database,
+            tls_name,
         })
+    }
+
+    pub(crate) const fn has_tls(&self) -> bool {
+        self.tls_name.is_some()
     }
 
     /// The host and the port, without the credentials.
@@ -138,6 +161,7 @@ mod tests {
             let server = Server::from_url(url).unwrap();
             assert_eq!(server.address(), address);
             assert_eq!(server.database, database);
+            assert!(!server.has_tls());
             let expected = credentials.map(|(user, password)| Credentials {
                 user: user.map(|user| user.as_bytes().to_vec()),
                 password: password.as_bytes().to_vec(),
@@ -147,9 +171,23 @@ mod tests {
     }
 
     #[test]
+    fn a_url_for_tls_names_the_certificate() {
+        for (url, address, name) in [
+            ("valkeys://cache.test", "cache.test:6379", "cache.test"),
+            ("valkeys://127.0.0.1:1", "127.0.0.1:1", "127.0.0.1"),
+            ("valkeys://[::1]:1", "[::1]:1", "::1"),
+        ] {
+            let server = Server::from_url(url).unwrap();
+            assert_eq!(server.address(), address);
+            assert_eq!(server.tls_name, Some(ServerName::try_from(name).unwrap()));
+        }
+    }
+
+    #[test]
     fn other_urls_are_refused_without_showing_the_password() {
         for (url, expected) in [
             ("http://cache", InvalidUrl::Scheme),
+            ("valkeys://a%20b", InvalidUrl::TlsHost),
             ("valkey:cache", InvalidUrl::NoHost),
             ("valkey:///0", InvalidUrl::NoHost),
             ("valkey://user@cache", InvalidUrl::NoPassword),

@@ -19,6 +19,7 @@ zincio = { path = "../../vendor/zincio", default-features = false, features = ["
 ferric-core = { path = "../../core" }
 ferric-http = { path = "../../types/http", features = ["abuse", "util"] }
 ferric-observability = { path = "../../types/observability" }
+ferric-tls = { path = "../../types/tls" }
 percent-encoding = "2"
 tokio = { version = "1", features = [
     "io-util",
@@ -28,10 +29,21 @@ tokio = { version = "1", features = [
     "sync",
     "time",
 ] }
+rustls = { version = "0.23", default-features = false, features = [
+    "std",
+    "aws_lc_rs",
+] }
+tokio-rustls = { version = "0.26", default-features = false }
 typemap_rev = "0.4"
 url = "2"
 
 [dev-dependencies]
+rcgen = { version = "0.14.1", default-features = false, features = [
+    "crypto",
+    "aws_lc_rs",
+    "pem",
+] }
+tempfile = "3"
 ferric-observability = { path = "../../types/observability" }
 
 [lints]

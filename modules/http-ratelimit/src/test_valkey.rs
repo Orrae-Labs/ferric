@@ -7,7 +7,8 @@ use std::hash::BuildHasher;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::valkey::{Reply, Server, call_once};
+use crate::config::ValkeyConfig;
+use crate::valkey::{Reply, Server, TlsFiles, call_once};
 
 /// The server the ignored Valkey tests run against.
 pub(crate) const TEST_VALKEY_URL: &str = "valkey://127.0.0.1:6379/0";
@@ -32,6 +33,17 @@ pub(crate) async fn call(args: &[&str]) -> Reply {
     let server = Server::from_url(TEST_VALKEY_URL).unwrap();
     let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
     call_once(&server, &args).await.unwrap()
+}
+
+/// A configuration without TLS files, which lets requests pass on errors.
+pub(crate) fn config(url: &str, key_prefix: &str, timeout: std::time::Duration) -> ValkeyConfig {
+    ValkeyConfig {
+        url: url.to_string(),
+        tls: TlsFiles::default(),
+        key_prefix: key_prefix.to_string(),
+        timeout,
+        fail_open: true,
+    }
 }
 
 /// A random value that keeps keys from different test runs apart.

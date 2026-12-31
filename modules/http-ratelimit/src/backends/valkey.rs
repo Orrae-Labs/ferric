@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::RateLimitDecision;
 use super::runtime::try_get_secondary_handle;
 use crate::config::ValkeyConfig;
-use crate::valkey::{InvalidUrl, Reply, ScriptClient, Server, ValkeyError};
+use crate::valkey::{InvalidUrl, Reply, ScriptClient, Server, TlsFilesError, ValkeyError};
 
 /// Failure of a Valkey backend operation.
 #[derive(Debug)]
@@ -25,6 +25,8 @@ pub(crate) enum ValkeyBackendError {
     MissingUrl,
     /// The configured URL can't be used.
     InvalidUrl(InvalidUrl),
+    /// The settings for TLS can't be used.
+    Tls(TlsFilesError),
     /// The token-bucket script did not run.
     Script(ValkeyError),
     /// The operation did not finish within the configured timeout.
@@ -53,6 +55,7 @@ impl std::fmt::Display for ValkeyBackendError {
                 f.write_str("invalid rate limit backend config: missing `url` for valkey backend")
             }
             Self::InvalidUrl(error) => write!(f, "invalid rate limit backend config: {error}"),
+            Self::Tls(error) => write!(f, "invalid rate limit backend config: {error}"),
             Self::Script(error) => write!(f, "rate limit backend unavailable: {error}"),
             Self::Timeout => f.write_str("rate limit backend unavailable: valkey timeout"),
             Self::Join(error) => {
@@ -73,6 +76,7 @@ impl std::error::Error for ValkeyBackendError {
         match self {
             // `Display` already prints these errors.
             Self::InvalidUrl(error) => error.source(),
+            Self::Tls(error) => error.source(),
             Self::Script(error) => error.source(),
             Self::Join(error) => error.source(),
             Self::MissingUrl | Self::Timeout | Self::NotStarted => None,
@@ -151,27 +155,17 @@ const MIN_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn check(config: &ValkeyConfig) -> Result<(), String> {
-    let backend = ValkeyBackend::new(
-        &config.url,
-        config.key_prefix.clone(),
-        config.timeout.max(MIN_CHECK_TIMEOUT),
-    );
-    let (address, result) = match backend {
-        Ok(backend) => {
-            let address = backend.client.address().to_string();
-            (
-                address,
-                backend.execute(&["check".to_string()], 1, 1.0, 1).await,
-            )
-        }
-        Err(error) => ("an invalid address".to_string(), Err(error)),
-    };
-    let consequence = if config.fail_open {
+pub(crate) async fn check(backend: &ValkeyBackend) -> Result<(), String> {
+    let timeout = backend.timeout.max(MIN_CHECK_TIMEOUT);
+    let result = backend
+        .execute(timeout, &["check".to_string()], 1, 1.0, 1)
+        .await;
+    let consequence = if backend.fail_open {
         "requests pass without a limit"
     } else {
         "requests are refused"
     };
+    let address = backend.client.address();
     result.map(drop).map_err(|error| {
         format!(
             "Rate limits don't work, and {consequence}: the script for them can't run on the Valkey server at {address}: {error}. Check that the server is up, and which commands and keys its user may use"
@@ -190,31 +184,38 @@ pub(crate) struct ValkeyBackend {
     client: Arc<ScriptClient>,
     key_prefix: String,
     timeout: Duration,
+    fail_open: bool,
 }
 
 impl ValkeyBackend {
-    /// Create a backend from a `valkey://` URL.
-    ///
-    /// No connection is opened until the first request.
+    /// Reads the files for TLS, but opens no connection until the first request.
     ///
     /// # Errors
     ///
-    /// Returns [`ValkeyBackendError::InvalidUrl`] when the URL can't be used.
-    pub(crate) fn new(
-        url: &str,
-        key_prefix: String,
-        timeout: Duration,
-    ) -> Result<Self, ValkeyBackendError> {
-        let server = Server::from_url(url).map_err(ValkeyBackendError::InvalidUrl)?;
+    /// Returns an error if the URL or one of the files can't be used.
+    pub(crate) fn new(config: &ValkeyConfig) -> Result<Self, ValkeyBackendError> {
+        if config.url.is_empty() {
+            return Err(ValkeyBackendError::MissingUrl);
+        }
+        let server = Server::from_url(&config.url).map_err(ValkeyBackendError::InvalidUrl)?;
+        let client = ScriptClient::new(server, &config.tls, TOKEN_BUCKET_LUA)
+            .map_err(ValkeyBackendError::Tls)?;
         Ok(Self {
-            client: Arc::new(ScriptClient::new(server, TOKEN_BUCKET_LUA)),
-            key_prefix,
-            timeout,
+            client: Arc::new(client),
+            key_prefix: config.key_prefix.clone(),
+            timeout: config.timeout,
+            fail_open: config.fail_open,
         })
+    }
+
+    /// Whether the connections of both use the same certificates.
+    pub(crate) fn has_same_tls(&self, other: &Self) -> bool {
+        self.client.tls() == other.client.tls()
     }
 
     async fn execute(
         &self,
+        timeout: Duration,
         namespaced_keys: &[String],
         capacity: u64,
         refill_rate: f64,
@@ -230,7 +231,7 @@ impl ValkeyBackend {
             refill_rate.to_string(),
             ttl_ms.to_string(),
         ];
-        let reply = tokio::time::timeout(self.timeout, self.client.run(&keys, &args))
+        let reply = tokio::time::timeout(timeout, self.client.run(&keys, &args))
             .await
             .map_err(|_elapsed| ValkeyBackendError::Timeout)?
             .map_err(ValkeyBackendError::Script)?;
@@ -248,7 +249,7 @@ impl ValkeyBackend {
         let backend = self.clone();
         let fut = async move {
             let decision = backend
-                .execute(&keys, capacity, refill_rate, ttl_secs)
+                .execute(backend.timeout, &keys, capacity, refill_rate, ttl_secs)
                 .await;
             if decision.as_ref().is_err_and(ValkeyBackendError::is_timeout) {
                 backend.client.check_connection();
@@ -292,8 +293,8 @@ fn decision(reply: &Reply) -> Option<RateLimitDecision> {
 mod tests {
     use super::*;
     use crate::test_valkey::{
-        ALLOWED, SCRIPT_HASH, TEST_VALKEY_URL, answer_setup, call, closed_port_url, read_command,
-        unique_suffix,
+        ALLOWED, SCRIPT_HASH, TEST_VALKEY_URL, answer_setup, call, closed_port_url, config,
+        read_command, unique_suffix,
     };
 
     #[test]
@@ -310,18 +311,19 @@ mod tests {
 
     #[tokio::test]
     async fn valkey_rejects_invalid_url_at_construction() {
-        let err = ValkeyBackend::new("not a url %%", "p:".into(), Duration::from_millis(200)).err();
+        let err =
+            ValkeyBackend::new(&config("not a url %%", "p:", Duration::from_millis(200))).err();
         std::assert_matches!(err, Some(ValkeyBackendError::InvalidUrl(_)));
     }
 
     #[tokio::test]
     #[ignore = "needs a Valkey server at TEST_VALKEY_URL"]
     async fn valkey_token_bucket_burst_then_denies() {
-        let backend = ValkeyBackend::new(
+        let backend = ValkeyBackend::new(&config(
             TEST_VALKEY_URL,
-            "test:rl:burst:".into(),
+            "test:rl:burst:",
             Duration::from_secs(2),
-        )
+        ))
         .unwrap();
         let key = format!("k1:{}", unique_suffix());
         // capacity 3, refill 10/sec
@@ -345,11 +347,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs a Valkey server at TEST_VALKEY_URL"]
     async fn valkey_refills_over_time() {
-        let backend = ValkeyBackend::new(
+        let backend = ValkeyBackend::new(&config(
             TEST_VALKEY_URL,
-            "test:rl:refill:".into(),
+            "test:rl:refill:",
             Duration::from_secs(2),
-        )
+        ))
         .unwrap();
         let key = format!("k2:{}", unique_suffix());
         // capacity 2, refill 20/sec => ~1 token per 50ms
@@ -412,7 +414,7 @@ mod tests {
         });
 
         let url = format!("valkey://user:secret@{address}/2");
-        let backend = ValkeyBackend::new(&url, "p:".into(), Duration::from_secs(5)).unwrap();
+        let backend = ValkeyBackend::new(&config(&url, "p:", Duration::from_secs(5))).unwrap();
         backend
             .try_consume(vec!["k".to_string(), "l".to_string()], 7, 2.5, 60)
             .await
@@ -468,7 +470,7 @@ mod tests {
             }
         });
 
-        let backend = ValkeyBackend::new(&url, "p:".into(), Duration::from_secs(5)).unwrap();
+        let backend = ValkeyBackend::new(&config(&url, "p:", Duration::from_secs(5))).unwrap();
         let checks: Vec<_> = (0..CHECKS)
             .map(|index| {
                 let backend = backend.clone();
@@ -490,7 +492,7 @@ mod tests {
     #[ignore = "needs a Valkey server at TEST_VALKEY_URL"]
     async fn valkey_refills_by_the_clock_of_the_server() {
         let backend =
-            ValkeyBackend::new(TEST_VALKEY_URL, String::new(), Duration::from_secs(2)).unwrap();
+            ValkeyBackend::new(&config(TEST_VALKEY_URL, "", Duration::from_secs(2))).unwrap();
         let key = format!("test:rl:clock:{}", unique_suffix());
         let Reply::Array(time) = call(&["TIME"]).await else {
             panic!("no time");
@@ -520,7 +522,7 @@ mod tests {
     #[ignore = "needs a Valkey server at TEST_VALKEY_URL"]
     async fn a_removed_script_is_loaded_again() {
         let backend =
-            ValkeyBackend::new(TEST_VALKEY_URL, String::new(), Duration::from_secs(2)).unwrap();
+            ValkeyBackend::new(&config(TEST_VALKEY_URL, "", Duration::from_secs(2))).unwrap();
         let key = format!("test:rl:flush:{}", unique_suffix());
         for allowed in [true, false] {
             let decision = backend.try_consume(vec![key.clone()], 1, 0.001, 60).await;
@@ -545,13 +547,9 @@ mod tests {
                 "ACL", "SETUSER", &user, "on", ">secret", "~*", "+@all", denied,
             ])
             .await;
-            let config = ValkeyConfig {
-                url: TEST_VALKEY_URL.replace("valkey://", &format!("valkey://{user}:secret@")),
-                key_prefix: "test:rl:check:".to_string(),
-                timeout: Duration::from_millis(200),
-                fail_open: true,
-            };
-            match check(&config).await {
+            let url = TEST_VALKEY_URL.replace("valkey://", &format!("valkey://{user}:secret@"));
+            let config = config(&url, "test:rl:check:", Duration::from_millis(200));
+            match check(&ValkeyBackend::new(&config).unwrap()).await {
                 Ok(()) => assert!(works, "{denied}"),
                 Err(message) => {
                     assert!(!works, "{denied}: {message}");
@@ -565,24 +563,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_that_cannot_be_used_is_reported_at_startup() {
-        let config = ValkeyConfig {
-            url: "valkey://127.0.0.1:port".to_string(),
-            key_prefix: String::new(),
-            timeout: Duration::from_millis(200),
-            fail_open: false,
-        };
-        let message = check(&config).await.unwrap_err();
+        let mut config = config(&closed_port_url(), "", Duration::from_millis(200));
+        config.fail_open = false;
+        let message = check(&ValkeyBackend::new(&config).unwrap())
+            .await
+            .unwrap_err();
         assert!(message.contains("requests are refused"), "{message}");
     }
 
     // Requirement: a request does not wait for a server that is down.
     #[tokio::test]
     async fn valkey_unavailable_returns_error() {
-        let backend = ValkeyBackend::new(
+        let backend = ValkeyBackend::new(&config(
             &closed_port_url(),
-            "test:rl:down:".into(),
+            "test:rl:down:",
             Duration::from_secs(60),
-        )
+        ))
         .unwrap();
         for _ in 0..2 {
             let err = backend

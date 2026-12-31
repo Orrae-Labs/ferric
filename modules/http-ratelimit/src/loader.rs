@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use ferric_core::loader::ModuleLoader;
 use ferric_core::registry::RegistryBuilder;
+use parking_lot::Mutex;
 
-use crate::backends::check;
 use crate::backends::runtime::capture_secondary_handle;
-use crate::config::{ConfiguredLimits, configured_limits};
-use crate::stage::{RateLimitEngine, RateLimitStage};
+use crate::backends::{ValkeyBackend, check};
+use crate::config::{RateLimitConfig, configured_limits};
+use crate::stage::{RateLimitEngine, RateLimitStage, ValkeyServers};
 use crate::validator::RateLimitValidator;
 
 #[derive(Default)]
@@ -22,7 +23,9 @@ pub struct HttpRateLimitModuleLoader {
 /// checks the Valkey servers.
 pub struct HttpRateLimitModule {
     engine: Arc<RateLimitEngine>,
-    limits: ConfiguredLimits,
+    rules: Vec<RateLimitConfig>,
+    /// The engine takes them at the start.
+    servers: Mutex<ValkeyServers>,
 }
 
 impl ferric_core::Module for HttpRateLimitModule {
@@ -37,12 +40,13 @@ impl ferric_core::Module for HttpRateLimitModule {
         runtime: &mut ferric_core::runtime::Runtime,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Not before this, because Ferric could still refuse the configuration.
-        self.engine.retain(&self.limits);
+        let servers = std::mem::take(&mut *self.servers.lock());
+        let servers = self.engine.load(&self.rules, servers);
         let handle = capture_secondary_handle(runtime);
         // The server starts without waiting, because it also works while Valkey is down.
-        for config in self.limits.valkey.clone() {
+        for server in servers {
             handle.spawn(async move {
-                if let Err(message) = check(&config).await {
+                if let Err(message) = check(&server).await {
                     ferric_core::log_error!("{message}");
                 }
             });
@@ -62,6 +66,7 @@ impl ModuleLoader for HttpRateLimitModuleLoader {
     fn register_directives(&mut self, registry: &mut ferric_core::directives::DirectiveRegistry) {
         register_rate_limit_directives(registry);
         register_backend_directives(registry);
+        register_backend_tls_directives(registry);
     }
 
     fn register_global_configuration_validators(
@@ -97,9 +102,16 @@ impl ModuleLoader for HttpRateLimitModuleLoader {
         modules: &mut Vec<Arc<dyn ferric_core::Module>>,
         config: Arc<ferric_core::config::ServerConfiguration>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let limits = configured_limits(&config);
+        let mut servers = ValkeyServers::new();
+        for server in &limits.valkey {
+            let backend = ValkeyBackend::new(server)?;
+            servers.insert(server.fingerprint(), Arc::new(backend));
+        }
         modules.push(Arc::new(HttpRateLimitModule {
             engine: Arc::clone(&self.engine),
-            limits: configured_limits(&config),
+            rules: limits.rules,
+            servers: Mutex::new(servers),
         }));
         Ok(())
     }
@@ -259,7 +271,7 @@ fn register_backend_directives(registry: &mut ferric_core::directives::Directive
         .register(
             Directive {
                 name: "url",
-                usage: "url <valkey-url>",
+                usage: "url <valkey://...|valkeys://...>",
                 description: "This directive sets the Valkey URL (required for valkey backends).",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
@@ -294,6 +306,45 @@ fn register_backend_directives(registry: &mut ferric_core::directives::Directive
                 name: "fail_open",
                 usage: "fail_open [bool]",
                 description: "This directive controls whether Valkey errors allow (true, default) or deny (false) requests.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_ratelimit_backend"),
+        );
+}
+
+/// Register the subdirectives of `rate_limit_backend` for TLS.
+fn register_backend_tls_directives(registry: &mut ferric_core::directives::DirectiveRegistry) {
+    use ferric_core::directives::{Directive, DirectiveSubblock};
+    registry
+        .register(
+            Directive {
+                name: "ca",
+                usage: "ca <path>",
+                description: "This directive sets the CA bundle that the certificate of a Valkey server with TLS must come from.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_ratelimit_backend"),
+        )
+        .register(
+            Directive {
+                name: "cert",
+                usage: "cert <path>",
+                description: "This directive sets the TLS client certificate for a Valkey server.",
+                applicable_protocols: Some(&["http"]),
+                global_only: false,
+                subblock_link: None,
+            },
+            DirectiveSubblock::custom("http_ratelimit_backend"),
+        )
+        .register(
+            Directive {
+                name: "key",
+                usage: "key <path>",
+                description: "This directive sets the key of the TLS client certificate for a Valkey server.",
                 applicable_protocols: Some(&["http"]),
                 global_only: false,
                 subblock_link: None,

@@ -129,9 +129,37 @@ example.com {
 | `timeout`        | `<duration>` | Valkey timeout for each check in milliseconds, or a duration string such as `"2s"`. Must be above zero. | `200`        |
 | `fail_open`      | `<bool>`     | Allow (`true`) or deny (`false`) requests on Valkey errors.                 | `true`       |
 
-`url` has the form `valkey://user:password@host:port/database`. Only the host is required. Without a port, Ferric uses 6379, and without a database, 0. Without a user, the password is the one of the default user. Write special characters in the user and the password percent-encoded, such as `%40` for `@`. Other URLs, also those with a query, are a configuration error.
+`url` has the form `valkey://user:password@host:port/database`, or `valkeys://` for [TLS](#tls-to-valkey). Only the host is required. Without a port, Ferric uses 6379, and without a database, 0. Without a user, the password is the one of the default user. Write special characters in the user and the password percent-encoded, such as `%40` for `@`. Other URLs, also those with a query, are a configuration error.
 
-TLS connections (`valkeys://`) are not supported. Keep the traffic on a trusted network, or send it through a TLS tunnel such as `stunnel` or a VPN.
+#### TLS to Valkey
+
+A URL with `valkeys://` instead of `valkey://` uses TLS. Without it, passwords and client addresses go over the network in the clear, so use it unless Valkey runs on the same machine.
+
+```ferric
+{
+    rate_limit_backend {
+        type valkey
+        url "valkeys://ferric:secret@valkey.internal:6379/0"
+        ca /etc/ferric/valkey-ca.pem
+        cert /etc/ferric/valkey-client.pem
+        key /etc/ferric/valkey-client.key
+    }
+}
+```
+
+| Nested directive | Arguments | Description                                                                                   | Default                                    |
+| ---------------- | --------- | --------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `ca`             | `<path>`  | PEM file with the certificate authorities that the certificate of the server must come from.  | The authorities of the operating system    |
+| `cert`           | `<path>`  | PEM file with the client certificate that Ferric shows to the server. Needs `key`.            | none                                       |
+| `key`            | `<path>`  | PEM file with the key of the client certificate. Needs `cert`.                                | none                                       |
+
+The certificate of the server must be valid for the host in the URL. This check can't be turned off. Valkey asks for a client certificate by default (`tls-auth-clients yes`), so set `cert` and `key` or change that setting.
+
+As everywhere in Ferric, connections use TLS 1.3 with a post-quantum key exchange. Valkey supports this if it is built with OpenSSL 3.5 or later, as in the official `valkey/valkey:9-alpine` image.
+
+Ferric reads the files when it loads the configuration, and refuses the configuration if one can't be used. After a reload with other certificates in the files, it opens a new connection.
+
+#### Behavior of the backend
 
 Each check of a rule has its own `timeout`, so a request with several rules can take longer in total while Valkey is slow. After the first check that times out, Ferric doesn't ask Valkey for the remaining rules of the request, and `fail_open` decides about them. A Valkey server that hangs thus delays a request only once.
 

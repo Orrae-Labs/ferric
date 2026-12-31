@@ -3,6 +3,7 @@
 //! Parses `rate_limit { ... }` directive entries from the layered configuration
 //! into typed `RateLimitConfig` structures.
 
+use crate::valkey::{IdentityFiles, TlsFiles};
 use std::num::NonZeroU64;
 
 use ferric_core::config::{ServerConfiguration, ServerConfigurationBlock};
@@ -90,8 +91,10 @@ impl BackendConfig {
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) struct ValkeyConfig {
-    /// Valkey URL (`valkey://`).
+    /// Valkey URL (`valkey://`, `valkeys://`).
     pub url: String,
+    /// The files for a `valkeys://` URL.
+    pub tls: TlsFiles,
     /// Prefix prepended to every Valkey key.
     pub key_prefix: String,
     /// Per-request Valkey timeout.
@@ -108,8 +111,9 @@ impl ValkeyConfig {
     #[must_use]
     pub(crate) fn fingerprint(&self) -> String {
         format!(
-            "backend:valkey|url:{}|prefix:{}|timeout:{}|fail_open:{}",
+            "backend:valkey|url:{}|tls:{:?}|prefix:{}|timeout:{}|fail_open:{}",
             self.url,
+            self.tls,
             self.key_prefix,
             self.timeout.as_millis(),
             self.fail_open
@@ -202,6 +206,14 @@ fn parse_valkey_config(block: &ServerConfigurationBlock) -> ValkeyConfig {
         .unwrap_or_default()
         .to_string();
 
+    let path = |name| Some(block.get_value(name)?.as_str()?.to_string());
+    let tls = TlsFiles {
+        ca: path("ca"),
+        identity: path("cert")
+            .zip(path("key"))
+            .map(|(cert, key)| IdentityFiles { cert, key }),
+    };
+
     let key_prefix = block
         .get_value("key_prefix")
         .and_then(|v| v.as_str())
@@ -223,6 +235,7 @@ fn parse_valkey_config(block: &ServerConfigurationBlock) -> ValkeyConfig {
 
     ValkeyConfig {
         url,
+        tls,
         key_prefix,
         timeout,
         fail_open,

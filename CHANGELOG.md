@@ -68,6 +68,10 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Use of Encrypted Client Hello**: with `ech`, the metric `ferric.tls.handshake.total` has the new attribute `ferric.tls.ech`, which tells whether Ferric accepted the encrypted name of a client.
 - **`SIGUSR1` reopens the log files**: after logrotate or another program has moved the log files, Ferric goes on in new files at the configured paths, without a lost line. Before, it wrote to the moved files until its next start, and `SIGUSR1` ended the process.
 
+#### Rate limiting
+
+- **TLS connections to Valkey**: a `rate_limit_backend` with a `valkeys://` URL uses TLS 1.3 with a post-quantum key exchange, and always checks the certificate of the server. The new directives `ca`, `cert` and `key` set the certificate authorities to trust and a client certificate.
+
 ### Changed
 
 #### Stopping the server

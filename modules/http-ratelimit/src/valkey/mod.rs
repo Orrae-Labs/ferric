@@ -7,6 +7,7 @@
 mod connection;
 mod resp;
 mod server;
+mod tls;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +17,7 @@ use std::{fmt, io};
 use parking_lot::Mutex;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
+use tokio_rustls::TlsConnector;
 
 use connection::Connection;
 #[expect(
@@ -28,6 +30,11 @@ pub(crate) use resp::Reply;
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) use server::{InvalidUrl, Server};
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) use tls::{IdentityFiles, TlsFiles, TlsFilesError, TlsSettings};
 
 /// Most time for opening a connection, with the sign-in.
 const MAX_CONNECT_TIME: Duration = Duration::from_secs(5);
@@ -91,6 +98,8 @@ impl std::error::Error for ValkeyError {
 )]
 pub(crate) struct ScriptClient {
     server: Server,
+    /// `None` without TLS.
+    tls: Option<TlsSettings>,
     script: &'static str,
     /// The latest attempt to connect, `None` before the first one.
     attempt: Mutex<Option<watch::Receiver<Attempt>>>,
@@ -115,14 +124,33 @@ struct FailedAttempt {
 }
 
 impl ScriptClient {
-    /// Connects with the first call of [`ScriptClient::run`].
-    pub(crate) const fn new(server: Server, script: &'static str) -> Self {
-        Self {
+    /// Connects with the first call of [`ScriptClient::run`]. This reads `files` if the
+    /// server has TLS.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if one of `files` can't be used.
+    pub(crate) fn new(
+        server: Server,
+        files: &TlsFiles,
+        script: &'static str,
+    ) -> Result<Self, TlsFilesError> {
+        let tls = server
+            .tls_name
+            .clone()
+            .map(|name| TlsSettings::read(name, files))
+            .transpose()?;
+        Ok(Self {
             server,
+            tls,
             script,
             attempt: Mutex::new(None),
             is_checking: AtomicBool::new(false),
-        }
+        })
+    }
+
+    pub(crate) const fn tls(&self) -> Option<&TlsSettings> {
+        self.tls.as_ref()
     }
 
     /// The host and the port of the server, for the log.
@@ -248,16 +276,10 @@ impl ScriptClient {
     }
 
     async fn open(&self) -> Result<Session, ValkeyError> {
-        let connect = async {
-            let stream = TcpStream::connect(&self.server.address).await?;
-            // The commands are small, and callers wait for each of them.
-            stream.set_nodelay(true)?;
-            Ok(stream)
-        };
-        let stream = connect
+        let connection = self
+            .open_connection()
             .await
             .map_err(|error| ValkeyError::Connect(Arc::new(error)))?;
-        let connection = Connection::start(stream);
         if let Some(credentials) = &self.server.credentials {
             let mut command: Vec<&[u8]> = vec![b"AUTH"];
             command.extend(credentials.user.as_deref());
@@ -273,6 +295,18 @@ impl ScriptClient {
             connection,
             script_hash,
         })
+    }
+
+    async fn open_connection(&self) -> io::Result<Connection> {
+        let stream = TcpStream::connect(&self.server.address).await?;
+        // The commands are small, and callers wait for each of them.
+        stream.set_nodelay(true)?;
+        let Some(tls) = &self.tls else {
+            return Ok(Connection::start(stream));
+        };
+        let connector = TlsConnector::from(Arc::clone(&tls.config));
+        let stream = connector.connect(tls.server_name.clone(), stream).await?;
+        Ok(Connection::start(stream))
     }
 }
 
@@ -305,7 +339,7 @@ async fn load_script(connection: &Connection, script: &str) -> Result<Arc<[u8]>,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
 pub(crate) async fn call_once(server: &Server, args: &[&[u8]]) -> Result<Reply, ValkeyError> {
-    let client = ScriptClient::new(server.clone(), "return 0");
+    let client = ScriptClient::new(server.clone(), &TlsFiles::default(), "return 0").unwrap();
     client.connect().await?.connection.call(args).await
 }
 

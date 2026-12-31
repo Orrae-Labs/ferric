@@ -11,7 +11,16 @@ use crate::key_extractor::KeyExtractor;
 use crate::valkey::Server;
 
 /// Directives allowed inside a `rate_limit_backend { ... }` block.
-const BACKEND_DIRECTIVES: &[&str] = &["type", "url", "key_prefix", "timeout", "fail_open"];
+const BACKEND_DIRECTIVES: &[&str] = &[
+    "type",
+    "url",
+    "ca",
+    "cert",
+    "key",
+    "key_prefix",
+    "timeout",
+    "fail_open",
+];
 
 /// Directives allowed inside a `rate_limit { ... }` block.
 const RATE_LIMIT_DIRECTIVES: &[&str] = &[
@@ -167,6 +176,8 @@ impl RateLimitValidator {
             .with_span(block.span.clone()));
         }
 
+        Self::validate_backend_tls(block, &mut sub)?;
+
         if let Some(entries) = block.directives.get("key_prefix") {
             sub.insert("key_prefix".to_string());
             for entry in entries {
@@ -232,7 +243,7 @@ impl RateLimitValidator {
     /// # Errors
     ///
     /// Returns an error if a `url` entry is not exactly one string, has a nested block,
-    /// or does not use the `valkey://` scheme.
+    /// or can't be used.
     fn validate_backend_url(
         block: &ServerConfigurationBlock,
         sub: &mut SeenDirectives,
@@ -261,6 +272,51 @@ impl RateLimitValidator {
                     ))
                     .with_span(entry_span(entry))
                 })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate the files for TLS. Whether they can be used is checked when they are read.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an entry is not exactly one string, if the URL is not for TLS,
+    /// or if only one of `cert` and `key` is there.
+    fn validate_backend_tls(
+        block: &ServerConfigurationBlock,
+        sub: &mut SeenDirectives,
+    ) -> Result<(), ConfigurationValidationError> {
+        let has_tls = block
+            .get_value("url")
+            .and_then(ServerConfigurationValue::as_str)
+            .and_then(|url| Server::from_url(url).ok())
+            .is_some_and(|server| server.has_tls());
+        for name in ["ca", "cert", "key"] {
+            let Some(entries) = block.directives.get(name) else {
+                continue;
+            };
+            sub.insert(name.to_string());
+            for entry in entries {
+                let problem = if single_argument(entry, name)?.as_str().is_none() {
+                    "expected the path of a PEM file"
+                } else if !has_tls {
+                    "it only has an effect with a `valkeys://` URL"
+                } else {
+                    continue;
+                };
+                return Err(ConfigurationValidationError::from(format!(
+                    "Invalid `{name}` in `rate_limit_backend` - {problem}"
+                ))
+                .with_span(entry_span(entry)));
+            }
+        }
+        for (name, missing) in [("cert", "key"), ("key", "cert")] {
+            if block.directives.contains_key(name) && !block.directives.contains_key(missing) {
+                return Err(ConfigurationValidationError::from(format!(
+                    "Invalid `rate_limit_backend` - `{name}` needs `{missing}` next to it"
+                ))
+                .with_span(first_entry_span(block, name)));
             }
         }
         Ok(())
@@ -766,10 +822,36 @@ mod tests {
             let children = block("url", vec![url], None);
             validate(&block("rate_limit_backend", vec![], Some(children)), true)
         };
-        assert_eq!(validate_url("valkey://127.0.0.1:6379/0"), Ok(()));
-        for url in ["valkeys://cache", "http://cache", "valkey://127.0.0.1:port"] {
+        for url in ["valkey://127.0.0.1:6379/0", "valkeys://cache"] {
+            assert_eq!(validate_url(url), Ok(()));
+        }
+        for url in ["http://cache", "valkey://127.0.0.1:port"] {
             let error = validate_url(url).unwrap_err();
             assert!(error.contains("`url`"), "{error}");
+        }
+    }
+
+    // Requirement: settings for TLS that would have no effect are refused.
+    #[test]
+    fn tls_files_need_a_url_for_tls_and_their_counterpart() {
+        let validate_files = |url: &str, names: &[&str]| {
+            let string = |text: &str| ServerConfigurationValue::String(text.to_string(), None);
+            let mut children = block("url", vec![string(url)], None);
+            for name in names {
+                let file = block(name, vec![string("/file.pem")], None);
+                std::sync::Arc::make_mut(&mut children.directives)
+                    .extend((*file.directives).clone());
+            }
+            validate(&block("rate_limit_backend", vec![], Some(children)), true)
+        };
+        for names in [&["ca"][..], &["cert", "key"], &["ca", "cert", "key"]] {
+            assert_eq!(validate_files("valkeys://cache", names), Ok(()));
+            let error = validate_files("valkey://cache", names).unwrap_err();
+            assert!(error.contains("`valkeys://`"), "{error}");
+        }
+        for name in ["cert", "key"] {
+            let error = validate_files("valkeys://cache", &[name]).unwrap_err();
+            assert!(error.contains("next to it"), "{error}");
         }
     }
 }

@@ -27,8 +27,8 @@ use typemap_rev::TypeMapKey;
 use crate::backends::runtime::sleep_for_throttle;
 use crate::backends::{MemoryBackend, RateLimitDecision, ValkeyBackend, ValkeyBackendError};
 use crate::config::{
-    BackendConfig, ConfiguredLimits, RateLimitConfig, RateLimitZoneId, ValkeyConfig,
-    parse_backend_config, parse_rate_limit_config, resolve_zone_id,
+    BackendConfig, RateLimitConfig, RateLimitZoneId, ValkeyConfig, parse_backend_config,
+    parse_rate_limit_config, resolve_zone_id,
 };
 use crate::key_extractor::KeyExtractor;
 use dashmap::DashMap;
@@ -66,12 +66,19 @@ pub(crate) struct RateLimitEngine {
     last_rejection_log_sweep: Mutex<Option<Instant>>,
 }
 
-/// The Valkey backends by backend fingerprint.
+/// Valkey backends by backend fingerprint.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
+)]
+pub(crate) type ValkeyServers = HashMap<String, Arc<ValkeyBackend>>;
+
+/// The Valkey backends that requests share.
 #[derive(Default)]
 struct ValkeyBackends {
-    shared: HashMap<String, Arc<ValkeyBackend>>,
-    /// The servers of the configuration in use, `None` before the first one.
-    configured: Option<HashSet<String>>,
+    shared: ValkeyServers,
+    /// Whether these are all servers of a configuration.
+    is_loaded: bool,
 }
 
 /// Least time between two sweeps of the rejection-log keys, since each sweep
@@ -89,25 +96,38 @@ impl RateLimitEngine {
         }
     }
 
-    /// Drops the buckets and the Valkey connections that `limits`, those of a new configuration,
-    /// don't use. A request that began before that can still bring buckets back, until the next
-    /// load.
-    pub(crate) fn retain(&self, limits: &ConfiguredLimits) {
-        let rules: HashSet<String> = limits.rules.iter().map(Self::rule_fingerprint).collect();
-        let servers: HashSet<String> = limits
-            .valkey
-            .iter()
-            .map(ValkeyConfig::fingerprint)
-            .collect();
+    /// Uses `servers`, those of a new configuration, and drops the buckets of rules that are
+    /// not in `rules`. A request that began before that can still bring buckets back, until
+    /// the next load.
+    ///
+    /// Returns the backends in use. One that is in both configurations keeps its
+    /// connection, unless its certificates have changed.
+    pub(crate) fn load(
+        &self,
+        rules: &[RateLimitConfig],
+        servers: ValkeyServers,
+    ) -> Vec<Arc<ValkeyBackend>> {
+        let rules: HashSet<String> = rules.iter().map(Self::rule_fingerprint).collect();
         self.memory_backends.lock().retain(|_, backends| {
             backends.retain(|fingerprint, _| rules.contains(fingerprint));
             !backends.is_empty()
         });
         let mut backends = self.valkey_backends.lock();
-        backends
-            .shared
-            .retain(|fingerprint, _| servers.contains(fingerprint));
-        backends.configured = Some(servers);
+        let mut shared = HashMap::new();
+        for (fingerprint, server) in servers {
+            let backend = backends
+                .shared
+                .remove(&fingerprint)
+                .filter(|existing| existing.has_same_tls(&server))
+                .unwrap_or(server);
+            shared.insert(fingerprint, backend);
+        }
+        let in_use = shared.values().cloned().collect();
+        *backends = ValkeyBackends {
+            shared,
+            is_loaded: true,
+        };
+        in_use
     }
 
     /// Fingerprint identifying a rule's bucket parameters.
@@ -172,21 +192,10 @@ impl RateLimitEngine {
             return Ok(existing.clone());
         }
 
-        if valkey_config.url.is_empty() {
-            return Err(ValkeyBackendError::MissingUrl);
-        }
-        let backend = Arc::new(ValkeyBackend::new(
-            &valkey_config.url,
-            valkey_config.key_prefix.clone(),
-            valkey_config.timeout,
-        )?);
+        let backend = Arc::new(ValkeyBackend::new(valkey_config)?);
 
         let mut backends = self.valkey_backends.lock();
-        let is_configured = backends
-            .configured
-            .as_ref()
-            .is_none_or(|configured| configured.contains(&backend_fingerprint));
-        if !is_configured {
+        if backends.is_loaded {
             return Ok(backend);
         }
         // Another task may have inserted while we built the client.
