@@ -672,9 +672,9 @@ impl OrderRequest<'_> {
 /// servers use several problem types to refuse a predecessor.
 fn may_be_about_predecessor(error: &instant_acme::Error) -> bool {
     match error {
-        instant_acme::Error::NoRenewalInformation
-        | instant_acme::Error::ReplacesNotReflected
-        | instant_acme::Error::Transport(_) => true,
+        instant_acme::Error::NoRenewalInformation | instant_acme::Error::ReplacesNotReflected => {
+            true
+        }
         instant_acme::Error::Api(problem) => !matches!(
             problem.r#type.as_deref(),
             Some(
@@ -685,7 +685,8 @@ fn may_be_about_predecessor(error: &instant_acme::Error) -> bool {
                     | "urn:ietf:params:acme:error:userActionRequired"
             )
         ),
-        instant_acme::Error::Crypto
+        instant_acme::Error::Transport(_)
+        | instant_acme::Error::Crypto
         | instant_acme::Error::AccountKey
         | instant_acme::Error::Request(_)
         | instant_acme::Error::Json(_)
@@ -1324,5 +1325,19 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    // Requirement (RFC 9773 section 5): the order names the certificate that it replaces. Only a
+    // server that cannot take that name leads to an order without it. A request that did not
+    // reach the server says nothing about the name.
+    #[test]
+    fn only_a_refusal_drops_the_predecessor() {
+        use instant_acme::Error;
+
+        assert!(may_be_about_predecessor(&Error::NoRenewalInformation));
+        assert!(may_be_about_predecessor(&Error::ReplacesNotReflected));
+        assert!(!may_be_about_predecessor(&Error::Transport(
+            "connection reset".into()
+        )));
     }
 }
