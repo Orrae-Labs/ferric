@@ -869,7 +869,7 @@ mod tests {
             ..
         } = &message
         else {
-            unreachable!("ServerHello is a handshake message");
+            panic!("ServerHello is a handshake message");
         };
 
         let message =
@@ -884,7 +884,7 @@ mod tests {
             ..
         } = &message
         else {
-            unreachable!("ServerHello is a handshake message");
+            panic!("ServerHello is a handshake message");
         };
 
         assert_eq!(
@@ -901,9 +901,9 @@ mod tests {
 
     #[test]
     fn inner_client_hello_length_conceals_inner_name_length() {
-        let base_inner_len = inner_hello_encoding_for_name(dns_name_of_len(1), true).len();
+        let base_inner_len = inner_hello_encoding_for_name(&dns_name_of_len(1), true).len();
         assert!(
-            base_inner_len % 32 == 0,
+            base_inner_len.is_multiple_of(32),
             "inner hello length must be 32-byte padded"
         );
         assert!(
@@ -913,7 +913,7 @@ mod tests {
 
         for inner_name_len in 1..251 {
             assert_eq!(
-                inner_hello_encoding_for_name(dns_name_of_len(inner_name_len), true).len(),
+                inner_hello_encoding_for_name(&dns_name_of_len(inner_name_len), true).len(),
                 base_inner_len,
                 "all inner hello lengths must be invariant wrt inner name length"
             );
@@ -922,9 +922,9 @@ mod tests {
 
     #[test]
     fn inner_client_hello_length_does_not_leak_length_of_omitted_inner_name() {
-        let base_inner_len = inner_hello_encoding_for_name(dns_name_of_len(1), false).len();
+        let base_inner_len = inner_hello_encoding_for_name(&dns_name_of_len(1), false).len();
         assert!(
-            base_inner_len % 32 == 0,
+            base_inner_len.is_multiple_of(32),
             "inner hello length must be 32-byte padded"
         );
         assert!(
@@ -934,7 +934,7 @@ mod tests {
 
         for inner_name_len in 1..251 {
             assert_eq!(
-                inner_hello_encoding_for_name(dns_name_of_len(inner_name_len), false).len(),
+                inner_hello_encoding_for_name(&dns_name_of_len(inner_name_len), false).len(),
                 base_inner_len,
                 "all inner hello lengths must be invariant wrt inner name length"
             );
@@ -1179,7 +1179,7 @@ mod tests {
         }
     }
 
-    fn inner_hello_encoding_for_name(name: DnsName<'static>, enable_sni: bool) -> Vec<u8> {
+    fn inner_hello_encoding_for_name(name: &DnsName<'static>, enable_sni: bool) -> Vec<u8> {
         let config = EchConfig {
             config: EchConfigPayload::V18(EchConfigContents {
                 key_config: HpkeKeyConfig {
@@ -1210,7 +1210,7 @@ mod tests {
                 cipher_suites: vec![],
                 compression_methods: vec![Compression::Null],
                 extensions: Box::new(ClientExtensions {
-                    server_name: Some(ServerNamePayload::from(&name)),
+                    server_name: Some(ServerNamePayload::from(name)),
                     ..Default::default()
                 }),
             },
@@ -1257,7 +1257,7 @@ mod tests {
             _plaintext: &[u8],
             _pub_key: &HpkePublicKey,
         ) -> Result<(EncapsulatedSecret, Vec<u8>), Error> {
-            todo!()
+            panic!("not used by this test")
         }
 
         fn setup_sealer(
@@ -1276,7 +1276,7 @@ mod tests {
             _ciphertext: &[u8],
             _secret_key: &crate::crypto::hpke::HpkePrivateKey,
         ) -> Result<Vec<u8>, Error> {
-            todo!()
+            panic!("not used by this test")
         }
 
         fn setup_opener(
@@ -1285,13 +1285,13 @@ mod tests {
             _info: &[u8],
             _secret_key: &crate::crypto::hpke::HpkePrivateKey,
         ) -> Result<Box<dyn crate::crypto::hpke::HpkeOpener + 'static>, Error> {
-            todo!()
+            panic!("not used by this test")
         }
 
         fn generate_key_pair(
             &self,
         ) -> Result<(HpkePublicKey, crate::crypto::hpke::HpkePrivateKey), Error> {
-            todo!()
+            panic!("not used by this test")
         }
 
         fn suite(&self) -> HpkeSuite {

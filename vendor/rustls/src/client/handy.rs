@@ -319,7 +319,7 @@ mod tests {
             _ocsp_response: &[u8],
             _now: UnixTime,
         ) -> Result<ServerCertVerified, Error> {
-            unreachable!()
+            panic!("not used by this test")
         }
 
         fn verify_tls13_signature(
@@ -328,11 +328,11 @@ mod tests {
             _cert: &CertificateDer<'_>,
             _dss: &DigitallySignedStruct,
         ) -> Result<HandshakeSignatureValid, Error> {
-            unreachable!()
+            panic!("not used by this test")
         }
 
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            unreachable!()
+            panic!("not used by this test")
         }
     }
 
@@ -345,7 +345,7 @@ mod tests {
             _root_hint_subjects: &[&[u8]],
             _sigschemes: &[SignatureScheme],
         ) -> Option<Arc<sign::CertifiedKey>> {
-            unreachable!()
+            panic!("not used by this test")
         }
     }
 }

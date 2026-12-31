@@ -520,7 +520,7 @@ mod tests {
             _ocsp_response: &[u8],
             _now: UnixTime,
         ) -> Result<ServerCertVerified, Error> {
-            unreachable!()
+            panic!("not used by this test")
         }
 
         fn verify_tls13_signature(
@@ -529,7 +529,7 @@ mod tests {
             _cert: &CertificateDer<'_>,
             _dss: &DigitallySignedStruct,
         ) -> Result<HandshakeSignatureValid, Error> {
-            unreachable!()
+            panic!("not used by this test")
         }
 
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -549,7 +549,7 @@ mod tests {
             _ocsp_response: &[u8],
             _now: UnixTime,
         ) -> Result<ServerCertVerified, Error> {
-            todo!()
+            panic!("not used by this test")
         }
 
         fn verify_tls13_signature(
@@ -558,7 +558,7 @@ mod tests {
             _cert: &CertificateDer<'_>,
             _dss: &DigitallySignedStruct,
         ) -> Result<HandshakeSignatureValid, Error> {
-            todo!()
+            panic!("not used by this test")
         }
 
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
