@@ -82,7 +82,10 @@ mod connection {
             note = "replaced by `read_hs_in_space()` which checks handshake message alignment"
         )]
         pub fn read_hs(&mut self, plaintext: &[u8]) -> Result<(), Error> {
-            #[allow(deprecated)]
+            #[expect(
+                deprecated,
+                reason = "forwards to the deprecated method of the same name"
+            )]
             match self {
                 Self::Client(conn) => conn.read_hs(plaintext),
                 Self::Server(conn) => conn.read_hs(plaintext),
@@ -403,7 +406,10 @@ mod connection {
                 self.space = space;
             }
 
-            #[allow(deprecated)]
+            #[expect(
+                deprecated,
+                reason = "`read_hs` does the reading once the space is checked"
+            )]
             self.read_hs(plaintext)
         }
 

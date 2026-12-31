@@ -40,11 +40,9 @@ impl FinishedMessageVerified {
 }
 
 /// Zero-sized marker type representing verification of a server cert chain.
-#[allow(unreachable_pub)]
 #[derive(Debug)]
 pub struct ServerCertVerified(());
 
-#[allow(unreachable_pub)]
 impl ServerCertVerified {
     /// Make a `ServerCertVerified`
     #[must_use]
@@ -67,7 +65,6 @@ impl ClientCertVerified {
 
 /// Something that can verify a server certificate chain, and verify
 /// signatures made by certificates.
-#[allow(unreachable_pub)]
 pub trait ServerCertVerifier: Debug + Send + Sync {
     /// Verify the end-entity certificate `end_entity` is valid for the
     /// hostname `dns_name` and chains to at least one trust anchor.
@@ -149,7 +146,6 @@ pub trait ServerCertVerifier: Debug + Send + Sync {
 }
 
 /// Something that can verify a client certificate chain
-#[allow(unreachable_pub)]
 pub trait ClientCertVerifier: Debug + Send + Sync {
     /// Returns `true` to enable the server to request a client certificate and
     /// `false` to skip requesting a client certificate. Defaults to `true`.

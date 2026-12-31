@@ -217,7 +217,7 @@ impl From<InvalidMessage> for AlertDescription {
 }
 
 #[non_exhaustive]
-#[allow(missing_docs)]
+#[expect(missing_docs, reason = "the type docs say why the variants have none")]
 #[derive(Debug, PartialEq, Clone)]
 /// The set of cases where we failed to make a connection because we thought
 /// the peer was misbehaving.
@@ -296,7 +296,7 @@ impl From<PeerMisbehaved> for Error {
 }
 
 #[non_exhaustive]
-#[allow(missing_docs)]
+#[expect(missing_docs, reason = "each variant name says what the peer lacks")]
 #[derive(Debug, PartialEq, Clone)]
 /// The set of cases where we failed to make a connection because a peer
 /// doesn't support a TLS version/feature we require.
@@ -487,7 +487,6 @@ impl PartialEq<Self> for CertificateError {
             UnknownRevocationStatus, UnsupportedSignatureAlgorithmContext,
             UnsupportedSignatureAlgorithmForPublicKeyContext,
         };
-        #[allow(clippy::match_like_matches_macro)]
         match (self, other) {
             (
                 ExpiredContext {
@@ -839,7 +838,6 @@ impl PartialEq<Self> for CertRevocationListError {
             UnsupportedIndirectCrl, UnsupportedRevocationReason,
             UnsupportedSignatureAlgorithmContext, UnsupportedSignatureAlgorithmForPublicKeyContext,
         };
-        #[allow(clippy::match_like_matches_macro)]
         match (self, other) {
             (
                 UnsupportedSignatureAlgorithmContext {

@@ -5,21 +5,9 @@ pub(crate) fn wrap_in_sequence(bytes: &[u8]) -> Vec<u8> {
     asn1_wrap(DER_SEQUENCE_TAG, bytes, &[])
 }
 
-/// Prepend stuff to `bytes_a` + `bytes_b` to put it in a DER SEQUENCE.
-#[allow(dead_code)]
-fn wrap_concat_in_sequence(bytes_a: &[u8], bytes_b: &[u8]) -> Vec<u8> {
-    asn1_wrap(DER_SEQUENCE_TAG, bytes_a, bytes_b)
-}
-
 /// Prepend stuff to `bytes` to put it in a DER BIT STRING.
 pub(crate) fn wrap_in_bit_string(bytes: &[u8]) -> Vec<u8> {
     asn1_wrap(DER_BIT_STRING_TAG, &[0u8], bytes)
-}
-
-/// Prepend stuff to `bytes` to put it in a DER OCTET STRING.
-#[allow(dead_code)]
-fn wrap_in_octet_string(bytes: &[u8]) -> Vec<u8> {
-    asn1_wrap(DER_OCTET_STRING_TAG, bytes, &[])
 }
 
 fn asn1_wrap(tag: u8, bytes_a: &[u8], bytes_b: &[u8]) -> Vec<u8> {
@@ -54,7 +42,6 @@ fn asn1_wrap(tag: u8, bytes_a: &[u8], bytes_b: &[u8]) -> Vec<u8> {
 
 const DER_SEQUENCE_TAG: u8 = 0x30;
 const DER_BIT_STRING_TAG: u8 = 0x03;
-const DER_OCTET_STRING_TAG: u8 = 0x04;
 
 #[cfg(test)]
 mod tests {

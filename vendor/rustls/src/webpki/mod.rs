@@ -16,8 +16,6 @@ mod verify;
 pub use anchors::RootCertStore;
 pub use client_verifier::{ClientCertVerifierBuilder, WebPkiClientVerifier};
 pub use server_verifier::{ServerCertVerifierBuilder, WebPkiServerVerifier};
-// Conditionally exported from crate.
-#[allow(unreachable_pub)]
 pub use verify::{
     ParsedCertificate, verify_server_cert_signed_by_trust_anchor, verify_server_name,
 };
