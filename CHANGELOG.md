@@ -180,6 +180,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 - **A renewal order keeps the certificate that it replaces after a network error**: when the request for the order failed to reach the ACME server, Ferric placed the order again without the `replaces` field of RFC 9773, and could lose the rate limit exemption of a renewal.
 - **An order is polled for the whole 30 seconds**: Ferric stopped after 8 seconds, then waited 8 more without asking again. An ACME server that was still validating or issuing by then made the order fail.
+- **Responses of an ACME server are limited to 1 MiB**: Ferric kept a response of any size in memory.
 
 #### Installation
 

@@ -15,6 +15,7 @@ aws-lc-rs = { version = "1.9", default-features = false, features = [
 base64 = "0.23"
 bytes = "1"
 http = "1"
+http-body = "1"
 http-body-util = "0.1.2"
 httpdate = "1.0.3"
 hyper-util = { version = "0.1.5", features = [

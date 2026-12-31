@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use http::header::RETRY_AFTER;
 use http::{Request, Response};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use httpdate::HttpDate;
 use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::client::legacy::connect::Connect;
@@ -67,14 +67,26 @@ impl<C: Connect + Clone + Send + Sync + 'static> HttpClient for HyperClient<C, F
                 .await
                 .map_err(|error| Error::Transport(Box::new(error)))?
                 .into_parts();
-            let body = body
-                .collect()
-                .await
-                .map_err(|error| Error::Transport(Box::new(error)))?;
-            Ok(Response::from_parts(parts, body.to_bytes()))
+            Ok(Response::from_parts(parts, collect(body).await?))
         })
     }
 }
+
+/// The body of a response, of at most [`MAX_RESPONSE_BYTES`].
+async fn collect<B>(body: B) -> Result<Bytes, Error>
+where
+    B: http_body::Body<Data = Bytes> + Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let body = Limited::new(body, MAX_RESPONSE_BYTES)
+        .collect()
+        .await
+        .map_err(Error::Transport)?;
+    Ok(body.to_bytes())
+}
+
+/// Longer than any response of an ACME server. A certificate chain has some tens of kilobytes.
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 const CRATE_USER_AGENT: &str = concat!("instant-acme/", env!("CARGO_PKG_VERSION"));
 const REPLAY_NONCE: &str = "Replay-Nonce";
@@ -121,5 +133,20 @@ mod tests {
             retry_after(&response),
             Some(SystemTime::UNIX_EPOCH + Duration::from_mins(1))
         );
+    }
+
+    // Requirement: a server cannot make the client hold a response of any size.
+    #[tokio::test]
+    async fn a_response_is_of_limited_size() {
+        for (length, is_accepted) in [(1024 * 1024, true), (1024 * 1024 + 1, false)] {
+            let collected = collect(Full::new(Bytes::from(vec![b'a'; length]))).await;
+            match collected {
+                Ok(body) => assert!(is_accepted && body.len() == length, "{length}"),
+                Err(error) => assert!(
+                    !is_accepted && matches!(error, Error::Transport(_)),
+                    "{length}: {error}"
+                ),
+            }
+        }
     }
 }
