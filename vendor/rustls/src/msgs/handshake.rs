@@ -1325,7 +1325,7 @@ impl ClientHelloPayload {
         self.certificate_compression_algorithms
             .as_ref()
             .map_or(false, |algs| {
-                has_duplicates::<_, _, u16>(algs.iter().cloned())
+                has_duplicates::<_, _, u16>(algs.iter().copied())
             })
     }
 }
