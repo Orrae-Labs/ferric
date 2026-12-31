@@ -11,6 +11,7 @@ use ferric_core::shutdown::{ClientWork, shutdown_requested};
 use ferric_core::{log_error, log_info, log_warn};
 use ferric_observability::sampler::TraceSampler;
 use ferric_observability::{CompositeEventSink, LogAttributeValue};
+use socket2::SockRef;
 use tokio_util::sync::CancellationToken;
 
 use crate::util::proxy_protocol::{ProxyAddresses, read_proxy_header};
@@ -68,6 +69,11 @@ pub(super) struct TcpListenerHandle {
     options: TcpListenerOptions,
     cancel_token: CancellationToken,
 }
+
+/// Whether an accepted socket starts with the options of its listener.
+///
+/// Then the listener gets them once, which saves several system calls for each connection.
+const ACCEPTED_SOCKETS_INHERIT_OPTIONS: bool = cfg!(target_os = "linux");
 
 /// Socket buffer sizes applied to every accepted socket.
 #[derive(Clone, Copy)]
@@ -237,20 +243,10 @@ async fn accept_loop(
                 continue;
             }
         };
-        // Disabling Nagle is a latency tweak; the connection works without it.
-        let _nodelay_result = socket.set_nodelay(true);
-        ferric_core::tcp::enable_keepalive(&socket);
-
-        // Set TCP buffer sizes on the accepted socket, not just the listener socket.
-        // Like the listener's sizes, these are best effort.
-        {
-            let sock2 = socket2::SockRef::from(&socket);
-            if let Some(send_buffer_size) = buffer_sizes.send {
-                let _best_effort = sock2.set_send_buffer_size(send_buffer_size);
-            }
-            if let Some(recv_buffer_size) = buffer_sizes.recv {
-                let _best_effort = sock2.set_recv_buffer_size(recv_buffer_size);
-            }
+        if !ACCEPTED_SOCKETS_INHERIT_OPTIONS {
+            let socket = SockRef::from(&socket);
+            set_connection_options(&socket);
+            set_buffer_sizes(&socket, buffer_sizes);
         }
 
         let Ok(socket) = socket.into_poll() else {
@@ -736,6 +732,26 @@ pub(super) fn accept_ipv4(socket: &socket2::Socket, address: SocketAddr) {
     }
 }
 
+/// Sets the options that every connection has, on the connection or on the listener that hands them
+/// down.
+///
+/// A connection also works without them, so failures are ignored.
+fn set_connection_options(socket: &SockRef<'_>) {
+    // Small responses must not wait for the acknowledgement of earlier data.
+    let _best_effort = socket.set_tcp_nodelay(true);
+    ferric_core::tcp::enable_keepalive(&**socket);
+}
+
+/// Sets the buffer sizes of an accepted socket. Like those of the listener, they are best effort.
+fn set_buffer_sizes(socket: &SockRef<'_>, buffer_sizes: SocketBufferSizes) {
+    if let Some(size) = buffer_sizes.send {
+        let _best_effort = socket.set_send_buffer_size(size);
+    }
+    if let Some(size) = buffer_sizes.recv {
+        let _best_effort = socket.set_recv_buffer_size(size);
+    }
+}
+
 fn build_tcp_listener(options: TcpListenerOptions) -> io::Result<std::net::TcpListener> {
     let TcpListenerOptions {
         address,
@@ -800,10 +816,54 @@ fn build_tcp_listener(options: TcpListenerOptions) -> io::Result<std::net::TcpLi
     {
         log_warn!("Cannot set `recv_buf` to {size} on {address}: {error}");
     }
+    if ACCEPTED_SOCKETS_INHERIT_OPTIONS {
+        set_connection_options(&SockRef::from(&listener_socket));
+    }
     accept_ipv4(&listener_socket, address);
 
     listener_socket.bind(&address.into())?;
     listener_socket.listen(backlog.unwrap_or(DEFAULT_SOCKET_BACKLOG))?;
 
     Ok(listener_socket.into())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_has_the_options_of_its_listener() {
+        const BUFFER_SIZE: usize = 65_536;
+        for multipath in [false, true] {
+            let listener = build_tcp_listener(TcpListenerOptions {
+                address: SocketAddr::from(([127, 0, 0, 1], 0)),
+                send_buffer_size: Some(BUFFER_SIZE),
+                recv_buffer_size: Some(BUFFER_SIZE),
+                backlog: None,
+                multipath,
+            })
+            .unwrap();
+            let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (socket, _) = listener.accept().unwrap();
+            let socket = SockRef::from(&socket);
+            assert!(socket.tcp_nodelay().unwrap(), "multipath: {multipath}");
+            assert!(socket.keepalive().unwrap(), "multipath: {multipath}");
+            let listener = SockRef::from(&listener);
+            assert_eq!(
+                socket.tcp_keepalive_time().unwrap(),
+                listener.tcp_keepalive_time().unwrap()
+            );
+            assert_eq!(
+                socket.tcp_keepalive_interval().unwrap(),
+                listener.tcp_keepalive_interval().unwrap()
+            );
+            assert_eq!(
+                socket.tcp_keepalive_retries().unwrap(),
+                listener.tcp_keepalive_retries().unwrap()
+            );
+            // Linux doubles the sizes, for its own data.
+            assert_eq!(socket.send_buffer_size().unwrap(), 2 * BUFFER_SIZE);
+            assert_eq!(socket.recv_buffer_size().unwrap(), 2 * BUFFER_SIZE);
+        }
+    }
 }
