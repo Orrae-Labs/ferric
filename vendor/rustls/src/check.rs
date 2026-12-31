@@ -60,7 +60,7 @@ pub(crate) fn inappropriate_handshake_message(
     match payload {
         MessagePayload::Handshake { parsed, .. } => {
             let got_type = parsed.0.handshake_type();
-            warn!("Received a {got_type:?} handshake message while expecting {handshake_types:?}",);
+            warn!("Received a {got_type:?} handshake message while expecting {handshake_types:?}");
             Error::InappropriateHandshakeMessage {
                 expect_types: handshake_types.to_vec(),
                 got_type,

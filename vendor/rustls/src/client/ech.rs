@@ -121,7 +121,7 @@ impl EchConfig {
             };
 
             if contents.has_unknown_mandatory_extension() || contents.has_duplicate_extension() {
-                warn!("ECH config has duplicate, or unknown mandatory extensions: {contents:?}",);
+                warn!("ECH config has duplicate, or unknown mandatory extensions: {contents:?}");
                 continue; // Unsupported, or malformed extensions.
             }
 
