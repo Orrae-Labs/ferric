@@ -239,9 +239,7 @@ impl Connection {
         };
         batch.datagram.can_coalesce &= !builder.short_header;
 
-        // RFC 9000 section 14.1
-        batch.datagram.pad_to_min_mtu |=
-            space_id == SpaceId::Initial && (self.side.is_client() || ack_eliciting);
+        self.choose_padding(space_id, ack_eliciting, &mut batch.datagram);
 
         if is_close {
             self.write_close_packet(now, space_id, builder.max_size, buf);
@@ -377,6 +375,20 @@ impl Connection {
             return Err(Step::FinishBatch);
         }
         Ok(())
+    }
+
+    /// Decides whether the datagram with a new packet of the given space needs padding
+    fn choose_padding(&self, space_id: SpaceId, ack_eliciting: bool, datagram: &mut OpenDatagram) {
+        // RFC 9000 section 14.1
+        datagram.pad_to_min_mtu |=
+            space_id == SpaceId::Initial && (self.side.is_client() || ack_eliciting);
+
+        // RFC 9849 section 6.1.3. The header of a handshake packet has its length in the
+        // clear, so the padding has to be in this packet and not in one after it.
+        if space_id == SpaceId::Handshake && ack_eliciting && self.crypto.is_server_name_hidden() {
+            datagram.pad_to_min_mtu = true;
+            datagram.can_coalesce = false;
+        }
     }
 
     /// Finishes the last packet of a datagram, so that another datagram can follow it

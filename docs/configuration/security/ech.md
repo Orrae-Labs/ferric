@@ -63,6 +63,7 @@ ECH hides the name in the TLS handshake, and nothing else:
 
 - The name is also in the DNS query of the client, so ECH only helps clients that use encrypted DNS, such as DNS over HTTPS.
 - The network still sees the IP address of the server. If only one host is on that address, the address tells its name.
+- The length of the certificates could tell the host, so Ferric adds padding to the handshake of a connection with an encrypted name: up to the next multiple of 4096 bytes over TCP, and full packets over HTTP/3. Hosts can still be told apart if their certificates need a different number of these blocks, or by the size of their responses.
 - If a proxy or load balancer in front of Ferric ends TLS, ECH has to be set up there. The directive has no effect on connections without TLS.
 - Clients without ECH support, or without the HTTPS record, send the name in the clear and are served as before.
 

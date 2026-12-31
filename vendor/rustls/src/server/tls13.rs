@@ -972,7 +972,12 @@ mod client_hello {
         trace!("sending finished {fin:?}");
         flight.add(&fin);
         let hash_at_server_fin = flight.transcript.current_hash();
-        flight.finish(cx.common);
+        if cx.data.ech_status() == EchStatus::Accepted {
+            // RFC 9849 section 6.1.3: the length of the certificate can tell the name.
+            flight.finish_padded(cx.common);
+        } else {
+            flight.finish(cx.common);
+        }
 
         // Now move to application data keys.  Read key change is deferred until
         // the Finish message is received & validated.

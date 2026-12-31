@@ -1,4 +1,16 @@
+use rustls::{
+    client::EchConfig,
+    crypto::aws_lc_rs::hpke::DH_KEM_P256_HKDF_SHA256_AES_128,
+    pki_types::DnsName,
+    server::{EchKey, EchKeys, ProvidesEchKeys},
+};
+
 use super::*;
+use crate::{
+    QUIC_V1,
+    crypto::rustls::QuicClientConfig,
+    packet::{FixedLengthConnectionIdParser, PartialDecode, SpaceId},
+};
 
 #[test]
 fn export_keying_material() {
@@ -503,4 +515,90 @@ fn idle_client_does_not_probe_after_the_handshake() {
     let idle_in = pair.client.next_wakeup().unwrap() - pair.time;
     assert!(idle_in > Duration::from_secs(20), "{idle_in:?}");
     assert!(!pair.client_conn_mut(client_ch).is_closed());
+}
+
+#[derive(Debug)]
+struct FixedEchKeys(Arc<EchKeys>);
+
+impl ProvidesEchKeys for FixedEchKeys {
+    fn ech_keys(&self) -> Option<Arc<EchKeys>> {
+        Some(Arc::clone(&self.0))
+    }
+}
+
+/// Where the handshake packet of a datagram ends, which its header tells in the clear.
+fn handshake_packet_end(datagram: BytesMut) -> Option<usize> {
+    let mut end = 0;
+    let mut rest = Some(datagram);
+    while let Some(packets) = rest {
+        let parser = FixedLengthConnectionIdParser::new(8);
+        let (packet, after) = PartialDecode::new(packets, &parser, &[QUIC_V1], true).unwrap();
+        end += packet.data().len();
+        if packet.space() == Some(SpaceId::Handshake) {
+            return Some(end);
+        }
+        rest = after;
+    }
+    None
+}
+
+/// RFC 9849 section 6.1.3: the lengths of the handshake packets could tell a hidden name.
+#[test]
+fn handshake_packets_are_padded_for_a_hidden_name() {
+    let _guard = subscribe();
+    let suite = DH_KEM_P256_HKDF_SHA256_AES_128;
+    let public_name = DnsName::try_from("public.example").unwrap();
+    let key = EchKey::generate(7, public_name, 32, &[suite]).unwrap();
+    let keys = Arc::new(EchKeys::new(vec![key], vec![]).unwrap());
+    // The first handshake packet has padding in any case, as it follows an initial one. So this
+    // needs a certificate for two, but one that fits into the anti-amplification limit.
+    let names: Vec<_> = iter::once("localhost".to_owned())
+        .chain((10..70).map(|n| format!("host-{n}.example")))
+        .collect();
+    let certified = rcgen::generate_simple_self_signed(names).unwrap();
+    let certificate = certified.cert.der();
+    let private_key = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+    let provider = Arc::new(default_provider());
+
+    let first_answer = |config: ClientConfig| {
+        let mut server = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], private_key.clone_key().into())
+            .unwrap();
+        server.ech_keys = Some(Arc::new(FixedEchKeys(Arc::clone(&keys))));
+        let server: QuicServerConfig = server.try_into().unwrap();
+        let mut pair = Pair::new(Arc::default(), ServerConfig::with_crypto(Arc::new(server)));
+        let client = pair.begin_connect(config);
+        pair.drive_client();
+        pair.time += pair.latency;
+        pair.drive_server();
+        let answer: Vec<_> = pair
+            .client
+            .inbound
+            .iter()
+            .filter_map(|(_, _, datagram)| handshake_packet_end(datagram.clone()))
+            .collect();
+        pair.drive();
+        assert!(!pair.client_conn_mut(client).is_handshaking());
+        answer
+    };
+
+    let mut roots = RootCertStore::empty();
+    roots.add(certificate.clone()).unwrap();
+    let ech = EchConfig::new(keys.config_list(), &[suite]).unwrap();
+    let with_ech = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_ech(ech.into())
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let with_ech: QuicClientConfig = with_ech.try_into().unwrap();
+    let padded = first_answer(ClientConfig::new(Arc::new(with_ech)));
+    assert!(padded.len() > 1, "{padded:?}");
+    assert!(padded.iter().all(|end| *end == 1200), "{padded:?}");
+
+    // control: the last packet has the exact length without ECH
+    let exact = first_answer(client_config_with_certs(vec![certificate.clone()]));
+    assert!(exact.last().is_some_and(|end| *end < 1200), "{exact:?}");
 }

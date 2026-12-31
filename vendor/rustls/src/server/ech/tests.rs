@@ -63,17 +63,21 @@ const BOTH_GROUPS: &[&dyn SupportedKxGroup] =
 /// Clients with [`BOTH_GROUPS`] have no key share for this one at first.
 const NEEDS_RETRY: &[&dyn SupportedKxGroup] = &[provider::kx_group::SECP256R1];
 
-fn client_config(mode: EchMode) -> ClientConfig {
+fn roots() -> RootCertStore {
     let mut roots = RootCertStore::empty();
     roots
         .add(CertificateDer::from_slice(include_bytes!(
             "../../testdata/test-ca/rsa-2048/ca.der"
         )))
         .unwrap();
+    roots
+}
+
+fn client_config(mode: EchMode) -> ClientConfig {
     ClientConfig::builder_with_provider(crypto(BOTH_GROUPS))
         .with_ech(mode)
         .unwrap()
-        .with_root_certificates(roots)
+        .with_root_certificates(roots())
         .with_no_client_auth()
 }
 
@@ -165,6 +169,82 @@ fn the_real_name_is_not_sent_in_the_clear() {
     let contains = |name: &str| hello.windows(name.len()).any(|w| w == name.as_bytes());
     assert!(contains(OTHER));
     assert!(!contains(CERTIFIED));
+}
+
+/// The lengths of the content of the encrypted records in the first answer of `server`.
+fn encrypted_lengths(client: &mut ClientConnection, server: &mut ServerConnection) -> Vec<usize> {
+    let mut hello = Vec::new();
+    client.write_tls(&mut hello).unwrap();
+    let mut hello = hello.as_slice();
+    while !hello.is_empty() {
+        server.read_tls(&mut hello).unwrap();
+        server.process_new_packets().unwrap();
+    }
+    let mut answer = Vec::new();
+    while server.wants_write() {
+        server.write_tls(&mut answer).unwrap();
+    }
+    let mut unread = answer.as_slice();
+    while !unread.is_empty() {
+        client.read_tls(&mut unread).unwrap();
+        client.process_new_packets().unwrap();
+    }
+    assert!(
+        !client.is_handshaking(),
+        "the client understands the padding"
+    );
+
+    let mut lengths = Vec::new();
+    let mut records = answer.as_slice();
+    while let [content_type, _, _, high, low, rest @ ..] = records {
+        let len = usize::from(u16::from_be_bytes([*high, *low]));
+        if *content_type == 23 {
+            // without the content type and the tag
+            lengths.push(len - 17);
+        }
+        records = &rest[len..];
+    }
+    lengths
+}
+
+/// RFC 9849 section 6.1.3: the length of the answer could tell the name.
+#[test]
+fn the_answer_to_a_hidden_name_is_padded() {
+    let keys = keys(vec![key(7, OTHER, DH_KEM_P256_HKDF_SHA256_AES_128)]);
+    let padded = encrypted_lengths(
+        &mut client(client_config(enable(&keys)), CERTIFIED),
+        &mut server_with(&keys, BOTH_GROUPS),
+    );
+    assert_eq!(padded, [4096]);
+
+    // control: the length is exact without ECH
+    let plain = ClientConfig::builder_with_provider(crypto(BOTH_GROUPS))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots())
+        .with_no_client_auth();
+    let exact = encrypted_lengths(
+        &mut client(plain, CERTIFIED),
+        &mut server_with(&keys, BOTH_GROUPS),
+    );
+    assert!(
+        matches!(exact[..], [len] if len < 4096 && len % 32 != 0),
+        "{exact:?}"
+    );
+}
+
+#[test]
+fn padding_stays_within_the_largest_record() {
+    let keys = keys(vec![key(7, OTHER, DH_KEM_P256_HKDF_SHA256_AES_128)]);
+    let mut config = server_config(BOTH_GROUPS);
+    config.ech_keys = Some(Arc::new(Fixed(Arc::clone(&keys))));
+    config.max_fragment_size = Some(1005);
+    let lengths = encrypted_lengths(
+        &mut client(client_config(enable(&keys)), CERTIFIED),
+        &mut ServerConnection::new(Arc::new(config)).unwrap(),
+    );
+    assert!(lengths.len() > 1);
+    assert!(lengths.iter().all(|len| *len == 1000), "{lengths:?}");
 }
 
 #[test]
@@ -588,6 +668,12 @@ fn malformed_inner_hellos_are_illegal() {
         assert_eq!(error, PeerMisbehaved::InvalidEchInnerHello.into(), "{what}");
     }
 
+    // RFC 9849 section 7.1: also if the extension is there, but not well-formed.
+    for body in [&[][..], &[1, 0]] {
+        let (alert, _) = receive_inner(&with(&[(ECH, body), TLS13])).unwrap_err();
+        assert_eq!(alert, ILLEGAL, "{body:?}");
+    }
+
     // GREASE values among the versions are ignored.
     let grease = with(&[INNER, (SUPPORTED_VERSIONS, &[4, 0x7a, 0x7a, 3, 4])]);
     assert!(receive_inner(&grease).unwrap().is_some());
@@ -667,12 +753,6 @@ fn a_changed_outer_hello_is_rejected() {
     );
     assert_eq!(state.status(), EchStatus::Rejected);
 }
-
-    // RFC 9849 section 7.1: also if the extension is there, but not well-formed.
-    for body in [&[][..], &[1, 0]] {
-        let (alert, _) = receive_inner(&with(&[(ECH, body), TLS13])).unwrap_err();
-        assert_eq!(alert, ILLEGAL, "{body:?}");
-    }
 
 /// RFC 9849 section 7.1.1.
 #[test]

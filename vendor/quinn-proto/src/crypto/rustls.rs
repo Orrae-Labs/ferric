@@ -5,6 +5,7 @@ use bytes::BytesMut;
 pub use rustls::Error;
 use rustls::{
     self, CipherSuite, HandshakeKind, NamedGroup,
+    client::EchStatus,
     pki_types::{CertificateDer, ServerName},
     quic::{Connection, HeaderProtectionKey, KeyChange, PacketKey, Secrets, Space, Suite, Version},
 };
@@ -95,6 +96,13 @@ impl crypto::Session for TlsSession {
 
     fn is_handshaking(&self) -> bool {
         self.inner.is_handshaking()
+    }
+
+    fn is_server_name_hidden(&self) -> bool {
+        match &self.inner {
+            Connection::Client(_) => false,
+            Connection::Server(session) => session.ech_status() == EchStatus::Accepted,
+        }
     }
 
     fn read_handshake(&mut self, space: SpaceId, buf: &[u8]) -> Result<bool, TransportError> {

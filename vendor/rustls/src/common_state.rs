@@ -243,6 +243,39 @@ impl CommonState {
         }
     }
 
+    /// Like `send_msg_encrypt`, but with padding up to a multiple of `block` bytes.
+    ///
+    /// Less is added if the last record cannot take it all, as each record needs some content
+    /// (RFC 8446 section 5.4).
+    fn send_padded_msg_encrypt(&mut self, m: &PlainMessage, block: usize) {
+        let content = m.payload.bytes();
+        let padding = content.len().next_multiple_of(block) - content.len();
+        let max_len = self.message_fragmenter.max_fragment_len();
+        let mut records = content.chunks(max_len).peekable();
+        while let Some(record) = records.next() {
+            let padding = padding.min(max_len - record.len());
+            if records.peek().is_some() || padding == 0 {
+                self.send_single_fragment(OutboundPlainMessage {
+                    typ: m.typ,
+                    version: m.version,
+                    payload: record.into(),
+                });
+                continue;
+            }
+            // The encryption puts the content type after the payload. So the real type is
+            // the last byte of the payload that is not zero, and the zeros after it and the
+            // type of the message are the padding.
+            let mut payload = record.to_vec();
+            payload.extend(m.typ.to_array());
+            payload.resize(record.len() + padding, 0);
+            self.send_single_fragment(OutboundPlainMessage {
+                typ: ContentType::from(0),
+                version: m.version,
+                payload: payload.as_slice().into(),
+            });
+        }
+    }
+
     /// Like `send_msg_encrypt`, but operate on an appdata directly.
     ///
     /// If `stop_for_key_update` is true, this stops before a TLS 1.3 record that would take
@@ -888,6 +921,10 @@ impl KxState {
     }
 }
 
+/// The lengths of padded flights are multiples of this. It fits into the largest record, and
+/// most certificate chains of one CA end up with the same length.
+const FLIGHT_BLOCK: usize = 4096;
+
 pub(crate) struct HandshakeFlight<'a> {
     pub(crate) transcript: &'a mut HandshakeHash,
     body: Vec<u8>,
@@ -909,13 +946,25 @@ impl<'a> HandshakeFlight<'a> {
     }
 
     pub(crate) fn finish(self, common: &mut CommonState) {
-        common.send_msg(
-            Message {
-                version: ProtocolVersion::TLSv1_3,
-                payload: MessagePayload::HandshakeFlight(Payload::new(self.body)),
-            },
-            true,
-        );
+        common.send_msg(self.into_message(), true);
+    }
+
+    /// Like `finish`, but the network does not see the exact length of the messages.
+    ///
+    /// QUIC has its own padding.
+    pub(crate) fn finish_padded(self, common: &mut CommonState) {
+        if common.is_quic() {
+            self.finish(common);
+        } else {
+            common.send_padded_msg_encrypt(&self.into_message().into(), FLIGHT_BLOCK);
+        }
+    }
+
+    fn into_message(self) -> Message<'static> {
+        Message {
+            version: ProtocolVersion::TLSv1_3,
+            payload: MessagePayload::HandshakeFlight(Payload::new(self.body)),
+        }
     }
 }
 

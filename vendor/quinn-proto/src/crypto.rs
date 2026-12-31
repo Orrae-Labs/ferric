@@ -50,6 +50,13 @@ pub trait Session: Send + Sync + 'static {
     /// Returns `true` until the connection is fully established.
     fn is_handshaking(&self) -> bool;
 
+    /// Whether the client sent the name of the server encrypted, and this side read it.
+    ///
+    /// The lengths of the handshake packets could tell the name, so they get padding then.
+    fn is_server_name_hidden(&self) -> bool {
+        false
+    }
+
     /// Read bytes of handshake data
     ///
     /// This should be called with the contents of `CRYPTO` frames. If it returns `Ok`, the

@@ -315,6 +315,10 @@ impl Session for HostSession {
         self.tls.is_handshaking()
     }
 
+    fn is_server_name_hidden(&self) -> bool {
+        self.tls.is_server_name_hidden()
+    }
+
     fn read_handshake(&mut self, space: SpaceId, buf: &[u8]) -> Result<bool, TransportError> {
         let pending = match &mut self.phase {
             Phase::HostChosen(_) => return self.tls.read_handshake(space, buf),
