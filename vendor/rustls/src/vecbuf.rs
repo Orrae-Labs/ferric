@@ -130,7 +130,7 @@ impl ChunkVecBuffer {
         // this backs (infallible) `BufRead::consume`, where `used` is
         // user-supplied.
         assert!(
-            used <= self.chunk().map(<[u8]>::len).unwrap_or_default(),
+            used <= self.chunk().map_or_default(<[u8]>::len),
             "illegal `BufRead::consume` usage",
         );
         self.consume(used);

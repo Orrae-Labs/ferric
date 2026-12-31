@@ -1309,7 +1309,7 @@ fn emit_certificate_tls13(
     certkey: Option<&CertifiedKey>,
     auth_context: Option<Vec<u8>>,
 ) {
-    let certs = certkey.map(|ck| ck.cert.as_ref()).unwrap_or(&[][..]);
+    let certs = certkey.map_or(&[][..], |ck| ck.cert.as_ref());
     let mut cert_payload = CertificatePayloadTls13::new(certs.iter(), None);
     cert_payload.context = PayloadU8::new(auth_context.unwrap_or_default());
 

@@ -1820,8 +1820,7 @@ impl<'a> CertificatePayloadTls13<'a> {
             .extensions
             .status
             .as_ref()
-            .map(|status| status.ocsp_response.0.clone().into_vec())
-            .unwrap_or_default()
+            .map_or_default(|status| status.ocsp_response.0.clone().into_vec())
     }
 
     pub(crate) fn into_certificate_chain(self) -> CertificateChain<'a> {
