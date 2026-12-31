@@ -84,14 +84,15 @@ mod tests {
     /// aborts the handshake with a "`protocol_version`" alert.
     #[test]
     fn server_refuses_clients_that_do_not_offer_tls13() {
+        const ONLY_TLS13: &[u8] = b"\x00\x2b\x00\x03\x02\x03\x04";
+        const ONLY_TLS12: &[u8] = b"\x00\x2b\x00\x03\x02\x03\x03";
+
         // control: the same hello, with TLS 1.3 offered, is answered.
         let (result, sent) = answer_to_client_hello(&encode(minimal_client_hello()));
         assert_eq!(result, Ok(()));
         assert_eq!(sent[0], u8::from(ContentType::Handshake));
 
         // an offer of TLS 1.2 in the "supported_versions" extension
-        const ONLY_TLS13: &[u8] = b"\x00\x2b\x00\x03\x02\x03\x04";
-        const ONLY_TLS12: &[u8] = b"\x00\x2b\x00\x03\x02\x03\x03";
         let mut only_tls12 = encode(minimal_client_hello());
         let position = only_tls12
             .windows(ONLY_TLS13.len())
@@ -384,7 +385,7 @@ mod tests {
             .hash(&hmp.encoding_for_binder_signing());
         let binder = key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
         let HandshakePayload::ClientHello(ch) = &mut hmp.0 else {
-            unreachable!();
+            panic!("the message built above is a ClientHello");
         };
         ch.preshared_key_offer.as_mut().unwrap().binders[index] =
             PresharedKeyBinder::from(binder.as_ref().to_vec());

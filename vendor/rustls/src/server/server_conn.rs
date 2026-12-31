@@ -479,7 +479,10 @@ impl ServerConfig {
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
     #[must_use]
     pub fn builder() -> ConfigBuilder<Self, WantsVerifier> {
-        #[allow(deprecated)]
+        #[expect(
+            deprecated,
+            reason = "both deprecated constructors use the process-default provider"
+        )]
         Self::builder_with_protocol_versions(versions::DEFAULT_VERSIONS)
     }
 

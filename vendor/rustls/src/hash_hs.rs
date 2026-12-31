@@ -228,18 +228,18 @@ mod tests {
         assert_ne!(hhb.buffer, hhb_prime.buffer);
 
         let hh = hhb.start_hash(&SHA256);
-        let hh_hash = hh.current_hash();
-        let hh_hash = hh_hash.as_ref();
+        let original_hash = hh.current_hash();
+        let original_hash = original_hash.as_ref();
 
         // Cloning the HH should result in the same current hash.
-        let mut hh_prime = hh.clone();
-        let hh_prime_hash = hh_prime.current_hash();
-        let hh_prime_hash = hh_prime_hash.as_ref();
-        assert_eq!(hh_hash, hh_prime_hash);
+        let mut forked = hh.clone();
+        let forked_hash = forked.current_hash();
+        let forked_hash = forked_hash.as_ref();
+        assert_eq!(original_hash, forked_hash);
 
         // Updating the HH clone shouldn't affect the original.
-        hh_prime.add_raw(b"goodbye");
-        assert_eq!(hh.current_hash().as_ref(), hh_hash);
-        assert_ne!(hh_prime.current_hash().as_ref(), hh_hash);
+        forked.add_raw(b"goodbye");
+        assert_eq!(hh.current_hash().as_ref(), original_hash);
+        assert_ne!(forked.current_hash().as_ref(), original_hash);
     }
 }

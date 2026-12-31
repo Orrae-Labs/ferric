@@ -21,6 +21,10 @@ use crate::vecbuf::ChunkVecBuffer;
 use crate::{quic, record_layer};
 
 /// Connection state common to both client and server connections.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the flags are independent facts, such as each direction being open or closed"
+)]
 pub struct CommonState {
     pub(crate) negotiated_version: Option<ProtocolVersion>,
     pub(crate) handshake_kind: Option<HandshakeKind>,
@@ -798,6 +802,10 @@ enum Limit {
 
 /// Tracking technically-allowed protocol actions
 /// that we limit to avoid denial-of-service vectors.
+#[expect(
+    clippy::struct_field_names,
+    reason = "the prefix says what each count is: how many are still allowed"
+)]
 struct TemperCounters {
     allowed_warning_alerts: u8,
     allowed_key_update_requests: u8,

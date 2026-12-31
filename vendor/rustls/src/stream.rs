@@ -124,7 +124,7 @@ where
         // Try to write the underlying transport here, but don't let
         // any errors mask the fact we've consumed `len` bytes.
         // Callers will learn of permanent errors on the next call.
-        let _ = self.conn.complete_io(self.sock);
+        let _ignored = self.conn.complete_io(self.sock);
 
         Ok(len)
     }
@@ -137,7 +137,7 @@ where
         // Try to write the underlying transport here, but don't let
         // any errors mask the fact we've consumed `len` bytes.
         // Callers will learn of permanent errors on the next call.
-        let _ = self.conn.complete_io(self.sock);
+        let _ignored = self.conn.complete_io(self.sock);
 
         Ok(len)
     }

@@ -145,10 +145,9 @@ impl ChunkVecBuffer {
         while let Some(buf) = self.chunks.front() {
             if self.prefix_used < buf.len() {
                 return;
-            } else {
-                self.prefix_used -= buf.len();
-                self.chunks.pop_front();
             }
+            self.prefix_used -= buf.len();
+            self.chunks.pop_front();
         }
 
         debug_assert_eq!(
