@@ -100,56 +100,55 @@ pub(super) fn handle_server_hello(
     };
     cx.common.kx_state = KxState::Start(group);
 
-    let key_schedule_pre_handshake = match (server_hello.preshared_key, early_data_key_schedule) {
-        (Some(selected_psk), Some(early_key_schedule)) => {
-            match &resuming_session {
-                Some(resuming) => {
-                    let Some(resuming_suite) = suite.can_resume_from(resuming.suite()) else {
-                        return Err({
-                            cx.common.send_fatal_alert(
-                                AlertDescription::IllegalParameter,
-                                PeerMisbehaved::ResumptionOfferedWithIncompatibleCipherSuite,
-                            )
-                        });
-                    };
+    let key_schedule_pre_handshake = if let (Some(selected_psk), Some(early_key_schedule)) =
+        (server_hello.preshared_key, early_data_key_schedule)
+    {
+        match &resuming_session {
+            Some(resuming) => {
+                let Some(resuming_suite) = suite.can_resume_from(resuming.suite()) else {
+                    return Err({
+                        cx.common.send_fatal_alert(
+                            AlertDescription::IllegalParameter,
+                            PeerMisbehaved::ResumptionOfferedWithIncompatibleCipherSuite,
+                        )
+                    });
+                };
 
-                    // If the server varies the suite here, we will have encrypted early data with
-                    // the wrong suite.
-                    if cx.data.early_data.is_enabled() && resuming_suite != suite {
-                        return Err({
-                            cx.common.send_fatal_alert(
-                                AlertDescription::IllegalParameter,
-                                PeerMisbehaved::EarlyDataOfferedWithVariedCipherSuite,
-                            )
-                        });
-                    }
-
-                    if selected_psk != 0 {
-                        return Err({
-                            cx.common.send_fatal_alert(
-                                AlertDescription::IllegalParameter,
-                                PeerMisbehaved::SelectedInvalidPsk,
-                            )
-                        });
-                    }
-
-                    debug!("Resuming using PSK");
-                    // The key schedule has been initialized and set in fill_in_psk_binder()
+                // If the server varies the suite here, we will have encrypted early data with
+                // the wrong suite.
+                if cx.data.early_data.is_enabled() && resuming_suite != suite {
+                    return Err({
+                        cx.common.send_fatal_alert(
+                            AlertDescription::IllegalParameter,
+                            PeerMisbehaved::EarlyDataOfferedWithVariedCipherSuite,
+                        )
+                    });
                 }
-                _ => {
-                    return Err(PeerMisbehaved::SelectedUnofferedPsk.into());
+
+                if selected_psk != 0 {
+                    return Err({
+                        cx.common.send_fatal_alert(
+                            AlertDescription::IllegalParameter,
+                            PeerMisbehaved::SelectedInvalidPsk,
+                        )
+                    });
                 }
+
+                debug!("Resuming using PSK");
+                // The key schedule has been initialized and set in fill_in_psk_binder()
             }
-            KeySchedulePreHandshake::from(early_key_schedule)
+            _ => {
+                return Err(PeerMisbehaved::SelectedUnofferedPsk.into());
+            }
         }
-        _ => {
-            debug!("Not resuming");
-            // Discard the early data key schedule.
-            cx.data.early_data.rejected();
-            cx.common.early_traffic = false;
-            resuming_session.take();
-            KeySchedulePreHandshake::new(suite)
-        }
+        KeySchedulePreHandshake::from(early_key_schedule)
+    } else {
+        debug!("Not resuming");
+        // Discard the early data key schedule.
+        cx.data.early_data.rejected();
+        cx.common.early_traffic = false;
+        resuming_session.take();
+        KeySchedulePreHandshake::new(suite)
     };
 
     cx.common.kx_state.complete();
@@ -609,32 +608,50 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
             }
         }
 
-        match self.resuming_session {
-            Some(resuming_session) => {
-                let was_early_traffic = cx.common.early_traffic;
-                if was_early_traffic {
-                    match exts.early_data_ack {
-                        Some(()) => cx.data.early_data.accepted(),
-                        None => {
-                            cx.data.early_data.rejected();
-                            cx.common.early_traffic = false;
-                        }
-                    }
+        if let Some(resuming_session) = self.resuming_session {
+            let was_early_traffic = cx.common.early_traffic;
+            if was_early_traffic {
+                if let Some(()) = exts.early_data_ack {
+                    cx.data.early_data.accepted()
+                } else {
+                    cx.data.early_data.rejected();
+                    cx.common.early_traffic = false;
                 }
+            }
 
-                if was_early_traffic && !cx.common.early_traffic {
-                    // If no early traffic, set the encryption key for handshakes
-                    self.key_schedule.set_handshake_encrypter(cx.common);
-                }
+            if was_early_traffic && !cx.common.early_traffic {
+                // If no early traffic, set the encryption key for handshakes
+                self.key_schedule.set_handshake_encrypter(cx.common);
+            }
 
-                cx.common.peer_certificates = Some(resuming_session.server_cert_chain().clone());
-                cx.common.handshake_kind = Some(HandshakeKind::Resumed);
+            cx.common.peer_certificates = Some(resuming_session.server_cert_chain().clone());
+            cx.common.handshake_kind = Some(HandshakeKind::Resumed);
 
-                // We *don't* reverify the certificate chain here: resumption is a
-                // continuation of the previous session in terms of security policy.
-                let cert_verified = verify::ServerCertVerified::assertion();
-                let sig_verified = verify::HandshakeSignatureValid::assertion();
-                Ok(Box::new(ExpectFinished {
+            // We *don't* reverify the certificate chain here: resumption is a
+            // continuation of the previous session in terms of security policy.
+            let cert_verified = verify::ServerCertVerified::assertion();
+            let sig_verified = verify::HandshakeSignatureValid::assertion();
+            Ok(Box::new(ExpectFinished {
+                config: self.config,
+                server_name: self.server_name,
+                randoms: self.randoms,
+                suite: self.suite,
+                transcript: self.transcript,
+                key_schedule: self.key_schedule,
+                kx_group: self.kx_group,
+                client_auth: None,
+                cert_verified,
+                sig_verified,
+                ech_retry_configs,
+            }))
+        } else {
+            if exts.early_data_ack.is_some() {
+                return Err(PeerMisbehaved::EarlyDataExtensionWithoutResumption.into());
+            }
+            cx.common.handshake_kind.get_or_insert(HandshakeKind::Full);
+
+            Ok(if self.hello.offered_cert_compression {
+                Box::new(ExpectCertificateOrCompressedCertificateOrCertReq {
                     config: self.config,
                     server_name: self.server_name,
                     randoms: self.randoms,
@@ -642,42 +659,20 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
                     transcript: self.transcript,
                     key_schedule: self.key_schedule,
                     kx_group: self.kx_group,
-                    client_auth: None,
-                    cert_verified,
-                    sig_verified,
                     ech_retry_configs,
-                }))
-            }
-            _ => {
-                if exts.early_data_ack.is_some() {
-                    return Err(PeerMisbehaved::EarlyDataExtensionWithoutResumption.into());
-                }
-                cx.common.handshake_kind.get_or_insert(HandshakeKind::Full);
-
-                Ok(if self.hello.offered_cert_compression {
-                    Box::new(ExpectCertificateOrCompressedCertificateOrCertReq {
-                        config: self.config,
-                        server_name: self.server_name,
-                        randoms: self.randoms,
-                        suite: self.suite,
-                        transcript: self.transcript,
-                        key_schedule: self.key_schedule,
-                        kx_group: self.kx_group,
-                        ech_retry_configs,
-                    })
-                } else {
-                    Box::new(ExpectCertificateOrCertReq {
-                        config: self.config,
-                        server_name: self.server_name,
-                        randoms: self.randoms,
-                        suite: self.suite,
-                        transcript: self.transcript,
-                        key_schedule: self.key_schedule,
-                        kx_group: self.kx_group,
-                        ech_retry_configs,
-                    })
                 })
-            }
+            } else {
+                Box::new(ExpectCertificateOrCertReq {
+                    config: self.config,
+                    server_name: self.server_name,
+                    randoms: self.randoms,
+                    suite: self.suite,
+                    transcript: self.transcript,
+                    key_schedule: self.key_schedule,
+                    kx_group: self.kx_group,
+                    ech_retry_configs,
+                })
+            })
         }
     }
 

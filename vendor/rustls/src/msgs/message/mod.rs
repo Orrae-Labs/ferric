@@ -98,13 +98,12 @@ impl<'a> MessagePayload<'a> {
 impl From<Message<'_>> for PlainMessage {
     fn from(msg: Message<'_>) -> Self {
         let typ = msg.payload.content_type();
-        let payload = match msg.payload {
-            MessagePayload::ApplicationData(payload) => payload.into_owned(),
-            _ => {
-                let mut buf = Vec::new();
-                msg.payload.encode(&mut buf);
-                Payload::Owned(buf)
-            }
+        let payload = if let MessagePayload::ApplicationData(payload) = msg.payload {
+            payload.into_owned()
+        } else {
+            let mut buf = Vec::new();
+            msg.payload.encode(&mut buf);
+            Payload::Owned(buf)
         };
 
         Self {

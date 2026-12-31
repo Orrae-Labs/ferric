@@ -179,12 +179,11 @@ mod connection {
         /// This method consumes `self` so that it can return a slice whose lifetime is bounded by
         /// the [`ConnectionCommon`] that created this `Reader`.
         pub fn into_first_chunk(self) -> io::Result<&'a [u8]> {
-            match self.received_plaintext.chunk() {
-                Some(chunk) => Ok(chunk),
-                None => {
-                    self.check_no_bytes_state()?;
-                    Ok(&[])
-                }
+            if let Some(chunk) = self.received_plaintext.chunk() {
+                Ok(chunk)
+            } else {
+                self.check_no_bytes_state()?;
+                Ok(&[])
             }
         }
     }

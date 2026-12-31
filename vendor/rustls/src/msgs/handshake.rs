@@ -305,14 +305,13 @@ impl<'a> Codec<'a> for ServerNamePayload<'a> {
         while sub.any_left() {
             let typ = ServerNameType::read(&mut sub)?;
 
-            let payload = match typ {
-                ServerNameType::HostName => HostNamePayload::read(&mut sub)?,
-                _ => {
-                    // Consume remainder of extension bytes.  Since the length of the item
-                    // is an unknown encoding, we cannot continue.
-                    sub.rest();
-                    break;
-                }
+            let payload = if typ == ServerNameType::HostName {
+                HostNamePayload::read(&mut sub)?
+            } else {
+                // Consume remainder of extension bytes.  Since the length of the item
+                // is an unknown encoding, we cannot continue.
+                sub.rest();
+                break;
             };
 
             // "The ServerNameList MUST NOT contain more than one name of
@@ -600,15 +599,12 @@ impl Codec<'_> for CertificateStatusRequest {
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
         let typ = CertificateStatusType::read(r)?;
 
-        match typ {
-            CertificateStatusType::OCSP => {
-                let ocsp_req = OcspCertificateStatusRequest::read(r)?;
-                Ok(Self::Ocsp(ocsp_req))
-            }
-            _ => {
-                let data = Payload::read(r).into_owned();
-                Ok(Self::Unknown((typ, data)))
-            }
+        if typ == CertificateStatusType::OCSP {
+            let ocsp_req = OcspCertificateStatusRequest::read(r)?;
+            Ok(Self::Ocsp(ocsp_req))
+        } else {
+            let data = Payload::read(r).into_owned();
+            Ok(Self::Unknown((typ, data)))
         }
     }
 }
@@ -2541,15 +2537,14 @@ impl Codec<'_> for EchConfigPayload {
         let length = u16::read(r)?;
         let mut contents = r.sub(length as usize)?;
 
-        Ok(match version {
-            EchVersion::V18 => Self::V18(EchConfigContents::read(&mut contents)?),
-            _ => {
-                // Note: we don't PayloadU16::read() here because we've already read the length prefix.
-                let data = PayloadU16::new(contents.rest().into());
-                Self::Unknown {
-                    version,
-                    contents: data,
-                }
+        Ok(if version == EchVersion::V18 {
+            Self::V18(EchConfigContents::read(&mut contents)?)
+        } else {
+            // Note: we don't PayloadU16::read() here because we've already read the length prefix.
+            let data = PayloadU16::new(contents.rest().into());
+            Self::Unknown {
+                version,
+                contents: data,
             }
         })
     }

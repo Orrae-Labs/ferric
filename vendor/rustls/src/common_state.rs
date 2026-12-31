@@ -318,13 +318,12 @@ impl CommonState {
 
             // Close connection once we start to run out of
             // sequence space.
-            PreEncryptAction::RefreshOrClose => match self.negotiated_version {
-                Some(ProtocolVersion::TLSv1_3) => {
+            PreEncryptAction::RefreshOrClose => {
+                if let Some(ProtocolVersion::TLSv1_3) = self.negotiated_version {
                     // driven by caller, as we don't have the `State` here
                     self.refresh_traffic_keys_pending = true;
                     true
-                }
-                _ => {
+                } else {
                     error!(
                         "traffic keys exhausted, closing connection to prevent security failure"
                     );
@@ -332,7 +331,7 @@ impl CommonState {
                     self.write_failed = true;
                     false
                 }
-            },
+            }
 
             // Refuse to wrap counter at all costs.  This
             // is basically untestable unfortunately.
@@ -790,32 +789,29 @@ struct TemperCounters {
 
 impl TemperCounters {
     fn received_warning_alert(&mut self) -> Result<(), Error> {
-        match self.allowed_warning_alerts {
-            0 => Err(PeerMisbehaved::TooManyWarningAlertsReceived.into()),
-            _ => {
-                self.allowed_warning_alerts -= 1;
-                Ok(())
-            }
+        if self.allowed_warning_alerts == 0 {
+            Err(PeerMisbehaved::TooManyWarningAlertsReceived.into())
+        } else {
+            self.allowed_warning_alerts -= 1;
+            Ok(())
         }
     }
 
     fn received_key_update_request(&mut self) -> Result<(), Error> {
-        match self.allowed_key_update_requests {
-            0 => Err(PeerMisbehaved::TooManyKeyUpdateRequests.into()),
-            _ => {
-                self.allowed_key_update_requests -= 1;
-                Ok(())
-            }
+        if self.allowed_key_update_requests == 0 {
+            Err(PeerMisbehaved::TooManyKeyUpdateRequests.into())
+        } else {
+            self.allowed_key_update_requests -= 1;
+            Ok(())
         }
     }
 
     fn received_tls13_change_cipher_spec(&mut self) -> Result<(), Error> {
-        match self.allowed_middlebox_ccs {
-            0 => Err(PeerMisbehaved::IllegalMiddleboxChangeCipherSpec.into()),
-            _ => {
-                self.allowed_middlebox_ccs -= 1;
-                Ok(())
-            }
+        if self.allowed_middlebox_ccs == 0 {
+            Err(PeerMisbehaved::IllegalMiddleboxChangeCipherSpec.into())
+        } else {
+            self.allowed_middlebox_ccs -= 1;
+            Ok(())
         }
     }
 
