@@ -46,6 +46,15 @@ The file is a PEM credential list, as in section 7.5 of the draft: a `CERTIFICAT
 > [!note]
 > The extension is an Internet-Draft, not a finished standard. Its details, such as its number (51764), can still change, and Ferric then follows the new version.
 
+## Trust a Merkle Tree CA
+
+Ferric verifies Merkle Tree Certificates ([draft-ietf-plants-merkle-tree-certs-09](https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs/09/)) of backends and of clients. To trust such a CA, put its certificate, as in section 5.5 of the draft, into the PEM file of `ca` in a [reverse proxy](/docs/configuration/proxy/reverse-proxy) or of `client_auth_ca`. The file can also hold ordinary CAs.
+
+- The CA has to have signed the part of its log that the certificate is in. Signatures of other parties, such as mirrors and witnesses of the log, are not required and not checked. So Ferric does not notice a CA that hides certificates from the public.
+- Ferric refuses serial numbers outside of the range in the certificate of the CA, and certificates that the CA signed directly.
+- Only standalone certificates can be verified. Landmark-relative ones need data that Ferric does not download. A server sends them only to clients that ask for them, and Ferric does not.
+- To its backends, the reverse proxy requests the trust anchors of the Merkle Tree CAs that it trusts, so a backend with several certificates can choose the right one. Ferric does not tell its clients which Merkle Tree CAs it accepts in this way, but their names are in the list of accepted CAs of the TLS certificate request.
+
 ## Post-quantum key exchange
 
 Ferric uses post-quantum key exchange on every TLS connection: connections that clients make to Ferric, and connections that Ferric makes to other servers (reverse proxy backends, ACME servers, OCSP responders, OpenTelemetry collectors, forward authentication, cache purge targets and health checks). Each handshake uses ML-KEM, the key encapsulation mechanism standardized in [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), alone or combined with a classical curve. Classical-only key exchange (`x25519`, `secp256r1`, `secp384r1`) is never offered or accepted, and there is no directive that turns it back on.
@@ -153,6 +162,8 @@ api.example.com {
 Client certificate verification uses the same trust model as server-side TLS. The client chain must validate against the configured CA roots.
 
 A `client_auth_ca` file can hold multiple CA certificates. Ferric loads all of them into the trust store.
+
+The file can also hold certificates of CAs that issue Merkle Tree Certificates; see [Trust a Merkle Tree CA](#trust-a-merkle-tree-ca).
 
 Ferric chooses the TLS settings during the handshake, from the server name (SNI) that the client sends. The request then names its own host, and one connection can carry requests for several hosts. A host without `client_auth` is served on any of these connections. A host with `client_auth` is served only when the handshake used the same settings: any difference in `client_auth`, `client_auth_required` or `client_auth_ca` counts, but two `client_auth_ca` files with the same CA certificates are equal. Otherwise Ferric answers `421 Misdirected Request` and does not process the request. Browsers and other clients that support this status open a new connection for the host. A request for a hostname that no host block covers also gets `421` on a connection whose handshake asked for a client certificate. The error log names the host, the client certificate that it asks for, the block that says so, and what the connection did instead (`error.type` is `client_auth_mismatch`).
 

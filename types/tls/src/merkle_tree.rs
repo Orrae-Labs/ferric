@@ -1,13 +1,17 @@
 //! Merkle Tree Certificates of draft-ietf-plants-merkle-tree-certs-09.
 
 use rustls::TrustAnchorId;
-use rustls_pki_types::CertificateDer;
+use rustls_pki_types::{CertificateDer, TrustAnchor};
 
 use crate::certification_path::{CertificateProperties, TrustAnchorIdPattern};
 
 mod der;
+mod proof;
+mod verify;
 
 use der::{INTEGER, OBJECT_IDENTIFIER, RELATIVE_OID, SEQUENCE, SET, VERSION};
+
+pub use verify::{UnusableAuthority, trust_anchor, with_merkle_tree_proofs};
 
 /// `id-alg-mtcProof`
 const MTC_PROOF: &[u8] = &[0x2b, 6, 1, 5, 5, 7, 6, 67];
@@ -38,6 +42,11 @@ fn ca_id(name: &[u8]) -> Option<TrustAnchorId> {
         return None;
     }
     TrustAnchorId::new(der::read_only(value, RELATIVE_OID)?.to_vec())
+}
+
+/// The ID of `anchor`, if it has one.
+pub(crate) fn anchor_id(anchor: &TrustAnchor<'_>) -> Option<TrustAnchorId> {
+    ca_id(&anchor.subject)
 }
 
 /// The properties of a standalone certificate of the CA `ca_id`, for CAs that do not send them.

@@ -396,7 +396,7 @@ impl CaBundle {
         certificates: Vec<rustls::pki_types::CertificateDer<'static>>,
     ) -> Option<(Self, usize)> {
         let mut roots = rustls::RootCertStore::empty();
-        let (added, left_out) = roots.add_parsable_certificates(certificates);
+        let (added, left_out) = ferric_tls::trust_anchors::add_usable(&mut roots, certificates);
         (added > 0).then(|| (Self(Arc::new(roots)), left_out))
     }
 

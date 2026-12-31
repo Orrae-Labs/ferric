@@ -1,7 +1,58 @@
-//! The identity of a set of trusted certificate authorities.
+//! Sets of trusted certificate authorities.
 
 use aws_lc_rs::digest;
-use rustls::RootCertStore;
+use rustls::{CertificateError, OtherError, RootCertStore, TrustAnchorId};
+use rustls_pki_types::CertificateDer;
+
+use crate::merkle_tree;
+
+/// Trusts the certificate authority of `certificate`, which can be one for Merkle Tree
+/// Certificates.
+///
+/// # Errors
+///
+/// Returns an error if `certificate` cannot be used.
+pub fn add(
+    roots: &mut RootCertStore,
+    certificate: CertificateDer<'_>,
+) -> Result<(), rustls::Error> {
+    match merkle_tree::trust_anchor(&certificate) {
+        Ok(Some(anchor)) => {
+            roots.roots.push(anchor);
+            Ok(())
+        }
+        Ok(None) => roots.add(certificate),
+        Err(error) => Err(CertificateError::Other(OtherError(std::sync::Arc::new(error))).into()),
+    }
+}
+
+/// Like [`add`] for each of `certificates`, but leaves out those that cannot be used. Returns the
+/// number of the others and of those.
+pub fn add_usable(
+    roots: &mut RootCertStore,
+    certificates: impl IntoIterator<Item = CertificateDer<'static>>,
+) -> (usize, usize) {
+    certificates
+        .into_iter()
+        .fold((0, 0), |(added, left_out), certificate| {
+            if add(roots, certificate).is_ok() {
+                (added + 1, left_out)
+            } else {
+                (added, left_out + 1)
+            }
+        })
+}
+
+/// The trust anchors in `roots` that a client has to request, because servers do not use their
+/// certificates otherwise.
+#[must_use]
+pub fn requested(roots: &RootCertStore) -> Vec<TrustAnchorId> {
+    roots
+        .roots
+        .iter()
+        .filter_map(merkle_tree::anchor_id)
+        .collect()
+}
 
 /// A digest of the certificate authorities of a root store. Two stores have
 /// the same one exactly when they accept the same certificates, whatever files

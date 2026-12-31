@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 use ferric_observability::log_output::with_causes;
 use ferric_tls::builder::client_config_builder;
 use ferric_tls::client::{ResumingClient, unverified_client_config_builder};
+use ferric_tls::trust_anchors;
 use rustls::{ClientConfig, RootCertStore};
 
 use crate::config::tls_files::{TlsFileStore, TlsFiles};
@@ -87,7 +88,7 @@ fn default_roots() -> RootCertStore {
             with_causes(error)
         );
     }
-    let (_, unsupported) = roots.add_parsable_certificates(native.certs);
+    let (_, unsupported) = trust_anchors::add_usable(&mut roots, native.certs);
     if unsupported > 0 {
         ferric_core::log_warn!(
             "Reverse proxy: skipped {unsupported} system CA certificates with an unsupported encoding"
@@ -101,17 +102,20 @@ fn build_tls_config(
     key: &TlsClientKey,
     cache: &TlsClientCache,
 ) -> Result<ClientConfig, rustls::Error> {
-    let builder = match (key.verification, &key.ca_bundle) {
-        (ServerVerification::Skip, _) => unverified_client_config_builder()?,
-        (ServerVerification::Verify, Some(bundle)) => {
-            client_config_builder()?.with_root_certificates(bundle.roots())
-        }
+    let roots = match (key.verification, &key.ca_bundle) {
+        (ServerVerification::Skip, _) => None,
+        (ServerVerification::Verify, Some(bundle)) => Some(bundle.roots()),
         (ServerVerification::Verify, None) => {
             let roots = cache
                 .default_roots
                 .get_or_init(|| Arc::new(default_roots()));
-            client_config_builder()?.with_root_certificates(Arc::clone(roots))
+            Some(Arc::clone(roots))
         }
+    };
+    let requested = roots.as_deref().map_or_default(trust_anchors::requested);
+    let builder = match roots {
+        Some(roots) => client_config_builder()?.with_root_certificates(roots),
+        None => unverified_client_config_builder()?,
     };
     let mut tls_client_config = if let Some(credentials) = &key.credentials {
         builder.with_client_cert_resolver(credentials.resolver())
@@ -119,6 +123,9 @@ fn build_tls_config(
         builder.with_no_client_auth()
     };
 
+    if !requested.is_empty() {
+        tls_client_config.trust_anchors = Some(requested);
+    }
     tls_client_config.alpn_protocols = match key.protocol {
         UpstreamProtocol::Http1 => vec![b"http/1.1".to_vec()],
         UpstreamProtocol::PreferHttp2 => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
@@ -190,6 +197,30 @@ mod tests {
         let certificates = authorities.iter().map(|identity| identity.cert.clone());
         let (bundle, _) = CaBundle::new(certificates.collect()).unwrap();
         Arc::new(bundle)
+    }
+
+    // Requirement: a backend is told which Merkle Tree CAs `ca` has, because it can only then use
+    // their certificates.
+    #[test]
+    fn merkle_tree_authorities_are_requested() {
+        use rustls::pki_types::pem::PemObject as _;
+
+        let merkle_tree = include_bytes!("../../../../types/tls/src/merkle_tree/verify/ca.pem");
+        let merkle_tree = CertificateDer::from_pem_slice(merkle_tree).unwrap();
+        let requested = |certificate: CertificateDer<'static>| {
+            let (ca_bundle, left_out) = CaBundle::new(vec![certificate]).unwrap();
+            assert_eq!(left_out, 0);
+            let key = TlsClientKey {
+                protocol: UpstreamProtocol::PreferHttp2,
+                verification: ServerVerification::Verify,
+                credentials: None,
+                ca_bundle: Some(Arc::new(ca_bundle)),
+            };
+            let config = build_tls_config(&key, &TlsClientCache::default()).unwrap();
+            config.trust_anchors.map(|ids| ids.len())
+        };
+        assert_eq!(requested(merkle_tree), Some(1));
+        assert_eq!(requested(Identity::new().cert), None);
     }
 
     /// A backend that asks for a certificate of one of `clients`.

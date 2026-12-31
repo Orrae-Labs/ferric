@@ -608,7 +608,7 @@ HTTP/3 always uses TLS, so the URL has to start with `https://`, and the name of
 > [!warning]
 > Use `no_verification true` only in testing or trusted internal networks. For trusted internal networks, prefer `ca` with a CA bundle path.
 
-`ca` replaces the default roots. With it, Ferric trusts only the certificate authorities in the bundle, so a certificate from a public CA is no longer accepted. The bundle also applies to active health checks. Ferric checks the hostname or the IP address in the upstream URL against the names in the certificate. A bundle that Ferric cannot read, or that has no valid certificate, is a configuration error: startup fails, and a reload keeps the old configuration.
+`ca` replaces the default roots. With it, Ferric trusts only the certificate authorities in the bundle, so a certificate from a public CA is no longer accepted. The bundle also applies to active health checks. Ferric checks the hostname or the IP address in the upstream URL against the names in the certificate. A bundle that Ferric cannot read, or that has no valid certificate, is a configuration error: startup fails, and a reload keeps the old configuration. The bundle can also hold [CAs that issue Merkle Tree Certificates](/docs/configuration/security/tls#trust-a-merkle-tree-ca).
 
 Without `ca`, Ferric reads the system certificates once per configuration load. It logs a warning for those that it cannot load, and uses the others. Reload the configuration after you change them.
 

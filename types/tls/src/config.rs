@@ -513,8 +513,7 @@ pub fn build_root_cert_store(
             for err in native_certs.errors {
                 ferric_core::log_warn!("Failed to load native root cert: {}", err);
             }
-            let count = native_certs.certs.len();
-            root_store.add_parsable_certificates(native_certs.certs);
+            let (count, _) = crate::trust_anchors::add_usable(&mut root_store, native_certs.certs);
             ferric_core::log_info!("Loaded {} native root certificates", count);
         }
         TlsClientAuthCaSource::WebPkiRoots => {
@@ -593,7 +592,7 @@ fn server_roots(
         SystemRootsSource::Platform => !system_certs.is_empty() || !errors.is_empty(),
     };
     let mut roots = rustls::RootCertStore::empty();
-    let (_, unsupported) = roots.add_parsable_certificates(system_certs);
+    let (_, unsupported) = crate::trust_anchors::add_usable(&mut roots, system_certs);
     if roots.is_empty() && has_store {
         return Err(UnusableSystemRoots { source, errors });
     }
@@ -625,9 +624,7 @@ fn load_ca_file(path: &str) -> Result<rustls::RootCertStore, UnusableCaFile> {
             | rustls_pki_types::pem::Error::SectionTooLarge
             | _) => UnusableCaFile::MalformedPem(err),
         })?;
-        roots
-            .add(cert)
-            .map_err(UnusableCaFile::InvalidCertificate)?;
+        crate::trust_anchors::add(&mut roots, cert).map_err(UnusableCaFile::InvalidCertificate)?;
     }
     if roots.is_empty() {
         return Err(UnusableCaFile::NoCertificates);

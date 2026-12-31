@@ -16,6 +16,7 @@ use crate::config::{
     build_root_cert_store,
 };
 
+use crate::merkle_tree::with_merkle_tree_proofs;
 use crate::tickets::{
     AbandonedLocks, TicketKeyRotationConfig, TicketKeyRotator, create_ticket_keys,
     load_ticket_keys, validate_ticket_keys, validate_ticket_keys_file,
@@ -66,6 +67,8 @@ pub fn post_quantum_provider() -> CryptoProvider {
         .cipher_suites
         .retain(|suite| suite.version() == &TLS13);
     provider.kx_groups = POST_QUANTUM_KX_GROUPS.to_vec();
+    provider.signature_verification_algorithms =
+        with_merkle_tree_proofs(provider.signature_verification_algorithms);
     #[cfg(feature = "fips")]
     provider.kx_groups.retain(|group| group.fips());
     provider
