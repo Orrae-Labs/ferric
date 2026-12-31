@@ -197,6 +197,10 @@ impl OutboundOpaqueMessage {
         reason = "a `PrefixedPayload` always starts with `HEADER_SIZE` bytes"
     )]
     pub fn encode(self) -> Vec<u8> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "records are cut to the fragment size before they are encoded"
+        )]
         let length = self.payload.len() as u16;
         let mut encoded_payload = self.payload.0;
         encoded_payload[0] = self.typ.into();

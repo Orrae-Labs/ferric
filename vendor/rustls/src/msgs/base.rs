@@ -64,6 +64,10 @@ impl Payload<'static> {
 }
 
 impl<'a> Codec<'a> for CertificateDer<'a> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "`encode` cannot fail; certificates are far below the u24 limit"
+    )]
     fn encode(&self, bytes: &mut Vec<u8>) {
         codec::u24(self.as_ref().len() as u32).encode(bytes);
         bytes.extend(self.as_ref());
@@ -97,6 +101,10 @@ impl<C: Cardinality> PayloadU24<'_, C> {
 }
 
 impl<'a, C: Cardinality> Codec<'a> for PayloadU24<'a, C> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "`encode` cannot fail; the caller keeps the payload within the u24 limit"
+    )]
     fn encode(&self, bytes: &mut Vec<u8>) {
         let inner = self.0.bytes();
         debug_assert!(inner.len() >= C::MIN);
@@ -155,6 +163,10 @@ impl PayloadU16<MaybeEmpty> {
 }
 
 impl<C: Cardinality> Codec<'_> for PayloadU16<C> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "`encode` cannot fail; the caller keeps the payload within the u16 limit"
+    )]
     fn encode(&self, bytes: &mut Vec<u8>) {
         debug_assert!(self.0.len() >= C::MIN);
         (self.0.len() as u16).encode(bytes);
@@ -185,6 +197,10 @@ impl<C: Cardinality> fmt::Debug for PayloadU16<C> {
 pub(crate) struct PayloadU8<C: Cardinality = MaybeEmpty>(pub(crate) Vec<u8>, PhantomData<C>);
 
 impl<C: Cardinality> PayloadU8<C> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "`encode` cannot fail; the caller keeps the slice within 255 bytes"
+    )]
     pub(crate) fn encode_slice(slice: &[u8], bytes: &mut Vec<u8>) {
         (slice.len() as u8).encode(bytes);
         bytes.extend_from_slice(slice);
@@ -205,8 +221,7 @@ impl PayloadU8<MaybeEmpty> {
 impl<C: Cardinality> Codec<'_> for PayloadU8<C> {
     fn encode(&self, bytes: &mut Vec<u8>) {
         debug_assert!(self.0.len() >= C::MIN);
-        (self.0.len() as u8).encode(bytes);
-        bytes.extend_from_slice(&self.0);
+        Self::encode_slice(&self.0, bytes);
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {

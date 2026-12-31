@@ -137,8 +137,7 @@ impl PartialEq for SessionId {
 impl Codec<'_> for SessionId {
     fn encode(&self, bytes: &mut Vec<u8>) {
         debug_assert!(self.len <= 32);
-        bytes.push(self.len as u8);
-        bytes.extend_from_slice(self.as_ref());
+        PayloadU8::<MaybeEmpty>::encode_slice(self.as_ref(), bytes);
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
@@ -298,7 +297,12 @@ impl<'a> Codec<'a> for ServerNamePayload<'a> {
 
         ServerNameType::HostName.encode(server_name_list.buf);
         let name_slice = dns_name.as_ref().as_bytes();
-        (name_slice.len() as u16).encode(server_name_list.buf);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a `DnsName` is at most 253 bytes"
+        )]
+        let name_len = name_slice.len() as u16;
+        name_len.encode(server_name_list.buf);
         server_name_list.buf.extend_from_slice(name_slice);
     }
 
@@ -1901,8 +1905,7 @@ impl AsRef<[u8]> for TrustAnchorId {
 impl Codec<'_> for TrustAnchorId {
     fn encode(&self, bytes: &mut Vec<u8>) {
         // `new()` limits the length to 32
-        (self.0.len() as u8).encode(bytes);
-        bytes.extend_from_slice(&self.0);
+        PayloadU8::<MaybeEmpty>::encode_slice(&self.0, bytes);
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {

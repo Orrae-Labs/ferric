@@ -413,8 +413,12 @@ impl ServerSessionValue {
         time_now: UnixTime,
     ) -> Self {
         let client_age_ms = obfuscated_client_age_ms.wrapping_sub(self.age_obfuscation_offset);
-        let server_age_ms =
-            (time_now.as_secs().saturating_sub(self.creation_time_sec) as u32).saturating_mul(1000);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "both times are this server's own; 2^32 seconds is over 136 years"
+        )]
+        let server_age_secs = time_now.as_secs().saturating_sub(self.creation_time_sec) as u32;
+        let server_age_ms = server_age_secs.saturating_mul(1000);
 
         let age_difference = server_age_ms.abs_diff(client_age_ms);
 
