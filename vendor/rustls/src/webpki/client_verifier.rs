@@ -320,6 +320,10 @@ impl WebPkiClientVerifier {
     /// * `anonymous_policy` controls whether client authentication is required, or if anonymous
     ///   clients can connect.
     /// * `supported_algs` specifies which signature verification algorithms should be used.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a field of the verifier"
+    )]
     pub(crate) const fn new(
         roots: Arc<RootCertStore>,
         root_hint_subjects: Vec<DistinguishedName>,

@@ -90,6 +90,10 @@ impl KeyLogFile {
     /// Makes a new `KeyLogFile`.  The environment variable is
     /// inspected and the named file is opened during this call.
     #[must_use]
+    #[expect(
+        clippy::new_without_default,
+        reason = "`new` reads the environment and opens a file, which `default` would hide"
+    )]
     pub fn new() -> Self {
         let var = var_os("SSLKEYLOGFILE");
         Self(Mutex::new(KeyLogFileInner::new(var)))

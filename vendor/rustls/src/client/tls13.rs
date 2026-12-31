@@ -60,6 +60,10 @@ static DISALLOWED_TLS13_EXTS: &[ExtensionType] = &[
 
 /// `early_data_key_schedule` is `Some` if we sent the
 /// "`early_data`" extension to the server.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments are the state that this step needs"
+)]
 pub(super) fn handle_server_hello(
     cx: &mut ClientContext<'_>,
     server_hello: &ServerHelloPayload,

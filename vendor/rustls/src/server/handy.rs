@@ -208,6 +208,10 @@ mod sni_resolver {
     impl ResolvesServerCertUsingSni {
         /// Create a new and empty (i.e., knows no certificates) resolver.
         #[must_use]
+        #[expect(
+            clippy::new_without_default,
+            reason = "a `Default` impl would add public API"
+        )]
         pub fn new() -> Self {
             Self {
                 by_name: HashMap::new(),

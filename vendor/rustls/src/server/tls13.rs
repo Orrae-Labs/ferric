@@ -574,6 +574,10 @@ mod client_hello {
         Ok(client_auth)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are the state that this step needs"
+    )]
     fn emit_server_hello(
         transcript: &mut HandshakeHash,
         randoms: &ConnectionRandoms,
@@ -759,6 +763,10 @@ mod client_hello {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are the state that this step needs"
+    )]
     fn emit_encrypted_extensions(
         flight: &mut HandshakeFlight<'_>,
         suite: &'static Tls13CipherSuite,

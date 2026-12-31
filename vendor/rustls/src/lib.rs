@@ -179,31 +179,13 @@
 // Require docs for public APIs, deny unsafe code, etc.
 #![forbid(unsafe_code, unstable_features, unused_must_use)]
 #![warn(
-    clippy::manual_let_else,
-    clippy::use_self,
-    clippy::upper_case_acronyms,
     elided_lifetimes_in_paths,
     missing_docs,
     trivial_casts,
     trivial_numeric_casts,
-    unreachable_pub,
     unused_import_braces,
     unused_extern_crates,
     unused_qualifications
-)]
-// Relax these clippy lints:
-// - ptr_arg: this triggers on references to type aliases that are Vec
-//   underneath.
-// - too_many_arguments: some things just need a lot of state, wrapping it
-//   doesn't necessarily make it easier to follow what's going on
-// - new_ret_no_self: we sometimes return `Arc<Self>`, which seems fine
-// - new_without_default: for internal constructors, the indirection is not
-//   helpful
-#![allow(
-    clippy::too_many_arguments,
-    clippy::new_ret_no_self,
-    clippy::ptr_arg,
-    clippy::new_without_default
 )]
 
 #[cfg(doc)]

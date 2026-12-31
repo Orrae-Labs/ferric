@@ -137,6 +137,10 @@ impl ClientHelloInput {
 ///
 /// `retryreq` and `suite` are `None` if this is the initial
 /// `ClientHello`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments are the state that this step needs"
+)]
 fn emit_client_hello_for_retry(
     mut transcript_buffer: HandshakeHashBuffer,
     retryreq: Option<&HelloRetryRequest>,

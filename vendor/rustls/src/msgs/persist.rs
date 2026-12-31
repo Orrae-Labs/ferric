@@ -74,6 +74,10 @@ pub struct Tls13ClientSessionValue {
 }
 
 impl Tls13ClientSessionValue {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a field of the stored session"
+    )]
     pub(crate) fn new(
         suite: &'static Tls13CipherSuite,
         ticket: Arc<PayloadU16>,
@@ -382,6 +386,10 @@ impl Codec<'_> for ServerSessionValue {
 }
 
 impl ServerSessionValue {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a field of the stored session"
+    )]
     pub(crate) fn new(
         sni: Option<&DnsName<'_>>,
         v: ProtocolVersion,

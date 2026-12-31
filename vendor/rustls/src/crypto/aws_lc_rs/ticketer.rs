@@ -33,6 +33,10 @@ impl Ticketer {
     /// # Errors
     ///
     /// If the first ticket keys cannot be generated.
+    #[expect(
+        clippy::new_ret_no_self,
+        reason = "`new` returns the trait object that callers use"
+    )]
     pub fn new() -> Result<Arc<dyn ProducesTickets>, Error> {
         Ok(Arc::new(crate::ticketer::TicketRotator::new(
             6 * 60 * 60,
