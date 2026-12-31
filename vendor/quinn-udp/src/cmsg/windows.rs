@@ -25,11 +25,11 @@ const fn align_data(length: usize) -> usize {
     length.next_multiple_of(align_of::<usize>())
 }
 
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
 // SAFETY: it has only integers, for which every pattern of bits is valid.
-#[expect(unsafe_code, reason = "the trait has a promise to keep")]
 unsafe impl Payload for WinSock::IN_PKTINFO {}
-// SAFETY: as above.
 #[expect(unsafe_code, reason = "the trait has a promise to keep")]
+// SAFETY: as above.
 unsafe impl Payload for WinSock::IN6_PKTINFO {}
 
 // https://learn.microsoft.com/en-us/windows/win32/api/ws2def/ns-ws2def-wsamsg

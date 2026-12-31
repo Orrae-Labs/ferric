@@ -200,12 +200,10 @@ unsafe fn decode_recv(hdr: &libc::msghdr, len: usize) -> RecvMeta {
         }
     }
 
-    // SAFETY: `msg_name` points to an initialized `SockAddrStorage`, in which the system wrote an
-    // address of `msg_namelen` bytes.
-    let addr = unsafe {
-        let name = hdr.msg_name.cast::<SockAddrStorage>().read();
-        SockAddr::new(name, hdr.msg_namelen)
-    };
+    // SAFETY: `msg_name` points to an initialized `SockAddrStorage`.
+    let name = unsafe { hdr.msg_name.cast::<SockAddrStorage>().read() };
+    // SAFETY: the system wrote an address of `msg_namelen` bytes to it.
+    let addr = unsafe { SockAddr::new(name, hdr.msg_namelen) };
     addr.as_socket()
         .filter(|_| hdr.msg_flags & libc::MSG_TRUNC == 0)
         .map_or_else(RecvMeta::default, |addr| RecvMeta {

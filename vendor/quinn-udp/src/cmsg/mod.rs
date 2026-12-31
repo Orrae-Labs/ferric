@@ -36,17 +36,17 @@ pub(crate) const fn space<T: Payload>() -> usize {
 )]
 pub(crate) unsafe trait Payload: Copy {}
 
+#[expect(unsafe_code, reason = "the trait has a promise to keep")]
 // SAFETY: every pattern of bits is an integer.
-#[expect(unsafe_code, reason = "the trait has a promise to keep")]
 unsafe impl Payload for u8 {}
-// SAFETY: as above.
 #[expect(unsafe_code, reason = "the trait has a promise to keep")]
+// SAFETY: as above.
 unsafe impl Payload for u16 {}
-// SAFETY: as above.
 #[expect(unsafe_code, reason = "the trait has a promise to keep")]
+// SAFETY: as above.
 unsafe impl Payload for u32 {}
-// SAFETY: as above.
 #[expect(unsafe_code, reason = "the trait has a promise to keep")]
+// SAFETY: as above.
 unsafe impl Payload for c_int {}
 
 /// Appends control messages to the buffer of a native message header.
@@ -97,14 +97,13 @@ impl<'a, M: MsgHdr> Encoder<'a, M> {
             ));
         }
         let header = M::ControlMessage::new(level, ty, imp::len(size_of::<T>()));
-        // SAFETY: `next` is `len` bytes into the buffer and aligned for a header. `space` covers
-        // the header, the value after it and the padding, and the buffer has room for that.
-        unsafe {
-            ptr::write(self.next, header);
-            M::ControlMessage::data(self.next)
-                .cast::<T>()
-                .write_unaligned(value);
-        }
+        // SAFETY: `next` is `len` bytes into the buffer and aligned for a header. The buffer has
+        // room for `space`, which covers the header.
+        unsafe { ptr::write(self.next, header) };
+        // SAFETY: `next` points to the header written above, in a buffer with room for the value.
+        let data = unsafe { M::ControlMessage::data(self.next) };
+        // SAFETY: `space` also covers the value after the header, and the buffer has room for it.
+        unsafe { data.cast::<T>().write_unaligned(value) };
         self.len = end;
         // SAFETY: `next` points to the control message written above.
         self.next = unsafe { self.hdr.next(self.next) };
@@ -131,12 +130,12 @@ impl<C: CMsgHdr> Received<'_, C> {
         if self.header.len() < imp::len(size_of::<T>()) {
             return None;
         }
-        // SAFETY: the system wrote as many bytes after the header as its length says, which is
-        // enough for a `T`, and every pattern of bits is a valid `T`.
         #[expect(
             unsafe_code,
             reason = "the payload is only reachable through a pointer"
         )]
+        // SAFETY: the system wrote as many bytes after the header as its length says, which is
+        // enough for a `T`, and every pattern of bits is a valid `T`.
         let value = unsafe { self.data.cast::<T>().read_unaligned() };
         Some(value)
     }
@@ -179,10 +178,11 @@ impl<'a, M: MsgHdr> Iterator for Iter<'a, M> {
         }
         // SAFETY: a pointer from `first` or `next` that is not null points to a control message in
         // the buffer, which `new` asks to be valid and written by the system.
-        let (header, data) = unsafe {
-            self.next = self.hdr.next(current);
-            (*current, M::ControlMessage::data(current))
-        };
+        self.next = unsafe { self.hdr.next(current) };
+        // SAFETY: as above, `current` points to an initialized control message.
+        let header = unsafe { *current };
+        // SAFETY: as above.
+        let data = unsafe { M::ControlMessage::data(current) };
         Some(Received {
             header,
             data,
@@ -237,8 +237,8 @@ mod tests {
     use super::*;
 
     fn header(buffer: &mut [u8]) -> libc::msghdr {
-        // SAFETY: zeros are valid for a header, whose fields are integers and pointers.
         #[expect(unsafe_code, reason = "a header has private fields on some systems")]
+        // SAFETY: zeros are valid for a header, whose fields are integers and pointers.
         let mut header: libc::msghdr = unsafe { std::mem::zeroed() };
         header.msg_control = buffer.as_mut_ptr().cast();
         header.set_control_len(buffer.len());

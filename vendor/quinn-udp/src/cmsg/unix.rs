@@ -29,16 +29,16 @@ pub(super) const fn len(payload: usize) -> usize {
     len as usize
 }
 
-// SAFETY: it has only integers, for which every pattern of bits is valid.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[expect(unsafe_code, reason = "the trait has a promise to keep")]
+// SAFETY: it has only integers, for which every pattern of bits is valid.
 unsafe impl Payload for libc::in_pktinfo {}
-// SAFETY: as above.
 #[cfg(not(target_os = "linux"))]
 #[expect(unsafe_code, reason = "the trait has a promise to keep")]
-unsafe impl Payload for libc::in_addr {}
 // SAFETY: as above.
+unsafe impl Payload for libc::in_addr {}
 #[expect(unsafe_code, reason = "the trait has a promise to keep")]
+// SAFETY: as above.
 unsafe impl Payload for libc::in6_pktinfo {}
 
 impl MsgHdr for libc::msghdr {
