@@ -270,7 +270,7 @@ impl ClientConfig {
     #[deprecated(since = "0.23.49", note = "use `builder_with_provider()` instead")]
     #[must_use]
     pub fn builder() -> ConfigBuilder<Self, WantsVerifier> {
-        #[allow(deprecated)]
+        #[expect(deprecated, reason = "one deprecated constructor builds on the other")]
         Self::builder_with_protocol_versions(versions::DEFAULT_VERSIONS)
     }
 
