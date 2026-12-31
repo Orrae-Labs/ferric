@@ -551,6 +551,7 @@ impl From<Vec<u8>> for SharedSecret {
 /// # }
 /// ```
 #[cfg(feature = "fips")]
+#[must_use]
 pub fn default_fips_provider() -> CryptoProvider {
     aws_lc_rs::default_provider()
 }

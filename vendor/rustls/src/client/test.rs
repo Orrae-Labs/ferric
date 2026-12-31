@@ -20,8 +20,11 @@ mod tests {
 
     use crate::crypto::aws_lc_rs as provider;
 
+    #[cfg(not(feature = "fips"))]
     use super::key_shares::fixed;
     use super::*;
+    #[cfg(not(feature = "fips"))]
+    use crate::HandshakeKind;
     use crate::client::AlwaysResolvesClientRawPublicKeys;
     use crate::crypto::cipher::MessageEncrypter;
     use crate::crypto::tls13::OkmBlock;
@@ -37,8 +40,8 @@ mod tests {
     use crate::tls13::key_schedule::{derive_traffic_iv, derive_traffic_key};
     use crate::verify::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use crate::{
-        CommonState, ConnectionCommon, DigitallySignedStruct, DistinguishedName, HandshakeKind,
-        KeyLog, ServerConfig, ServerConnection, Side, SideData, version,
+        CommonState, ConnectionCommon, DigitallySignedStruct, DistinguishedName, KeyLog,
+        ServerConfig, ServerConnection, Side, SideData, version,
     };
 
     /// The answer of a TLS 1.3 server to the record `client_hello`.
@@ -245,6 +248,7 @@ mod tests {
 
     /// Two records under the same key never have the same nonce, also when the server asks
     /// for a retry, resumes the session, and the client closes before the next message.
+    #[cfg(not(feature = "fips"))] // `fixed` is not there otherwise
     #[test]
     fn client_does_not_use_a_nonce_again_after_a_retry() {
         let mut server_config = x25519_server_config();
