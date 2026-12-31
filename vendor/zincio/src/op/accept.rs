@@ -401,6 +401,10 @@ impl Op for AcceptOp<'_> {
     ) -> Result<io_uring::squeue::Entry, io::Error> {
         use io_uring::{opcode, types};
 
+        // This is no multishot accept. It would save about 1 us of the processor for each
+        // connection, but it takes in clients faster than this thread serves them: they then
+        // wait here instead of going to a thread that is free, and someone has to serve them
+        // when the listener stops.
         let entry = opcode::Accept::new(
             types::Fd(self.handle.handle),
             std::ptr::null_mut(),
