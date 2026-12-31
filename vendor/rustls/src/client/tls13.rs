@@ -204,7 +204,7 @@ pub(super) fn handle_server_hello(
     let hash_at_client_recvd_server_hello = transcript.current_hash();
     let key_schedule = key_schedule.derive_client_handshake_secrets(
         cx.data.early_data.is_enabled(),
-        hash_at_client_recvd_server_hello,
+        &hash_at_client_recvd_server_hello,
         suite,
         &*config.key_log,
         &randoms.client,
@@ -1451,8 +1451,8 @@ impl State<ClientConnectionData> for ExpectFinished {
 
         let (key_schedule_pre_finished, verify_data) =
             st.key_schedule.into_pre_finished_client_traffic(
-                hash_after_handshake,
-                flight.transcript.current_hash(),
+                &hash_after_handshake,
+                &flight.transcript.current_hash(),
                 &*st.config.key_log,
                 &st.randoms.client,
             );
@@ -1469,7 +1469,7 @@ impl State<ClientConnectionData> for ExpectFinished {
         /* Now move to our application traffic keys. */
         cx.common.check_aligned_handshake()?;
         let (key_schedule, resumption) =
-            key_schedule_pre_finished.into_traffic(cx.common, st.transcript.current_hash());
+            key_schedule_pre_finished.into_traffic(cx.common, &st.transcript.current_hash());
 
         // Now that we've reached the end of the normal handshake we must enforce ECH acceptance by
         // sending an alert and returning an error (potentially with retry configs) if the server

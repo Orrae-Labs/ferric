@@ -551,7 +551,7 @@ mod client_hello {
 
         let handshake_hash = transcript.current_hash();
         let key_schedule = key_schedule.derive_server_handshake_secrets(
-            handshake_hash,
+            &handshake_hash,
             &*config.key_log,
             &randoms.client,
             cx.common,
@@ -818,7 +818,7 @@ mod client_hello {
         // Now move to application data keys.  Read key change is deferred until
         // the Finish message is received & validated.
         key_schedule.into_traffic_with_client_finished_pending(
-            hash_at_server_fin,
+            &hash_at_server_fin,
             &*config.key_log,
             &randoms.client,
             cx.common,
@@ -1338,7 +1338,7 @@ impl State<ServerConnectionData> for ExpectFinished {
         cx.common.check_aligned_handshake()?;
 
         let (key_schedule_traffic, resumption) =
-            key_schedule_before_finished.into_traffic(self.transcript.current_hash());
+            key_schedule_before_finished.into_traffic(&self.transcript.current_hash());
 
         let mut flight = HandshakeFlight::new(&mut self.transcript);
         for _ in 0..self.send_tickets {

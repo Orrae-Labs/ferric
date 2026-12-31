@@ -468,7 +468,7 @@ impl EchState {
         // Derive a confirmation secret from the inner hello random and the confirmation transcript.
         let derived = ks.server_ech_confirmation_secret(
             self.inner_hello_random.0.as_ref(),
-            confirmation_transcript.current_hash(),
+            &confirmation_transcript.current_hash(),
         );
 
         // Check that first 8 digits of the derived secret match the last 8 digits of the original
@@ -541,7 +541,7 @@ impl EchState {
         let derived = server_ech_hrr_confirmation_secret(
             cs.hkdf_provider,
             &self.inner_hello_random.0,
-            confirmation_transcript.current_hash(),
+            &confirmation_transcript.current_hash(),
         );
 
         let accepted = if ConstantTimeEq::ct_eq(derived.as_ref(), ech_conf.bytes()).into() {
@@ -1112,7 +1112,7 @@ mod tests {
             let confirmation = server_ech_hrr_confirmation_secret(
                 suite.hkdf_provider,
                 &state.inner_hello_random.0,
-                transcript.current_hash(),
+                &transcript.current_hash(),
             );
             hrr.encrypted_client_hello = Some(Payload::new(confirmation.to_vec()));
             hrr
@@ -1155,7 +1155,7 @@ mod tests {
             ));
             let confirmation = key_schedule.server_ech_confirmation_secret(
                 &state.inner_hello_random.0,
-                transcript.current_hash(),
+                &transcript.current_hash(),
             );
             server_hello.random.0[24..].copy_from_slice(&confirmation);
             server_hello
