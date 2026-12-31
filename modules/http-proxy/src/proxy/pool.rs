@@ -17,14 +17,12 @@ use tokio_rustls::TlsConnector;
 
 use crate::ProxyMetrics;
 use crate::backend_message::BackendBody;
+use crate::backend_stream::BackendStream;
 use crate::config::ProxyConfig;
 use crate::connections::{ConnectionManager, PoolKey, PooledConnection, Readiness};
 use crate::http3::Purpose;
 use crate::metrics::ConnectionOrigin;
 use crate::proxy::connect::{ProxiedConnection, build_proxy_protocol_header};
-use crate::send_net_io::SendTcpStreamPoll;
-#[cfg(unix)]
-use crate::send_net_io::SendUnixStreamPoll;
 use crate::send_request::{
     BodyTrackingState, ContentLengthTrackingBody, PoolReturnInfo, ProxyBody, SendRequestWrapper,
     TrackedBody, TruncatedTracker, announce_body, empty_body, http1_handshake, http2_handshake,
@@ -511,23 +509,20 @@ fn is_protocol_refused(error: &std::io::Error) -> bool {
 }
 
 /// Shared PROXY-header / TLS / HTTP dispatch sequence for both TCP and Unix
-/// upstream connections. The stream and drop-guard types are erased into the
-/// generic parameters `S` and `G`.
+/// upstream connections.
 #[expect(
     clippy::future_not_send,
     reason = "stages are `async_trait(?Send)`; pipelines run on the thread-per-core runtime, so the future never crosses threads"
 )]
-async fn dispatch_handshake<S, G>(
+async fn dispatch_handshake<S>(
     ctx: &HttpContext,
     target: &PoolTarget<'_>,
     label: &str,
     metrics: &mut ProxyMetrics,
     mut stream: S,
-    drop_guard: G,
 ) -> Result<SendRequestWrapper, ProxyError>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-    G: 'static,
 {
     if let (Some(version), Some(proxied)) = (target.config.proxy_header, target.proxied) {
         let header_bytes = build_proxy_protocol_header(
@@ -572,16 +567,16 @@ where
         };
 
         if use_http2 {
-            http2_handshake(tls_stream, drop_guard).await
+            http2_handshake(tls_stream).await
         } else {
-            http1_handshake(tls_stream, drop_guard).await
+            http1_handshake(tls_stream).await
         }
     } else {
         match protocol {
-            UpstreamProtocol::Http1 => http1_handshake(stream, drop_guard).await,
+            UpstreamProtocol::Http1 => http1_handshake(stream).await,
             // Without TLS, nothing negotiates the protocol.
             UpstreamProtocol::PreferHttp2 | UpstreamProtocol::Http2Only => {
-                http2_handshake(stream, drop_guard).await
+                http2_handshake(stream).await
             }
             UpstreamProtocol::Http3Only => Err(not_over_quic()),
         }
@@ -643,16 +638,8 @@ async fn establish_wrapper(
         #[cfg(unix)]
         if let Some(unix_path) = upstream.proxy_unix.as_ref() {
             let unix = connect_unix(unix_path).await?;
-            let mut stream = SendUnixStreamPoll::new(unix);
-            #[expect(
-                unsafe_code,
-                reason = "the drop guard API is unsafe; this is its one call for this fresh stream"
-            )]
-            // SAFETY: `stream` is new, so this is its only drop guard. The
-            // guard moves into the connection task, which zincio runs on
-            // this thread, and the guard type is `!Send`.
-            let drop_guard = unsafe { stream.get_drop_guard() };
-            return dispatch_handshake(ctx, target, unix_path, metrics, stream, drop_guard).await;
+            let stream = BackendStream::new(unix);
+            return dispatch_handshake(ctx, target, unix_path, metrics, stream).await;
         }
 
         let addr = if let Some(ct) = &upstream.connect_to {
@@ -662,16 +649,8 @@ async fn establish_wrapper(
         };
 
         let tcp = connect_tcp(&addr, ctx).await?;
-        let mut stream = SendTcpStreamPoll::new(tcp);
-        #[expect(
-            unsafe_code,
-            reason = "the drop guard API is unsafe; this is its one call for this fresh stream"
-        )]
-        // SAFETY: `stream` is new, so this is its only drop guard. The guard
-        // moves into the connection task, which zincio runs on this thread,
-        // and the guard type is `!Send`.
-        let drop_guard = unsafe { stream.get_drop_guard() };
-        dispatch_handshake(ctx, target, &addr, metrics, stream, drop_guard).await
+        let stream = BackendStream::new(tcp);
+        dispatch_handshake(ctx, target, &addr, metrics, stream).await
     };
     let wrapper_result = if let Some(t) = upstream.inner.connection_timeout {
         zincio::time::timeout(t, wrapper_fut).await

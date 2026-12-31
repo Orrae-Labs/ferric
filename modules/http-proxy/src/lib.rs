@@ -1,5 +1,8 @@
 //! HTTP reverse proxy module for Ferric.
+#![forbid(unsafe_code)]
+
 mod backend_message;
+mod backend_stream;
 mod config;
 mod connections;
 mod directives;
@@ -12,7 +15,6 @@ mod per_config;
 mod proxy;
 mod recent;
 mod runtime_handle;
-mod send_net_io;
 mod send_request;
 mod stage;
 mod streams;
@@ -63,9 +65,6 @@ use ferric_core::loader::ModuleLoader;
 use ferric_core::registry::RegistryBuilder;
 use ferric_core::runtime::Runtime;
 use ferric_http::HttpContext;
-#[cfg(unix)]
-pub use send_net_io::SendUnixStreamPoll;
-pub use send_net_io::{SendTcpStreamPoll, SendTcpStreamPollDropGuard};
 
 pub use metrics::ProxyMetrics;
 

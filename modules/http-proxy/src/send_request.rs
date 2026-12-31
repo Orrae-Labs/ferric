@@ -627,9 +627,6 @@ impl Http3Sender {
 
 /// HTTP/1.x handshake using zincio executor.
 ///
-/// `drop_guard` keeps the underlying poll stream alive until the connection
-/// teardown; it is generic so both TCP and Unix streams share this path.
-///
 /// # Errors
 ///
 /// Returns the handshake error converted to [`ProxyError`].
@@ -638,13 +635,9 @@ impl Http3Sender {
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn http1_handshake<I, G>(
-    io: I,
-    drop_guard: G,
-) -> Result<SendRequestWrapper, ProxyError>
+pub(crate) async fn http1_handshake<I>(io: I) -> Result<SendRequestWrapper, ProxyError>
 where
     I: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-    G: 'static,
 {
     let io = ZincioIo::new(BoundedReads::new(io));
     let (sender, conn) = hyper::client::conn::http1::handshake(io)
@@ -664,7 +657,6 @@ where
             },
             () = abandoned.cancelled() => {}
         }
-        drop(drop_guard);
     };
     zincio::spawn_detached(async move {
         tokio::join!(drive, limit);
@@ -674,9 +666,6 @@ where
 
 /// Starts HTTP/2 on `io`.
 ///
-/// `drop_guard` keeps the underlying poll stream alive until the connection
-/// teardown; it is generic so both TCP and Unix streams share this path.
-///
 /// # Errors
 ///
 /// Returns the handshake error converted to [`ProxyError`].
@@ -685,13 +674,9 @@ where
     clippy::redundant_pub_crate,
     reason = "`pub(crate)` is the narrowest scope that reaches its callers in other modules; `pub` would trip `unreachable_pub`"
 )]
-pub(crate) async fn http2_handshake<I, G>(
-    io: I,
-    drop_guard: G,
-) -> Result<SendRequestWrapper, ProxyError>
+pub(crate) async fn http2_handshake<I>(io: I) -> Result<SendRequestWrapper, ProxyError>
 where
     I: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-    G: 'static,
 {
     let (io, extended_connect) = FirstSettings::watch(io);
     let abandoned = CancellationToken::new();
@@ -721,7 +706,6 @@ where
             },
             () = abandoned.cancelled() => {}
         }
-        drop(drop_guard);
     };
     zincio::spawn_detached(async move {
         tokio::join!(drive, limit);
@@ -1723,8 +1707,8 @@ mod tests {
         runtime.block_on(async move {
             for (length, is_reusable) in [(None, true), (Some(0), true), (Some(80), false)] {
                 let stream = zincio::net::PollTcpStream::connect(address).await.unwrap();
-                let stream = crate::send_net_io::SendTcpStreamPoll::new(stream);
-                let mut wrapper = http1_handshake(stream, ()).await.unwrap();
+                let stream = crate::backend_stream::BackendStream::new(stream);
+                let mut wrapper = http1_handshake(stream).await.unwrap();
                 assert!(wrapper.wait_ready(None).await);
 
                 let body = ProxyBody::with_length(empty_body(), length);
@@ -1786,14 +1770,11 @@ mod tests {
     )]
     async fn connect(address: std::net::SocketAddr, is_http2: bool) -> SendRequestWrapper {
         let stream = zincio::net::PollTcpStream::connect(address).await.unwrap();
-        let mut stream = crate::send_net_io::SendTcpStreamPoll::new(stream);
-        #[expect(unsafe_code, reason = "the drop guard API is unsafe")]
-        // SAFETY: this is the only guard, and the connection task gets it.
-        let guard = unsafe { stream.get_drop_guard() };
+        let stream = crate::backend_stream::BackendStream::new(stream);
         if is_http2 {
-            http2_handshake(stream, guard).await.unwrap()
+            http2_handshake(stream).await.unwrap()
         } else {
-            http1_handshake(stream, guard).await.unwrap()
+            http1_handshake(stream).await.unwrap()
         }
     }
 
