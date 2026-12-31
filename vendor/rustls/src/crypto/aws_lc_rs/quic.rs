@@ -7,6 +7,10 @@ use crate::quic;
 struct HeaderProtectionKey(aead::quic::HeaderProtectionKey);
 
 impl HeaderProtectionKey {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the key has the length of the suite that derived it; rustls derives it with `aead_key_len`"
+    )]
     pub(crate) fn new(key: &AeadKey, alg: &'static aead::quic::Algorithm) -> Self {
         Self(aead::quic::HeaderProtectionKey::new(alg, key.as_ref()).unwrap())
     }
@@ -98,6 +102,10 @@ struct PacketKey {
 }
 
 impl PacketKey {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the key has the length of the suite that derived it; rustls derives it with `aead_key_len`"
+    )]
     pub(crate) fn new(
         key: &AeadKey,
         iv: Iv,

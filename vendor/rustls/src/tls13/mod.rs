@@ -111,6 +111,10 @@ impl VerifyMessage {
         let (_spaces, context) = buf.split_at_mut(64);
         let (context, hash) = context.split_at_mut(34);
         context.copy_from_slice(context_string_with_0);
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`hash` is `Output::MAX_LEN` bytes, the most an `Output` holds"
+        )]
         hash[..handshake_hash.as_ref().len()].copy_from_slice(handshake_hash.as_ref());
 
         Self { buf, used }
@@ -119,6 +123,10 @@ impl VerifyMessage {
 
 impl AsRef<[u8]> for VerifyMessage {
     fn as_ref(&self) -> &[u8] {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`used` is the two prefixes and one hash, which `MAX_VERIFY_MSG` covers"
+        )]
         &self.buf[..self.used]
     }
 }

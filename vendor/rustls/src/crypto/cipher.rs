@@ -126,6 +126,10 @@ pub const NONCE_LEN: usize = 12;
 /// See RFC8446 s5.2 for the `additional_data` definition.
 #[inline]
 #[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a record payload is at most 2^14 + 256 bytes, so the two length bytes hold it"
+)]
 pub fn make_tls13_aad(payload_len: usize) -> [u8; 5] {
     let version = ProtocolVersion::TLSv1_2.to_array();
     [
@@ -167,6 +171,10 @@ impl Drop for AeadKey {
 
 impl AsRef<[u8]> for AeadKey {
     fn as_ref(&self) -> &[u8] {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`used` is `MAX_LEN` and `with_length` only shrinks it"
+        )]
         &self.buf[..self.used]
     }
 }

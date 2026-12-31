@@ -608,6 +608,10 @@ impl KeySchedule {
         hkdf_expand_label_block(self.current.as_ref(), kind.to_bytes(), hs_hash)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "every caller passes a constant kind that has a log label"
+    )]
     fn derive_logged_secret(
         &self,
         kind: SecretKind,

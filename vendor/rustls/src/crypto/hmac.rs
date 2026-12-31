@@ -28,12 +28,20 @@ impl Tag {
     /// Build a tag by copying a byte slice.
     ///
     /// The slice can be up to [`Tag::MAX_LEN`] bytes in length.
+    ///
+    /// # Panics
+    ///
+    /// If `bytes` is longer than [`Tag::MAX_LEN`].
     #[must_use]
     pub fn new(bytes: &[u8]) -> Self {
         let mut tag = Self {
             buf: [0u8; Self::MAX_LEN],
             used: bytes.len(),
         };
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "the caller passes at most `MAX_LEN` bytes, as documented"
+        )]
         tag.buf[..bytes.len()].copy_from_slice(bytes);
         tag
     }
@@ -50,6 +58,10 @@ impl Drop for Tag {
 
 impl AsRef<[u8]> for Tag {
     fn as_ref(&self) -> &[u8] {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`new` slices `buf` to `used`, so `used` is at most `MAX_LEN`"
+        )]
         &self.buf[..self.used]
     }
 }

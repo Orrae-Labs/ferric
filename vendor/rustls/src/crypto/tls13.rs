@@ -11,7 +11,16 @@ impl HkdfExpanderUsingHmac {
         let mut term = hmac::Tag::new(b"");
 
         for (n, chunk) in output.chunks_mut(self.0.tag_len()).enumerate() {
-            term = self.0.sign_concat(term.as_ref(), info, &[(n + 1) as u8]);
+            #[expect(
+                clippy::expect_used,
+                reason = "both callers ask for at most 255 blocks, the HKDF limit"
+            )]
+            let counter = u8::try_from(n + 1).expect("more than 255 HKDF blocks");
+            term = self.0.sign_concat(term.as_ref(), info, &[counter]);
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "`chunks_mut` yields at most `tag_len` bytes, the length of `term`"
+            )]
             chunk.copy_from_slice(&term.as_ref()[..chunk.len()]);
         }
     }
@@ -29,6 +38,10 @@ impl HkdfExpander for HkdfExpanderUsingHmac {
 
     fn expand_block(&self, info: &[&[u8]]) -> OkmBlock {
         let mut tag = [0u8; hmac::Tag::MAX_LEN];
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "an HMAC tag is at most `Tag::MAX_LEN` bytes"
+        )]
         let reduced_tag = &mut tag[..self.0.tag_len()];
         self.expand_unchecked(info, reduced_tag);
         OkmBlock::new(reduced_tag)
@@ -43,6 +56,10 @@ impl HkdfExpander for HkdfExpanderUsingHmac {
 pub struct HkdfUsingHmac<'a>(pub &'a dyn hmac::Hmac);
 
 impl Hkdf for HkdfUsingHmac<'_> {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a hash output is at most `Tag::MAX_LEN` bytes"
+    )]
     fn extract_from_zero_ikm(&self, salt: Option<&[u8]>) -> Box<dyn HkdfExpander> {
         let zeroes = [0u8; hmac::Tag::MAX_LEN];
         Box::new(HkdfExpanderUsingHmac(self.0.with_key(
@@ -66,6 +83,10 @@ impl Hkdf for HkdfUsingHmac<'_> {
 }
 
 impl HkdfPrkExtract for HkdfUsingHmac<'_> {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a hash output is at most `Tag::MAX_LEN` bytes"
+    )]
     fn extract_prk_from_secret(&self, salt: Option<&[u8]>, secret: &[u8]) -> Vec<u8> {
         let zeroes = [0u8; hmac::Tag::MAX_LEN];
         let salt = salt.map_or_else(|| &zeroes[..self.0.hash_output_len()], |salt| salt);
@@ -187,11 +208,19 @@ pub(crate) trait HkdfPrkExtract: Hkdf {
 ///
 /// This is infallible, because the set of types (and therefore their length) is known
 /// at compile time.
+///
+/// # Panics
+///
+/// If `N` is larger than `255 * HashLen`, the most that HKDF-Expand can produce.
 pub fn expand<T, const N: usize>(expander: &dyn HkdfExpander, info: &[&[u8]]) -> T
 where
     T: From<[u8; N]>,
 {
     let mut output = [0u8; N];
+    #[expect(
+        clippy::expect_used,
+        reason = "`N` is fixed at compile time and far below the HKDF limit for every type used"
+    )]
     expander
         .expand_slice(info, &mut output)
         .expect("expand type parameter T is too large");
@@ -209,12 +238,20 @@ impl OkmBlock {
     /// Build a single OKM block by copying a byte slice.
     ///
     /// The slice can be up to [`OkmBlock::MAX_LEN`] bytes in length.
+    ///
+    /// # Panics
+    ///
+    /// If `bytes` is longer than [`OkmBlock::MAX_LEN`].
     #[must_use]
     pub fn new(bytes: &[u8]) -> Self {
         let mut tag = Self {
             buf: [0u8; Self::MAX_LEN],
             used: bytes.len(),
         };
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "the caller passes at most `MAX_LEN` bytes, as documented"
+        )]
         tag.buf[..bytes.len()].copy_from_slice(bytes);
         tag
     }
@@ -231,6 +268,10 @@ impl Drop for OkmBlock {
 
 impl AsRef<[u8]> for OkmBlock {
     fn as_ref(&self) -> &[u8] {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`new` slices `buf` to `used`, so `used` is at most `MAX_LEN`"
+        )]
         &self.buf[..self.used]
     }
 }

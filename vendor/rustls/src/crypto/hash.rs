@@ -31,6 +31,10 @@ pub struct Output {
 
 impl Output {
     /// Build a `hash::Output` from a slice of no more than `Output::MAX_LEN` bytes.
+    ///
+    /// # Panics
+    ///
+    /// If `bytes` is longer than `Output::MAX_LEN`.
     #[must_use]
     pub fn new(bytes: &[u8]) -> Self {
         let mut output = Self {
@@ -38,6 +42,10 @@ impl Output {
             used: bytes.len(),
         };
         debug_assert!(bytes.len() <= Self::MAX_LEN);
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "the caller passes at most `MAX_LEN` bytes, as documented"
+        )]
         output.buf[..bytes.len()].copy_from_slice(bytes);
         output
     }
@@ -48,6 +56,10 @@ impl Output {
 
 impl AsRef<[u8]> for Output {
     fn as_ref(&self) -> &[u8] {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`new` slices `buf` to `used`, so `used` is at most `MAX_LEN`"
+        )]
         &self.buf[..self.used]
     }
 }

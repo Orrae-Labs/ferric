@@ -83,16 +83,22 @@ pub(crate) static TLS13_AES_128_GCM_SHA256_INTERNAL: &Tls13CipherSuite = &Tls13C
 struct Chacha20Poly1305Aead(AeadAlgorithm);
 
 impl Tls13AeadAlgorithm for Chacha20Poly1305Aead {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the key schedule derives `key` with this `key_len`"
+    )]
     fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
-        // safety: the caller arranges that `key` is `key_len()` in bytes, so this unwrap is safe.
         Box::new(AeadMessageEncrypter {
             enc_key: aead::LessSafeKey::new(aead::UnboundKey::new(self.0.0, key.as_ref()).unwrap()),
             iv,
         })
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the key schedule derives `key` with this `key_len`"
+    )]
     fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
-        // safety: the caller arranges that `key` is `key_len()` in bytes, so this unwrap is safe.
         Box::new(AeadMessageDecrypter {
             dec_key: aead::LessSafeKey::new(aead::UnboundKey::new(self.0.0, key.as_ref()).unwrap()),
             iv,
@@ -153,10 +159,12 @@ struct AeadAlgorithm(&'static aead::Algorithm);
 
 impl AeadAlgorithm {
     // using aead::TlsRecordSealingKey
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the key schedule derives `key` with this `key_len`"
+    )]
     fn encrypter(&self, key: &AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
-        // safety:
-        // - the caller arranges that `key` is `key_len()` in bytes, so this unwrap is safe.
-        // - this function should only be used for `Algorithm::AES_128_GCM` or `Algorithm::AES_256_GCM`
+        // Only for `AES_128_GCM` and `AES_256_GCM`.
         Box::new(GcmMessageEncrypter {
             enc_key: aead::TlsRecordSealingKey::new(
                 self.0,
@@ -169,10 +177,12 @@ impl AeadAlgorithm {
     }
 
     // using aead::TlsRecordOpeningKey
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the key schedule derives `key` with this `key_len`"
+    )]
     fn decrypter(&self, key: &AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
-        // safety:
-        // - the caller arranges that `key` is `key_len()` in bytes, so this unwrap is safe.
-        // - this function should only be used for `Algorithm::AES_128_GCM` or `Algorithm::AES_256_GCM`
+        // Only for `AES_128_GCM` and `AES_256_GCM`.
         Box::new(GcmMessageDecrypter {
             dec_key: aead::TlsRecordOpeningKey::new(
                 self.0,
@@ -322,6 +332,10 @@ impl MessageDecrypter for GcmMessageDecrypter {
 struct AwsLcHkdf(hkdf::Algorithm, hmac::Algorithm);
 
 impl Hkdf for AwsLcHkdf {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a SHA-2 output is at most `OkmBlock::MAX_LEN` bytes"
+    )]
     fn extract_from_zero_ikm(&self, salt: Option<&[u8]>) -> Box<dyn HkdfExpander> {
         let zeroes = [0u8; OkmBlock::MAX_LEN];
         let salt = salt.map_or_else(|| &zeroes[..self.0.len()], |salt| salt);
@@ -331,6 +345,10 @@ impl Hkdf for AwsLcHkdf {
         })
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a SHA-2 output is at most `OkmBlock::MAX_LEN` bytes"
+    )]
     fn extract_from_secret(&self, salt: Option<&[u8]>, secret: &[u8]) -> Box<dyn HkdfExpander> {
         let zeroes = [0u8; OkmBlock::MAX_LEN];
         let salt = salt.map_or_else(|| &zeroes[..self.0.len()], |salt| salt);
@@ -369,6 +387,14 @@ impl HkdfExpander for AwsLcHkdfExpander {
             .map_err(|_| OutputLengthError)
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a SHA-2 output is at most `OkmBlock::MAX_LEN` bytes"
+    )]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "HKDF-Expand only fails above 255 blocks, and this asks for one"
+    )]
     fn expand_block(&self, info: &[&[u8]]) -> OkmBlock {
         let mut buf = [0u8; OkmBlock::MAX_LEN];
         let output = &mut buf[..self.hash_len()];
