@@ -1000,7 +1000,7 @@ impl State<ClientConnectionData> for ExpectCertificateRequest {
             .unwrap_or_default()
             .iter()
             .copied()
-            .filter(SignatureScheme::supported_in_tls13)
+            .filter(|scheme| scheme.supported_in_tls13())
             .collect::<Vec<SignatureScheme>>();
 
         if compat_sigschemes.is_empty() {

@@ -163,7 +163,7 @@ mod client_hello {
             mut sigschemes_ext: Vec<SignatureScheme>,
         ) -> hs::NextStateOrError<'static> {
             let shares_ext = self.check_client_hello(cx, client_hello)?;
-            sigschemes_ext.retain(SignatureScheme::supported_in_tls13);
+            sigschemes_ext.retain(|scheme| scheme.supported_in_tls13());
 
             // See if there is a KeyShare for the selected kx group.
             let Some(share) = shares_ext

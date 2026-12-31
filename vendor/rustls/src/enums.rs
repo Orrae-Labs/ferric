@@ -526,8 +526,8 @@ impl SignatureScheme {
         clippy::wildcard_enum_match_arm,
         reason = "the other schemes, and unknown values, name no signature algorithm here"
     )]
-    pub(crate) const fn algorithm(&self) -> Option<SignatureAlgorithm> {
-        match *self {
+    pub(crate) const fn algorithm(self) -> Option<SignatureAlgorithm> {
+        match self {
             Self::RSA_PKCS1_SHA1
             | Self::RSA_PKCS1_SHA256
             | Self::RSA_PKCS1_SHA384
@@ -555,7 +555,7 @@ impl SignatureScheme {
     ///
     /// This is a denylist so that newly-allocated `SignatureScheme`s values are
     /// allowed in TLS1.3 by default.
-    pub(crate) fn supported_in_tls13(&self) -> bool {
+    pub(crate) fn supported_in_tls13(self) -> bool {
         let [hash, sign] = self.to_array();
 
         // This covers both disallowing SHA1 items in `SignatureScheme`, and

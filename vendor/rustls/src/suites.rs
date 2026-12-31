@@ -72,7 +72,7 @@ impl SupportedCipherSuite {
     }
 
     /// The hash function the ciphersuite uses.
-    pub(crate) fn hash_provider(&self) -> &'static dyn crypto::hash::Hash {
+    pub(crate) fn hash_provider(self) -> &'static dyn crypto::hash::Hash {
         self.common().hash_provider
     }
 
@@ -102,7 +102,7 @@ impl SupportedCipherSuite {
     ///
     /// All cipher suites are usable for TCP-TLS.  Only suites with
     /// `Tls13CipherSuite::quic` provided are usable for QUIC.
-    pub(crate) fn usable_for_protocol(&self, proto: Protocol) -> bool {
+    pub(crate) fn usable_for_protocol(self, proto: Protocol) -> bool {
         match proto {
             Protocol::Tcp => true,
             Protocol::Quic => self.tls13().and_then(|cs| cs.quic).is_some(),

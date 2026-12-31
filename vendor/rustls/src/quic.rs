@@ -185,6 +185,10 @@ mod connection {
         ///
         /// # Errors
         /// As [`Self::new_with_alpn`].
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "public API that takes its argument by value"
+        )]
         pub fn new(
             config: Arc<ClientConfig>,
             quic_version: Version,
@@ -1074,7 +1078,7 @@ impl Version {
     }
 
     /// Key derivation label for packet keys.
-    pub(crate) const fn packet_key_label(&self) -> &'static [u8] {
+    pub(crate) const fn packet_key_label(self) -> &'static [u8] {
         match self {
             Self::V1Draft | Self::V1 => b"quic key",
             Self::V2 => b"quicv2 key",
@@ -1082,7 +1086,7 @@ impl Version {
     }
 
     /// Key derivation label for packet "IV"s.
-    pub(crate) const fn packet_iv_label(&self) -> &'static [u8] {
+    pub(crate) const fn packet_iv_label(self) -> &'static [u8] {
         match self {
             Self::V1Draft | Self::V1 => b"quic iv",
             Self::V2 => b"quicv2 iv",
@@ -1090,14 +1094,14 @@ impl Version {
     }
 
     /// Key derivation for header keys.
-    pub(crate) const fn header_key_label(&self) -> &'static [u8] {
+    pub(crate) const fn header_key_label(self) -> &'static [u8] {
         match self {
             Self::V1Draft | Self::V1 => b"quic hp",
             Self::V2 => b"quicv2 hp",
         }
     }
 
-    const fn key_update_label(&self) -> &'static [u8] {
+    const fn key_update_label(self) -> &'static [u8] {
         match self {
             Self::V1Draft | Self::V1 => b"quic ku",
             Self::V2 => b"quicv2 ku",

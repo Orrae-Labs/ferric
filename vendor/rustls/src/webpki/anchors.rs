@@ -69,6 +69,10 @@ impl RootCertStore {
     ///
     /// # Errors
     /// Returns [`Error::InvalidCertificate`] if `der` cannot be used as a trust anchor.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API that takes its argument by value"
+    )]
     pub fn add(&mut self, der: CertificateDer<'_>) -> Result<(), Error> {
         self.roots.push(
             anchor_from_trusted_cert(&der)

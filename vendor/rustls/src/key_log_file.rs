@@ -1,6 +1,6 @@
 use core::fmt::{Debug, Formatter};
 use std::env::var_os;
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::io::Write;
@@ -19,8 +19,8 @@ struct KeyLogFileInner {
 }
 
 impl KeyLogFileInner {
-    fn new(var: Option<OsString>) -> Self {
-        let Some(path) = &var else {
+    fn new(path: Option<&OsStr>) -> Self {
+        let Some(path) = path else {
             return Self {
                 file: None,
                 buf: Vec::new(),
@@ -96,7 +96,7 @@ impl KeyLogFile {
     )]
     pub fn new() -> Self {
         let var = var_os("SSLKEYLOGFILE");
-        Self(Mutex::new(KeyLogFileInner::new(var)))
+        Self(Mutex::new(KeyLogFileInner::new(var.as_deref())))
     }
 }
 
@@ -138,14 +138,14 @@ mod tests {
 
     #[test]
     fn test_env_var_cannot_be_opened() {
-        let mut inner = KeyLogFileInner::new(Some("/dev/does-not-exist".into()));
+        let mut inner = KeyLogFileInner::new(Some(OsStr::new("/dev/does-not-exist")));
         assert!(inner.try_write("label", b"random", b"secret").is_ok());
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn test_env_var_cannot_be_written() {
-        let mut inner = KeyLogFileInner::new(Some("/dev/full".into()));
+        let mut inner = KeyLogFileInner::new(Some(OsStr::new("/dev/full")));
         assert!(inner.try_write("label", b"random", b"secret").is_err());
     }
 
@@ -161,7 +161,7 @@ mod tests {
         ));
         let _ = fs::remove_file(&path);
 
-        let inner = KeyLogFileInner::new(Some(path.clone().into()));
+        let inner = KeyLogFileInner::new(Some(path.as_os_str()));
         assert!(inner.file.is_some(), "key log file should open");
 
         let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;

@@ -181,7 +181,7 @@ impl ClientCertVerifierBuilder {
         Ok(Arc::new(WebPkiClientVerifier::new(
             self.roots,
             self.root_hint_subjects,
-            parse_crls(self.crls)?,
+            parse_crls(&self.crls)?,
             self.revocation_check_depth,
             self.unknown_revocation_policy,
             self.revocation_expiration_policy,
@@ -289,6 +289,10 @@ impl WebPkiClientVerifier {
     ///
     /// For more information, see the [`ClientCertVerifierBuilder`] documentation.
     #[must_use]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API that takes its argument by value"
+    )]
     pub fn builder_with_provider(
         roots: Arc<RootCertStore>,
         provider: Arc<CryptoProvider>,

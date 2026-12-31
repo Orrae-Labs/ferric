@@ -211,8 +211,8 @@ fn crl_error(e: webpki::Error) -> CertRevocationListError {
 }
 
 fn parse_crls(
-    crls: Vec<CertificateRevocationListDer<'_>>,
-) -> Result<Vec<CertRevocationList<'_>>, CertRevocationListError> {
+    crls: &[CertificateRevocationListDer<'_>],
+) -> Result<Vec<CertRevocationList<'static>>, CertRevocationListError> {
     crls.iter()
         .map(|der| OwnedCertRevocationList::from_der(der.as_ref()).map(Into::into))
         .collect::<Result<Vec<_>, _>>()
