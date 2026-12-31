@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use pki_types::{CertificateDer, DnsName};
@@ -355,6 +356,12 @@ fn client_extensions_decode_checks_duplicates() {
 
 #[test]
 fn client_extensions_ordering() {
+    fn encoding_with_order(order_seed: u16, exts: &ClientExtensions<'_>) -> Vec<u8> {
+        let mut e = exts.clone();
+        e.order_seed = order_seed;
+        e.get_encoding()
+    }
+
     // the important thing here is that PSK requests come last,
     // ECH requests come second to last, and order of other extensions
     // do vary.
@@ -396,12 +403,6 @@ fn client_extensions_ordering() {
         extended_master_secret_request: Some(()),
         ..Default::default()
     };
-
-    fn encoding_with_order(order_seed: u16, exts: &ClientExtensions<'_>) -> Vec<u8> {
-        let mut e = exts.clone();
-        e.order_seed = order_seed;
-        e.get_encoding()
-    }
 
     assert_ne!(
         encoding_with_order(0, &psk_and_ech),
@@ -456,7 +457,7 @@ fn test_truncated_psk_offer() {
         if l == 9 {
             continue;
         }
-        put_u16(l as u16, &mut enc);
+        put_u16(u16::try_from(l).unwrap(), &mut enc);
         let rc = PresharedKeyOffer::read_bytes(&enc);
         assert!(rc.is_err());
     }
@@ -507,7 +508,7 @@ fn test_truncated_hello_retry_extension_is_detected() {
     // "inner" truncation, where the extension-level length agrees with the input
     // length, but isn't long enough for the type of extension
     for l in 0..(enc.len() - 4) {
-        put_u16(l as u16, &mut enc);
+        put_u16(u16::try_from(l).unwrap(), &mut enc);
         println!("  encoding {enc:?} len {l:?}");
         assert!(HelloRetryRequestExtensions::read_bytes(&enc).is_err());
     }
@@ -529,7 +530,7 @@ fn test_truncated_server_extension_is_detected() {
     // "inner" truncation, where the extension-level length agrees with the input
     // length, but isn't long enough for the type of extension
     for l in 0..(enc.len() - 4) {
-        put_u16(l as u16, &mut enc[..2]);
+        put_u16(u16::try_from(l).unwrap(), &mut enc[..2]);
         println!("  encoding {enc:?} len {l:?}");
         assert!(ServerExtensions::read_bytes(&enc).is_err());
     }
@@ -566,7 +567,7 @@ fn can_round_trip_all_tls13_handshake_payloads() {
 
 #[test]
 fn can_into_owned_all_tls13_handshake_payloads() {
-    for hm in all_tls13_handshake_payloads().drain(..) {
+    for hm in all_tls13_handshake_payloads() {
         let enc = hm.get_encoding();
         let debug = format!("{hm:?}");
         let other = hm.into_owned();
@@ -588,14 +589,13 @@ fn can_detect_truncation_of_all_tls13_handshake_payloads() {
 
         // inner truncation
         for l in 0..enc.len() - 4 {
-            put_u24(l as u32, &mut enc[1..]);
+            put_u24(u32::try_from(l).unwrap(), &mut enc[1..]);
             println!("  check len {l:?} enc {enc:?}");
 
             match (hm.0.handshake_type(), l) {
                 (HandshakeType::ClientHello, 41)
                 | (HandshakeType::ServerHello, 38)
-                | (HandshakeType::Finished, _)
-                | (HandshakeType::Unknown(_), _) => continue,
+                | (HandshakeType::Finished | HandshakeType::Unknown(_), _) => continue,
                 _ => {}
             }
 
@@ -615,9 +615,8 @@ fn put_u16(u: u16, b: &mut [u8]) {
 }
 
 fn put_u24(u: u32, b: &mut [u8]) {
-    b[0] = (u >> 16) as u8;
-    b[1] = (u >> 8) as u8;
-    b[2] = u as u8;
+    let [_, high, mid, low] = u.to_be_bytes();
+    b[..3].copy_from_slice(&[high, mid, low]);
 }
 
 #[test]
@@ -630,7 +629,7 @@ fn cannot_read_message_hash_from_network() {
 
 #[test]
 fn cannot_decode_huge_certificate() {
-    let mut buf = [0u8; 65 * 1024];
+    let mut buf = vec![0u8; 65 * 1024];
     // exactly 64KB decodes fine
     buf[0] = 0x0b; // Certificate
     buf[1] = 0x01; // message length
@@ -666,10 +665,10 @@ fn cannot_decode_huge_certificate() {
 
 #[test]
 fn wrapped_dn_encoding() {
+    const DER_SEQUENCE_TAG: u8 = 0x30;
     let subject = b"subject";
     let dn = DistinguishedName::in_sequence(&subject[..]);
-    const DER_SEQUENCE_TAG: u8 = 0x30;
-    let expected_prefix = vec![DER_SEQUENCE_TAG, subject.len() as u8];
+    let expected_prefix = vec![DER_SEQUENCE_TAG, u8::try_from(subject.len()).unwrap()];
     assert_eq!(dn.as_ref(), [expected_prefix, subject.to_vec()].concat());
 }
 
@@ -763,7 +762,7 @@ fn sample_server_hello_payload() -> ServerHelloPayload {
             client_certificate_type: Some(CertificateType::RawPublicKey),
             server_certificate_type: Some(CertificateType::RawPublicKey),
             available_trust_anchors: Some(vec![TrustAnchorId::new(vec![1, 2, 3]).unwrap()]),
-            unknown_extensions: Default::default(),
+            unknown_extensions: BTreeSet::default(),
         }),
     }
 }
