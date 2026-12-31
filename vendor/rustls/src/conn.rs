@@ -40,6 +40,10 @@ mod connection {
         /// Read TLS content from `rd`.
         ///
         /// See [`ConnectionCommon::read_tls()`] for more information.
+        ///
+        /// # Errors
+        ///
+        /// See [`ConnectionCommon::read_tls()`].
         pub fn read_tls(&mut self, rd: &mut dyn Read) -> Result<usize, io::Error> {
             match self {
                 Self::Client(conn) => conn.read_tls(rd),
@@ -50,6 +54,10 @@ mod connection {
         /// Writes TLS messages to `wr`.
         ///
         /// See [`ConnectionCommon::write_tls()`] for more information.
+        ///
+        /// # Errors
+        ///
+        /// See [`ConnectionCommon::write_tls()`].
         pub fn write_tls(&mut self, wr: &mut dyn io::Write) -> Result<usize, io::Error> {
             self.sendable_tls.write_to(wr)
         }
@@ -73,6 +81,10 @@ mod connection {
         /// Processes any new packets read by a previous call to [`Connection::read_tls`].
         ///
         /// See [`ConnectionCommon::process_new_packets()`] for more information.
+        ///
+        /// # Errors
+        ///
+        /// See [`ConnectionCommon::process_new_packets()`].
         pub fn process_new_packets(&mut self) -> Result<IoState, Error> {
             match self {
                 Self::Client(conn) => conn.process_new_packets(),
@@ -83,6 +95,10 @@ mod connection {
         /// Derives key material from the agreed connection secrets.
         ///
         /// See [`ConnectionCommon::export_keying_material()`] for more information.
+        ///
+        /// # Errors
+        ///
+        /// See [`ConnectionCommon::export_keying_material()`].
         pub fn export_keying_material<T: AsMut<[u8]>>(
             &self,
             output: T,
@@ -98,6 +114,10 @@ mod connection {
         /// This function uses `io` to complete any outstanding IO for this connection.
         ///
         /// See [`ConnectionCommon::complete_io()`] for more information.
+        ///
+        /// # Errors
+        ///
+        /// See [`ConnectionCommon::complete_io()`].
         pub fn complete_io<T>(&mut self, io: &mut T) -> Result<(usize, usize), io::Error>
         where
             Self: Sized,
@@ -122,6 +142,10 @@ mod connection {
         /// Sends a TLS1.3 `key_update` message to refresh a connection's keys
         ///
         /// See [`ConnectionCommon::refresh_traffic_keys()`] for more information.
+        ///
+        /// # Errors
+        ///
+        /// See [`ConnectionCommon::refresh_traffic_keys()`].
         pub fn refresh_traffic_keys(&mut self) -> Result<(), Error> {
             match self {
                 Self::Client(client) => client.refresh_traffic_keys(),
@@ -178,6 +202,12 @@ mod connection {
         ///
         /// This method consumes `self` so that it can return a slice whose lifetime is bounded by
         /// the [`ConnectionCommon`] that created this `Reader`.
+        ///
+        /// # Errors
+        ///
+        /// Once no plaintext is left and no `close_notify` was received, returns
+        /// `ErrorKind::UnexpectedEof` if the transport reached EOF, and `ErrorKind::WouldBlock`
+        /// if it did not.
         pub fn into_first_chunk(self) -> io::Result<&'a [u8]> {
             if let Some(chunk) = self.received_plaintext.chunk() {
                 Ok(chunk)
@@ -398,6 +428,11 @@ impl<Data> ConnectionCommon<Data> {
     ///
     /// [`read_tls`]: Connection::read_tls
     /// [`process_new_packets`]: Connection::process_new_packets
+    ///
+    /// # Errors
+    ///
+    /// Returns the TLS protocol error that ended the connection, on this call and on every
+    /// later one.
     #[inline]
     pub fn process_new_packets(&mut self) -> Result<IoState, Error> {
         self.core
@@ -421,6 +456,12 @@ impl<Data> ConnectionCommon<Data> {
     /// check with [`CommonState::is_handshaking`] first.
     ///
     /// This function fails if `output.len()` is zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `output` is empty or too long for the key derivation of the
+    /// cipher suite, if the handshake has not completed, or the error that ended the
+    /// connection.
     #[inline]
     pub fn export_keying_material<T: AsMut<[u8]>>(
         &self,
@@ -505,6 +546,12 @@ impl<Data> ConnectionCommon<Data> {
     ///
     /// The main reason to call this manually is to roll keys when it is known
     /// a connection will be idle for a long period.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::HandshakeNotComplete` before the handshake has completed, an error
+    /// if a handshake message is only partly received, or the error that ended the
+    /// connection.
     pub fn refresh_traffic_keys(&mut self) -> Result<(), Error> {
         self.core.refresh_traffic_keys()
     }
@@ -556,6 +603,13 @@ impl<Data> ConnectionCommon<Data> {
     /// [`write_tls`]: ConnectionCommon::write_tls
     /// [`read_tls`]: ConnectionCommon::read_tls
     /// [`process_new_packets`]: ConnectionCommon::process_new_packets
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `io`, including `WouldBlock` if no byte was moved,
+    /// `UnexpectedEof` if `io` ends during the handshake, the errors of
+    /// [`read_tls`](ConnectionCommon::read_tls), and protocol errors wrapped in
+    /// `ErrorKind::InvalidData`.
     pub fn complete_io<T>(&mut self, io: &mut T) -> Result<(usize, usize), io::Error>
     where
         Self: Sized,
@@ -713,6 +767,11 @@ impl<Data> ConnectionCommon<Data> {
     ///
     /// [`process_new_packets()`]: ConnectionCommon::process_new_packets
     /// [`reader()`]: ConnectionCommon::reader
+    ///
+    /// # Errors
+    ///
+    /// Returns an `ErrorKind::Other` error if the plaintext or the TLS buffer is full, and
+    /// the errors of `rd`.
     pub fn read_tls(&mut self, rd: &mut dyn io::Read) -> Result<usize, io::Error> {
         if self.received_plaintext.is_full() {
             return Err(io::Error::other("received plaintext buffer full"));
@@ -738,6 +797,11 @@ impl<Data> ConnectionCommon<Data> {
     ///
     /// After this function returns, the connection buffer may not yet be fully flushed. The
     /// [`CommonState::wants_write`] function can be used to check if the output buffer is empty.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `wr`, and an error if `wr` reports more bytes written than it
+    /// was given.
     pub fn write_tls(&mut self, wr: &mut dyn io::Write) -> Result<usize, io::Error> {
         self.sendable_tls.write_to(wr)
     }

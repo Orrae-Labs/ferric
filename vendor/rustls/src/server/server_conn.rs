@@ -486,6 +486,8 @@ impl ServerConfig {
     /// [the process-default `CryptoProvider`][CryptoProvider#using-the-per-process-default-cryptoprovider]
     /// and the provided protocol versions.
     ///
+    /// # Panics
+    ///
     /// Panics if
     /// - the supported versions are not compatible with the provider (eg.
     ///   the combination of ciphersuites supported by the provider and supported
@@ -552,6 +554,11 @@ impl ServerConfig {
     }
 
     /// Check that this configuration can be used for QUIC connections.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the provider has no QUIC-compatible `TLS13_AES_128_GCM_SHA256`,
+    /// or if `max_early_data_size` is neither 0 nor 2^32-1.
     #[deprecated(since = "0.23.48", note = "Use `quic_initial_suite()` instead")]
     pub fn check_quic(&self) -> Result<(), Error> {
         self.quic_initial_suite().map(|_| ())
@@ -564,6 +571,11 @@ impl ServerConfig {
     /// QUIC-compatible `TLS13_AES_128_GCM_SHA256` to protect initial packets
     /// (<https://www.rfc-editor.org/info/rfc9001#name-initial-secrets>). These are the
     /// same checks made when creating a QUIC server connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the provider has no QUIC-compatible `TLS13_AES_128_GCM_SHA256`,
+    /// or if `max_early_data_size` is neither 0 nor 2^32-1.
     pub fn quic_initial_suite(&self) -> Result<quic::Suite, Error> {
         let suite = self.provider.quic_initial()?;
 
@@ -649,6 +661,11 @@ mod connection {
     impl ServerConnection {
         /// Make a new `ServerConnection`.  `config` controls how
         /// we behave in the TLS protocol.
+        ///
+        /// # Errors
+        ///
+        /// Returns `Error::BadMaxFragmentSize` if `config.max_fragment_size` is out of range,
+        /// or an error if the provider cannot create the connection state.
         pub fn new(config: Arc<ServerConfig>) -> Result<Self, Error> {
             Ok(Self {
                 inner: ConnectionCommon::from(ConnectionCore::for_server(
@@ -701,6 +718,10 @@ mod connection {
         ///
         /// Integrity will be assured by rustls, but the data will be visible to the client. If secrecy
         /// from the client is desired, encrypt the data separately.
+        ///
+        /// # Panics
+        ///
+        /// Panics if `data` is 2^15 bytes or longer.
         pub fn set_resumption_data(&mut self, data: &[u8]) {
             assert!(data.len() < 2usize.pow(15));
             self.inner.core.data.resumption_data = data.into();
@@ -711,6 +732,10 @@ mod connection {
         /// Useful if invariants encoded in `received_resumption_data()` cannot be respected.
         ///
         /// Must be called while `is_handshaking` is true.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the handshake has completed.
         pub fn reject_early_data(&mut self) {
             self.inner.core.reject_early_data();
         }
@@ -838,10 +863,10 @@ mod connection {
     impl Acceptor {
         /// Read TLS content from `rd`.
         ///
-        /// Returns an error if this `Acceptor` has already yielded an [`Accepted`]. For more details,
-        /// refer to [`Connection::read_tls()`].
+        /// # Errors
         ///
-        /// [`Connection::read_tls()`]: crate::Connection::read_tls
+        /// Returns an error after successful acceptance, and the errors of
+        /// [`Connection::read_tls()`](crate::Connection::read_tls).
         pub fn read_tls(&mut self, rd: &mut dyn io::Read) -> Result<usize, io::Error> {
             self.inner.as_mut().map_or_else(
                 || {
@@ -861,9 +886,13 @@ mod connection {
         /// Returns `Ok(Some(accepted))` if the connection has been accepted. Call
         /// `accepted.into_connection()` to continue. Do not call this function again.
         ///
-        /// Returns `Err((err, alert))` if an error occurred. If an alert is returned, the
-        /// application should call `alert.write()` to send the alert to the client. It should
-        /// not call `accept()` again.
+        /// If this returns an error, the application should call `alert.write()` to send the
+        /// alert to the client. It should not call `accept()` again.
+        ///
+        /// # Errors
+        ///
+        /// Returns the error, with the alert to send, if the data is not an acceptable
+        /// `ClientHello`, or if the `Acceptor` is polled again after it completed.
         pub fn accept(&mut self) -> Result<Option<Accepted>, (Error, AcceptedAlert)> {
             let Some(mut connection) = self.inner.take() else {
                 return Err((
@@ -912,6 +941,11 @@ mod connection {
         ///
         /// To account for short writes this function should be called repeatedly until it
         /// returns `Ok(0)` or an error.
+        ///
+        /// # Errors
+        ///
+        /// Returns the errors of `wr`, and an error if `wr` reports more bytes written than it
+        /// was given.
         pub fn write(&mut self, wr: &mut dyn io::Write) -> Result<usize, io::Error> {
             self.0.write_to(wr)
         }
@@ -919,6 +953,10 @@ mod connection {
         /// Send the alert to the client.
         ///
         /// This function will invoke the writer until the buffer is empty.
+        ///
+        /// # Errors
+        ///
+        /// Returns the first error of [`AcceptedAlert::write()`].
         pub fn write_all(&mut self, wr: &mut dyn io::Write) -> Result<(), io::Error> {
             while self.write(wr)? != 0 {}
             Ok(())
@@ -973,8 +1011,12 @@ impl Accepted {
     /// Convert the [`Accepted`] into a [`ServerConnection`].
     ///
     /// Takes the state returned from [`Acceptor::accept()`] as well as the [`ServerConfig`] and
-    /// [`sign::CertifiedKey`] that should be used for the session. Returns an error if
-    /// configuration-dependent validation of the received `ClientHello` message fails.
+    /// [`sign::CertifiedKey`] that should be used for the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error, with the alert to send, if `config.max_fragment_size` is out of
+    /// range (no alert then), or if the `ClientHello` is not acceptable for `config`.
     pub fn into_connection(
         mut self,
         config: Arc<ServerConfig>,

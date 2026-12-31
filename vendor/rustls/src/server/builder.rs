@@ -57,9 +57,10 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
     /// `aws-lc-rs` [`CryptoProvider`][crate::CryptoProvider] supports
     /// all three encodings, but other `CryptoProviders` may not.
     ///
-    /// This function fails if `key_der` is invalid, or if the
-    /// `SubjectPublicKeyInfo` from the private key does not match the public
-    /// key for the end-entity certificate from the `cert_chain`.
+    /// # Errors
+    ///
+    /// Returns an error if the key cannot be loaded, or if it does not match the public key
+    /// of the end-entity certificate.
     pub fn with_single_cert(
         self,
         cert_chain: Vec<CertificateDer<'static>>,
@@ -79,9 +80,10 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
     /// all three encodings, but other `CryptoProviders` may not.
     /// `ocsp` is a DER-encoded OCSP response.  Ignored if zero length.
     ///
-    /// This function fails if `key_der` is invalid, or if the
-    /// `SubjectPublicKeyInfo` from the private key does not match the public
-    /// key for the end-entity certificate from the `cert_chain`.
+    /// # Errors
+    ///
+    /// Returns an error if the key cannot be loaded, or if it does not match the public key
+    /// of the end-entity certificate.
     pub fn with_single_cert_with_ocsp(
         self,
         cert_chain: Vec<CertificateDer<'static>>,

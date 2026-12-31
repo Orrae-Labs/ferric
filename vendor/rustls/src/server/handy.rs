@@ -211,9 +211,11 @@ mod sni_resolver {
 
         /// Add a new `sign::CertifiedKey` to be used for the given SNI `name`.
         ///
-        /// This function fails if `name` is not a valid DNS name, or if
-        /// it's not valid for the supplied certificate, or if the certificate
-        /// chain is syntactically faulty.
+        /// # Errors
+        ///
+        /// Returns an error if `name` is not a valid DNS name, if the certificate chain is empty
+        /// or its first certificate cannot be parsed, or if that certificate is not valid for
+        /// `name`.
         pub fn add(&mut self, name: &str, ck: sign::CertifiedKey) -> Result<(), Error> {
             let server_name = {
                 let checked_name = DnsName::try_from(name)
