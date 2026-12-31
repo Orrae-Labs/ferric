@@ -220,7 +220,7 @@ ui_success() {
         "$FERRIC_UI_C_BOLD" "$FERRIC_UI_C_RESET" "$celebrate"
     printf '\n'
     printf 'To access the website, open the web browser and navigate to your server'\''s address.\n'
-    printf 'For more information, the documentation is in https://github.com/Orrae-Labs/ferron/tree/develop-3.x/docs\n'
+    printf 'For more information, the documentation is in https://github.com/Orrae-Labs/ferric/tree/develop-3.x/docs\n'
 }
 
 # ui_failure LABEL EXIT_CODE

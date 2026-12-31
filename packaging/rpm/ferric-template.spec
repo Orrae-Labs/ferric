@@ -4,7 +4,7 @@ Release:        1%{?dist}
 Summary:        A fast, modern web server built for production debugging.
 
 License:        MIT
-URL:            https://github.com/Orrae-Labs/ferron
+URL:            https://github.com/Orrae-Labs/ferric
 
 Requires:       glibc >= 2.31
 Requires:       ca-certificates

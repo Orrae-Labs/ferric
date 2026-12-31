@@ -13,7 +13,7 @@ Ferric 3 provides a Nix flake with a package and a NixOS module. The module gene
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    ferric.url = "github:Orrae-Labs/ferron/develop-3.x";
+    ferric.url = "github:Orrae-Labs/ferric/develop-3.x";
   };
 }
 ```
@@ -44,7 +44,7 @@ The `ferric` package compiles the workspace from `Cargo.lock` and installs six b
 > The Nix build compiles without PGO, so it can run slower under load than a binary with PGO. It records `1980-01-01` and an empty commit to keep builds reproducible.
 
 > [!tip]
-> Pin an exact commit with `github:Orrae-Labs/ferron/develop-3.x?rev=<sha>`. The pinned commit must still contain the `nix/` directory.
+> Pin an exact commit with `github:Orrae-Labs/ferric/develop-3.x?rev=<sha>`. The pinned commit must still contain the `nix/` directory.
 
 ## Minimal configuration
 

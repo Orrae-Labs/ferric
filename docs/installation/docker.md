@@ -15,8 +15,8 @@ Ferric runs in Docker from an image that you build. There are no published image
 ### 1. Build the Ferric Docker image
 
 ```sh
-git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
-cd ferron
+git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+cd ferric
 git submodule update --init --recursive
 docker build -t ferric:3 .
 ```

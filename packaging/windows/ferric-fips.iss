@@ -4,8 +4,8 @@
 #define MyAppVersion "3.0.0"
 #endif
 #define MyAppPublisher "Ferric"
-#define MyAppURL "https://github.com/Orrae-Labs/ferron"
-#define MyAppSupportURL "https://github.com/Orrae-Labs/ferron"
+#define MyAppURL "https://github.com/Orrae-Labs/ferric"
+#define MyAppSupportURL "https://github.com/Orrae-Labs/ferric"
 #define MyAppExeName "ferric.exe"
 
 #if "x86_64-pc-windows-msvc" == MyAppTargetTriple

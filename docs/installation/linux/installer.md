@@ -12,8 +12,8 @@ An installer script installs Ferric on Linux from an archive. There are no publi
 This needs Git, Rust and [`just`](https://just.systems/):
 
 ```bash
-git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
-cd ferron
+git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+cd ferric
 git submodule update --init --recursive
 just build
 just package

@@ -15,8 +15,8 @@ Build Ferric 3 from source with the default module set.
 Clone the Ferric repository and check out the `develop-3.x` branch:
 
 ```sh
-git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
-cd ferron
+git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+cd ferric
 ```
 
 Build the whole workspace:

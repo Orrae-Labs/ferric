@@ -20,7 +20,7 @@ Maintainers reserve the right to remove comments, reject contributions, or ban u
 
 ## Reporting issues
 
-To report abuse or violations of this Code of Conduct, please [report it privately via GitHub](https://github.com/Orrae-Labs/ferron/security/advisories/new). Reports will be handled confidentially and promptly.
+To report abuse or violations of this Code of Conduct, please [report it privately via GitHub](https://github.com/Orrae-Labs/ferric/security/advisories/new). Reports will be handled confidentially and promptly.
 
 ---
 

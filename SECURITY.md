@@ -14,7 +14,7 @@ Ferric supports following versions:
 
 ## Reporting security issues
 
-Security is very important for Ferric. If you discover a vulnerability, please [report it privately via GitHub](https://github.com/Orrae-Labs/ferron/security/advisories/new).
+Security is very important for Ferric. If you discover a vulnerability, please [report it privately via GitHub](https://github.com/Orrae-Labs/ferric/security/advisories/new).
 
 We strongly discourage public disclosure of vulnerabilities before a fix is released.
 

@@ -12,8 +12,8 @@ There are no published packages of Ferric. Build one from the source code first.
 This needs Git, Rust, [`just`](https://just.systems/) and Docker:
 
 ```bash
-git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
-cd ferron
+git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+cd ferric
 git submodule update --init --recursive
 just build
 just package-deb

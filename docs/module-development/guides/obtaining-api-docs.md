@@ -8,8 +8,8 @@ Ferric does not publish its internal API docs on docs.rs for every commit. Gener
 ## Clone Ferric
 
 ```bash
-git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
-cd ferron
+git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+cd ferric
 ```
 
 ## Generate Rust docs
@@ -50,8 +50,8 @@ Domain crates:
 
 User docs live in `docs/` in the Ferric repository, and the sidebar is `docs/links.json`. Read them on GitHub or locally:
 
-- `https://github.com/Orrae-Labs/ferron/blob/develop-3.x/docs/module-development/` (this section)
-- `https://github.com/Orrae-Labs/ferron/blob/develop-3.x/docs/configuration/` (directive reference)
+- `https://github.com/Orrae-Labs/ferric/blob/develop-3.x/docs/module-development/` (this section)
+- `https://github.com/Orrae-Labs/ferric/blob/develop-3.x/docs/configuration/` (directive reference)
 
 ## Keeping docs in sync
 

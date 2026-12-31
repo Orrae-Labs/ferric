@@ -53,8 +53,8 @@ There are no published packages. Build one from the source code: see the guides 
 ## Building from source
 
 ```sh
-git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
-cd ferron
+git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+cd ferric
 git submodule update --init --recursive
 cargo build --workspace
 ```

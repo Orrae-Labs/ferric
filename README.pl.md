@@ -53,8 +53,8 @@ Nie ma gotowych pakietów. Zbuduj pakiet ze źródła, zobacz instrukcje (po ang
 ## Kompilacja ze źródła
 
 ```sh
-git clone https://github.com/Orrae-Labs/ferron -b develop-3.x
-cd ferron
+git clone https://github.com/Orrae-Labs/ferric -b develop-3.x
+cd ferric
 git submodule update --init --recursive
 cargo build --workspace
 ```
