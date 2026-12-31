@@ -602,11 +602,14 @@ impl EchState {
         // See Section 6.1 rule 4.
         inner_hello.encrypted_client_hello = Some(EncryptedClientHello::Inner);
 
-        let inner_sni = match &self.inner_name {
-            // The inner hello only gets a SNI value if enable_sni is true and the inner name
-            // is a domain name (not an IP address).
-            ServerName::DnsName(dns_name) if self.enable_sni => Some(dns_name),
-            _ => None,
+        // The inner hello only gets a SNI value if enable_sni is true and the inner name
+        // is a domain name (not an IP address).
+        let inner_sni = if let ServerName::DnsName(dns_name) = &self.inner_name
+            && self.enable_sni
+        {
+            Some(dns_name)
+        } else {
+            None
         };
 
         // Now we consider each of the outer hello's extensions - we can either:

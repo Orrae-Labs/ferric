@@ -115,7 +115,7 @@ impl ClientHelloInput {
             Some(EchMode::Enable(ech_config)) => {
                 Some(ech_config.state(self.server_name.clone(), &self.config)?)
             }
-            _ => None,
+            Some(EchMode::Grease(_)) | None => None,
         };
 
         emit_client_hello_for_retry(
@@ -186,10 +186,13 @@ fn emit_client_hello_for_retry(
 
         // If we have no ECH state, and SNI is enabled, try to use the input server_name
         // for the SNI domain name.
-        (None, true) => match &input.server_name {
-            ServerName::DnsName(dns_name) => Some(ServerNamePayload::from(dns_name)),
-            _ => None,
-        },
+        (None, true) => {
+            if let ServerName::DnsName(dns_name) = &input.server_name {
+                Some(ServerNamePayload::from(dns_name))
+            } else {
+                None
+            }
+        }
 
         // If we have no ECH state, and SNI is not enabled, there's nothing to do.
         (None, false) => None,
@@ -278,7 +281,7 @@ fn emit_client_hello_for_retry(
             input.server_name.clone(),
             &chp_payload,
         )),
-        _ => None,
+        EchMode::Enable(_) => None,
     });
 
     match (cx.data.ech_status, &mut ech_state) {
@@ -306,7 +309,8 @@ fn emit_client_hello_for_retry(
                 input.prev_ech_ext = Some(grease_ext);
             }
         }
-        _ => {}
+        (EchStatus::Offered, None)
+        | (EchStatus::Grease | EchStatus::Accepted | EchStatus::Rejected, _) => {}
     }
 
     // Note what extensions we sent.
@@ -515,6 +519,10 @@ pub(super) fn process_client_cert_type_extension(
 }
 
 /// Why a server that selected `version`, which is not TLS 1.3, is refused.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "every version other than TLS 1.2 gets the same answer, unknown ones too"
+)]
 const fn refused_version(version: ProtocolVersion) -> PeerIncompatible {
     match version {
         ProtocolVersion::TLSv1_2 => PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
@@ -816,6 +824,10 @@ impl ExpectServerHelloOrHelloRetryRequest {
 }
 
 impl State<ClientConnectionData> for ExpectServerHelloOrHelloRetryRequest {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "every other message is refused, whatever its type"
+    )]
     fn handle<'m>(
         self: Box<Self>,
         cx: &mut ClientContext<'_>,

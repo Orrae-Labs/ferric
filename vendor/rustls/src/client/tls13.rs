@@ -586,7 +586,8 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
             // the server's ECH extension. We will return them in an error produced at the end
             // of the handshake.
             (EchStatus::Rejected, ext) => ext.as_ref().map(|ext| ext.retry_configs.clone()),
-            _ => None,
+            (EchStatus::NotOffered | EchStatus::Accepted, None)
+            | (EchStatus::Offered | EchStatus::Grease, _) => None,
         };
 
         // QUIC transport parameters
@@ -690,6 +691,10 @@ struct ExpectCertificateOrCompressedCertificateOrCertReq {
 }
 
 impl State<ClientConnectionData> for ExpectCertificateOrCompressedCertificateOrCertReq {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "every other message is refused, whatever its type"
+    )]
     fn handle<'m>(
         self: Box<Self>,
         cx: &mut ClientContext<'_>,
@@ -775,6 +780,10 @@ struct ExpectCertificateOrCompressedCertificate {
 }
 
 impl State<ClientConnectionData> for ExpectCertificateOrCompressedCertificate {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "every other message is refused, whatever its type"
+    )]
     fn handle<'m>(
         self: Box<Self>,
         cx: &mut ClientContext<'_>,
@@ -843,6 +852,10 @@ struct ExpectCertificateOrCertReq {
 }
 
 impl State<ClientConnectionData> for ExpectCertificateOrCertReq {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "every other message is refused, whatever its type"
+    )]
     fn handle<'m>(
         self: Box<Self>,
         cx: &mut ClientContext<'_>,
@@ -1590,6 +1603,10 @@ impl ExpectTraffic {
 }
 
 impl State<ClientConnectionData> for ExpectTraffic {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "every other message is refused, whatever its type"
+    )]
     fn handle<'m>(
         mut self: Box<Self>,
         cx: &mut ClientContext<'_>,
