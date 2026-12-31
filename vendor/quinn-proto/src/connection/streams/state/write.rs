@@ -347,6 +347,11 @@ impl StreamsState {
             // are required to encode it.
             let max_buf_size = max_buf_size - buf.len() - 1 - VarInt::size(id.into());
             let (offsets, encode_length) = stream.pending.poll_transmit(max_buf_size);
+            if stream.unsent_blocked && stream.pending.never_sent() <= self.stream_unsent_window / 2
+            {
+                stream.unsent_blocked = false;
+                self.events.push_back(StreamEvent::Writable { id });
+            }
             let fin = offsets.end == stream.pending.offset()
                 && matches!(stream.state, SendState::DataSent { .. });
             if fin {

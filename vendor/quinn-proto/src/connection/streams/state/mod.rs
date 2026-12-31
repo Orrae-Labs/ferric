@@ -6,7 +6,10 @@ use super::{
     Recv, Send, ShouldTransmit, StreamEvent, StreamHalf, WINDOW_UPDATE_FRACTION,
     pending::PendingStreamsQueue,
 };
-use crate::{Dir, Side, StreamId, VarInt, per::PerDir, transport_parameters::TransportParameters};
+use crate::{
+    Dir, Side, StreamId, TransportConfig, VarInt, per::PerDir,
+    transport_parameters::TransportParameters,
+};
 
 mod receive;
 #[cfg(test)]
@@ -123,6 +126,8 @@ pub(in crate::connection) struct StreamsState {
     ///
     /// Note this may be less than `buffered_data` if the user has set a new value.
     pub(super) send_window: u64,
+    /// Configured upper bound for the data of one stream that was never sent
+    pub(super) stream_unsent_window: u64,
     /// Configured upper bound for how much unacked data the peer can send us per stream
     pub(super) stream_receive_window: u64,
 
@@ -144,7 +149,21 @@ pub(in crate::connection) struct StreamsState {
 }
 
 impl StreamsState {
-    pub(crate) fn new(
+    pub(crate) fn with_config(side: Side, config: &TransportConfig) -> Self {
+        Self {
+            stream_unsent_window: config.stream_unsent_window,
+            ..Self::new(
+                side,
+                config.max_concurrent_uni_streams,
+                config.max_concurrent_bidi_streams,
+                config.send_window,
+                config.receive_window,
+                config.stream_receive_window,
+            )
+        }
+    }
+
+    pub(super) fn new(
         side: Side,
         max_remote_uni: VarInt,
         max_remote_bi: VarInt,
@@ -183,6 +202,7 @@ impl StreamsState {
             data_recvd: 0,
             buffered_data: 0,
             send_window,
+            stream_unsent_window: u64::MAX,
             stream_receive_window: stream_receive_window.into(),
             initial_max_stream_data_uni: 0u32.into(),
             initial_max_stream_data_bidi_local: 0u32.into(),
@@ -287,7 +307,14 @@ impl StreamsState {
             return Some(StreamEvent::Opened { dir });
         }
 
-        if self.write_limit() > 0 {
+        if self.write_limit() > 0 && !self.connection_blocked.is_empty() {
+            // The first one to hear of it has the best chance to write.
+            let send = &self.send;
+            self.connection_blocked.sort_by_key(|id| {
+                send.get(id)
+                    .and_then(|stream| stream.as_ref())
+                    .map(|stream| stream.priority)
+            });
             while let Some(id) = self.connection_blocked.pop() {
                 let Some(stream) = self.send.get_mut(&id).and_then(|s| s.as_mut()) else {
                     continue;

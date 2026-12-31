@@ -340,14 +340,7 @@ impl Connection {
             receiving_ecn: false,
             total_authed_packets: 0,
 
-            streams: StreamsState::new(
-                side,
-                config.max_concurrent_uni_streams,
-                config.max_concurrent_bidi_streams,
-                config.send_window,
-                config.receive_window,
-                config.stream_receive_window,
-            ),
+            streams: StreamsState::with_config(side, &config),
             datagrams: DatagramState::default(),
             config,
             rem_cids: CidQueue::new(rem_cid),

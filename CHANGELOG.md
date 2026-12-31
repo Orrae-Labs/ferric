@@ -30,6 +30,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 - **Reliable resets of HTTP/3 streams**: Ferric tells the other side of a QUIC connection that it understands the `RESET_STREAM_AT` frame (draft-ietf-quic-reliable-stream-reset). A client can then abandon a stream and still have the start of its data delivered.
 - **WebTransport for modules**: for authors of Rust modules: with `h3_webtransport`, a request whose `:protocol` passes `zincio_http::is_webtransport()` has a `WebTransportOffer` in its extensions. A module that accepts the request takes the session from it, which opens and accepts streams and carries datagrams.
 - **Reliable resets for modules**: for authors of Rust modules: `SendStream` of `quinn` and `quinn-proto` has the new method `reset_at()`, which abandons a stream but still delivers as many bytes from its start as it is told. The other side has to support it, which `Connection::peer_supports_reset_at()` tells.
+- **Stream priorities for modules**: for authors of Rust modules: `SendStream::set_priority()` of `quinn` and `quinn-proto` now also applies to data that is buffered already, and one in eight frames goes to the stream that has waited the longest, so that no stream stands still. The new `TransportConfig::stream_unsent_window()` limits how much unsent data a stream holds.
 
 #### Reverse proxy
 

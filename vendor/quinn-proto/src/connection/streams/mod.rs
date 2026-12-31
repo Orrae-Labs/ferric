@@ -247,8 +247,18 @@ impl SendStream<'_> {
             return Err(WriteError::Blocked);
         }
 
+        // A write tells of the state of the stream before its limits.
+        let room = self
+            .state
+            .stream_unsent_window
+            .saturating_sub(stream.pending.never_sent());
+        if room == 0 && stream.is_writable() && stream.stop_reason.is_none() {
+            stream.unsent_blocked = true;
+            return Err(WriteError::Blocked);
+        }
+
         let was_pending = stream.is_pending();
-        let written = match stream.write(source, limit) {
+        let written = match stream.write(source, limit.min(room)) {
             Ok(written) => written,
             Err(WriteError::Blocked) => {
                 if stream.data_blocked_limit != Some(stream.max_data) {
@@ -382,6 +392,9 @@ impl SendStream<'_> {
 
     /// Set the priority of a stream
     ///
+    /// Also applies to data that waits to be sent. One in eight frames goes to the stream that has
+    /// waited the longest, whatever the priorities are.
+    ///
     /// # Errors
     ///
     /// If the stream is closed.
@@ -395,6 +408,7 @@ impl SendStream<'_> {
             .ok_or(ClosedStream { _private: () })?;
 
         stream.priority = priority;
+        self.state.pending.set_priority(self.id, priority);
         Ok(())
     }
 

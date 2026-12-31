@@ -259,6 +259,11 @@ impl SendBuffer {
         self.unsent = 0;
     }
 
+    /// How much data was never sent
+    pub(super) const fn never_sent(&self) -> u64 {
+        self.offset - self.unsent
+    }
+
     /// First stream offset unwritten by the application, i.e. the offset that the next write will
     /// begin at
     pub(super) const fn offset(&self) -> u64 {

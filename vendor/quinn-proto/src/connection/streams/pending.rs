@@ -4,6 +4,10 @@ use std::collections::BinaryHeap;
 
 use crate::StreamId;
 
+/// One in this many turns goes to the stream that has waited the longest, whatever its priority. So
+/// each stream goes on, and its peer doesn't take it for dead.
+const FAIR_TURN: u64 = 8;
+
 /// A queue of streams with pending outgoing data, sorted by priority
 pub(super) struct PendingStreamsQueue {
     streams: BinaryHeap<PendingStream>,
@@ -13,6 +17,8 @@ pub(super) struct PendingStreamsQueue {
     /// A monotonically decreasing counter, used to implement round-robin scheduling for streams of the same priority.
     /// Underflowing is not a practical concern, as it is initialized to `u64::MAX` and only decremented by 1 in `push_pending`
     recency: u64,
+    /// How many times a stream was taken from `streams`
+    turns: u64,
 }
 
 impl PendingStreamsQueue {
@@ -21,6 +27,7 @@ impl PendingStreamsQueue {
             streams: BinaryHeap::new(),
             next: None,
             recency: u64::MAX,
+            turns: 0,
         }
     }
 
@@ -53,8 +60,39 @@ impl PendingStreamsQueue {
         });
     }
 
+    /// Applies the new priority of a stream that may be in the queue. It keeps its place among the
+    /// streams that have the same one.
+    pub(super) fn set_priority(&mut self, id: StreamId, priority: i32) {
+        let Some(stream) = self.streams.iter().find(|stream| stream.id == id) else {
+            return;
+        };
+        if stream.priority == priority {
+            return;
+        }
+        let recency = stream.recency;
+        self.streams.retain(|stream| stream.id != id);
+        self.streams.push(PendingStream {
+            priority,
+            recency,
+            id,
+        });
+    }
+
     pub(super) fn pop(&mut self) -> Option<PendingStream> {
-        self.next.take().or_else(|| self.streams.pop())
+        if let Some(next) = self.next.take() {
+            return Some(next);
+        }
+        self.turns = self.turns.wrapping_add(1);
+        let first = self.streams.peek()?;
+        if self.turns.is_multiple_of(FAIR_TURN)
+            && let Some(oldest) = self.streams.iter().max_by_key(|stream| stream.recency)
+            && oldest.id != first.id
+        {
+            let oldest = oldest.clone();
+            self.streams.retain(|stream| stream.id != oldest.id);
+            return Some(oldest);
+        }
+        self.streams.pop()
     }
 
     pub(super) fn clear(&mut self) {

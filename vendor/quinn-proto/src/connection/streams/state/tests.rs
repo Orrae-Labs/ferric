@@ -1,6 +1,6 @@
 use bytes::Bytes;
 
-use super::StreamsState;
+use super::{PendingStreamsQueue, StreamsState};
 use crate::{
     ClosedStream, Dir, RecvStream, SendStream, Side, StreamId, TransportErrorCode, VarInt,
     WriteError,
@@ -602,9 +602,7 @@ fn requeue_stream_priority() {
     assert_eq!(high.write(&[0; 200]).unwrap(), 200);
     assert_eq!(server.pending.len(), 2);
 
-    // Requeue the high priority stream to lowest priority. The initial send
-    // still uses high priority since it's queued that way. After that it will
-    // switch to low priority
+    // The new priority also applies to the data that waits.
     let mut high = SendStream {
         id: id_high,
         state: &mut server,
@@ -612,23 +610,113 @@ fn requeue_stream_priority() {
         conn_state: &state,
     };
     high.set_priority(-1).unwrap();
-
-    let mut buf = Vec::with_capacity(1000);
-    let meta = server.write_stream_frames(&mut buf, 40, true);
-    assert_eq!(meta.len(), 1);
-    assert_eq!(meta[0].id, id_high);
-
-    // After requeuing we should end up with 2 priorities - not 3
     assert_eq!(server.pending.len(), 2);
 
-    // Send the remaining data. The initial mid priority one should go first now
+    let mut buf = Vec::with_capacity(1000);
     let meta = server.write_stream_frames(&mut buf, 1000, true);
-    assert_eq!(meta.len(), 2);
-    assert_eq!(meta[0].id, id_mid);
-    assert_eq!(meta[1].id, id_high);
+    let order: Vec<StreamId> = meta.iter().map(|frame| frame.id).collect();
+    assert_eq!(order, [id_mid, id_high]);
 
     assert!(!server.can_send_stream_data());
     assert_eq!(server.pending.len(), 0);
+}
+
+#[test]
+fn writes_wait_for_unsent_data() {
+    let mut server = make(Side::Server);
+    server.stream_unsent_window = 1000;
+    server.set_params(&TransportParameters {
+        initial_max_data: VarInt::MAX,
+        initial_max_stream_data_uni: VarInt::MAX,
+        initial_max_streams_uni: VarInt::from_u32(1),
+        ..TransportParameters::default()
+    });
+    let (mut pending, state) = (Retransmits::default(), ConnState::Established);
+    let id = Streams {
+        state: &mut server,
+        conn_state: &state,
+    }
+    .open(Dir::Uni)
+    .unwrap();
+    let mut write = |server: &mut StreamsState| {
+        SendStream {
+            id,
+            state: server,
+            pending: &mut pending,
+            conn_state: &state,
+        }
+        .write(&[0; 800])
+    };
+    assert_eq!(write(&mut server), Ok(800));
+    assert_eq!(write(&mut server), Ok(200));
+    assert_eq!(write(&mut server), Err(WriteError::Blocked));
+    assert_eq!(server.poll(), None);
+
+    server.write_stream_frames(&mut Vec::new(), 400, true);
+    assert_eq!(server.poll(), None, "more than half is left");
+    server.write_stream_frames(&mut Vec::new(), 400, true);
+    assert_eq!(server.poll(), Some(StreamEvent::Writable { id }));
+    assert_eq!(server.poll(), None);
+    assert!(write(&mut server).unwrap() > 500);
+}
+
+#[test]
+fn the_most_urgent_stream_hears_first_of_new_credit() {
+    let mut server = make(Side::Server);
+    server.set_params(&TransportParameters {
+        initial_max_data: VarInt::from_u32(10),
+        initial_max_stream_data_uni: VarInt::MAX,
+        initial_max_streams_uni: VarInt::from_u32(3),
+        ..TransportParameters::default()
+    });
+    let (mut pending, state) = (Retransmits::default(), ConnState::Established);
+    let ids = [0, 5, -5].map(|priority| {
+        let id = Streams {
+            state: &mut server,
+            conn_state: &state,
+        }
+        .open(Dir::Uni)
+        .unwrap();
+        let mut stream = SendStream {
+            id,
+            state: &mut server,
+            pending: &mut pending,
+            conn_state: &state,
+        };
+        stream.set_priority(priority).unwrap();
+        let _all_or_none = stream.write(&[0; 10]);
+        assert_eq!(stream.write(&[0; 10]), Err(WriteError::Blocked));
+        id
+    });
+    server.received_max_data(VarInt::from_u32(20));
+    let mut woken = || match server.poll() {
+        Some(StreamEvent::Writable { id }) => Some(id),
+        _ => None,
+    };
+    assert_eq!(
+        [woken(), woken(), woken()],
+        [ids[1], ids[0], ids[2]].map(Some)
+    );
+}
+
+#[test]
+fn low_priority_streams_go_on() {
+    let mut queue = PendingStreamsQueue::new();
+    let id = |index| StreamId::new(Side::Server, Dir::Bi, index);
+    for (index, priority) in [(0, -2), (1, -1), (2, 1)] {
+        queue.push_pending(id(index), priority);
+    }
+    let order: Vec<StreamId> = (0..24)
+        .map(|_| {
+            let stream = queue.pop().unwrap();
+            let priority = [-2, -1, 1][usize::try_from(stream.id.index()).unwrap()];
+            queue.push_pending(stream.id, priority);
+            stream.id
+        })
+        .collect();
+    let turns = |index| order.iter().filter(|stream| **stream == id(index)).count();
+    assert_eq!([turns(0), turns(1), turns(2)], [2, 1, 21], "{order:?}");
+    assert_eq!(queue.len(), 3);
 }
 
 #[test]
