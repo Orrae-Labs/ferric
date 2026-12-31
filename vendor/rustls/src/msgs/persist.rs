@@ -440,7 +440,7 @@ mod tests {
             None,
             vec![4, 5, 6],
             UnixTime::now(),
-            0x12345678,
+            0x1234_5678,
         );
         let debug = format!("{ssv:?}");
         println!("{debug}");

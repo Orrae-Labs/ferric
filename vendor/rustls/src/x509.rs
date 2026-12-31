@@ -107,22 +107,22 @@ mod tests {
     #[test]
     fn test_gigantic() {
         let mut val = Vec::new();
-        val.resize(0x100000, 0x12);
+        val.resize(0x0010_0000, 0x12);
         let result = wrap_in_sequence(&val);
         assert_eq!(vec![0x30, 0x83, 0x10, 0x00, 0x00, 0x12, 0x12], result[..7]);
-        assert_eq!(result.len(), 0x100000 + 5);
+        assert_eq!(result.len(), 0x0010_0000 + 5);
     }
 
     #[test]
     fn test_ludicrous() {
         let mut val = Vec::new();
-        val.resize(0x1000000, 0x12);
+        val.resize(0x0100_0000, 0x12);
         let result = wrap_in_sequence(&val);
         assert_eq!(
             vec![0x30, 0x84, 0x01, 0x00, 0x00, 0x00, 0x12, 0x12],
             result[..8]
         );
-        assert_eq!(result.len(), 0x1000000 + 6);
+        assert_eq!(result.len(), 0x0100_0000 + 6);
     }
 
     #[test]

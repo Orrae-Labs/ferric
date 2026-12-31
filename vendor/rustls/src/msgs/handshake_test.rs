@@ -228,14 +228,14 @@ fn can_round_trip_psk_identity() {
     let bytes = [0, 1, 0x99, 0x11, 0x22, 0x33, 0x44];
     let psk_id = PresharedKeyIdentity::read(&mut Reader::init(&bytes)).unwrap();
     println!("{psk_id:?}");
-    assert_eq!(psk_id.obfuscated_ticket_age, 0x11223344);
+    assert_eq!(psk_id.obfuscated_ticket_age, 0x1122_3344);
     assert_eq!(psk_id.get_encoding(), bytes.to_vec());
 
     let bytes = [0, 5, 0x1, 0x2, 0x3, 0x4, 0x5, 0x11, 0x22, 0x33, 0x44];
     let psk_id = PresharedKeyIdentity::read(&mut Reader::init(&bytes)).unwrap();
     println!("{psk_id:?}");
     assert_eq!(psk_id.identity.0, vec![0x1, 0x2, 0x3, 0x4, 0x5]);
-    assert_eq!(psk_id.obfuscated_ticket_age, 0x11223344);
+    assert_eq!(psk_id.obfuscated_ticket_age, 0x1122_3344);
     assert_eq!(psk_id.get_encoding(), bytes.to_vec());
 }
 
@@ -249,7 +249,7 @@ fn can_round_trip_psk_offer() {
 
     assert_eq!(psko.identities.len(), 1);
     assert_eq!(psko.identities[0].identity.0, vec![0x99]);
-    assert_eq!(psko.identities[0].obfuscated_ticket_age, 0x11223344);
+    assert_eq!(psko.identities[0].obfuscated_ticket_age, 0x1122_3344);
     assert_eq!(psko.binders.len(), 1);
     assert_eq!(psko.binders[0].as_ref(), &[1, 2, 3]);
     assert_eq!(psko.get_encoding(), bytes.to_vec());
@@ -446,7 +446,7 @@ fn client_extensions_ordering() {
 #[test]
 fn test_truncated_psk_offer() {
     let ext = PresharedKeyOffer {
-        identities: vec![PresharedKeyIdentity::new(vec![3, 4, 5], 123456)],
+        identities: vec![PresharedKeyIdentity::new(vec![3, 4, 5], 123_456)],
         binders: vec![PresharedKeyBinder::from(vec![1, 2, 3])],
     };
 
@@ -708,8 +708,8 @@ fn sample_client_hello_payload() -> ClientHelloPayload {
             }),
             preshared_key_offer: Some(PresharedKeyOffer {
                 identities: vec![
-                    PresharedKeyIdentity::new(vec![3, 4, 5], 123456),
-                    PresharedKeyIdentity::new(vec![6, 7, 8], 7891011),
+                    PresharedKeyIdentity::new(vec![3, 4, 5], 123_456),
+                    PresharedKeyIdentity::new(vec![6, 7, 8], 7_891_011),
                 ],
                 binders: vec![
                     PresharedKeyBinder::from(vec![1, 2, 3]),

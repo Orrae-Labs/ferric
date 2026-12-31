@@ -2730,12 +2730,12 @@ impl DuplicateExtensionChecker {
 }
 
 const fn low_quality_integer_hash(mut x: u32) -> u32 {
-    x = x.wrapping_add(0x7ed55d16).wrapping_add(x << 12);
-    x = (x ^ 0xc761c23c) ^ (x >> 19);
-    x = x.wrapping_add(0x165667b1).wrapping_add(x << 5);
-    x = x.wrapping_add(0xd3a2646c) ^ (x << 9);
-    x = x.wrapping_add(0xfd7046c5).wrapping_add(x << 3);
-    x = (x ^ 0xb55a4f09) ^ (x >> 16);
+    x = x.wrapping_add(0x7ed5_5d16).wrapping_add(x << 12);
+    x = (x ^ 0xc761_c23c) ^ (x >> 19);
+    x = x.wrapping_add(0x1656_67b1).wrapping_add(x << 5);
+    x = x.wrapping_add(0xd3a2_646c) ^ (x << 9);
+    x = x.wrapping_add(0xfd70_46c5).wrapping_add(x << 3);
+    x = (x ^ 0xb55a_4f09) ^ (x >> 16);
     x
 }
 
