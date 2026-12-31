@@ -112,11 +112,11 @@ struct Aes256GcmAead(AeadAlgorithm);
 
 impl Tls13AeadAlgorithm for Aes256GcmAead {
     fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
-        self.0.encrypter(key, iv)
+        self.0.encrypter(&key, iv)
     }
 
     fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
-        self.0.decrypter(key, iv)
+        self.0.decrypter(&key, iv)
     }
 
     fn key_len(&self) -> usize {
@@ -132,11 +132,11 @@ struct Aes128GcmAead(AeadAlgorithm);
 
 impl Tls13AeadAlgorithm for Aes128GcmAead {
     fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
-        self.0.encrypter(key, iv)
+        self.0.encrypter(&key, iv)
     }
 
     fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
-        self.0.decrypter(key, iv)
+        self.0.decrypter(&key, iv)
     }
 
     fn key_len(&self) -> usize {
@@ -153,7 +153,7 @@ struct AeadAlgorithm(&'static aead::Algorithm);
 
 impl AeadAlgorithm {
     // using aead::TlsRecordSealingKey
-    fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
+    fn encrypter(&self, key: &AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
         // safety:
         // - the caller arranges that `key` is `key_len()` in bytes, so this unwrap is safe.
         // - this function should only be used for `Algorithm::AES_128_GCM` or `Algorithm::AES_256_GCM`
@@ -169,7 +169,7 @@ impl AeadAlgorithm {
     }
 
     // using aead::TlsRecordOpeningKey
-    fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
+    fn decrypter(&self, key: &AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
         // safety:
         // - the caller arranges that `key` is `key_len()` in bytes, so this unwrap is safe.
         // - this function should only be used for `Algorithm::AES_128_GCM` or `Algorithm::AES_256_GCM`

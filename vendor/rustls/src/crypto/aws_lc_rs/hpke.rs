@@ -254,9 +254,9 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> HpkeAwsLcRs<KEY_SIZE, KDF_SIZ
     /// [0]: https://www.rfc-editor.org/rfc/rfc9180.html#section-5.1
     fn key_schedule(
         &self,
-        shared_secret: KemSharedSecret<KDF_SIZE>,
+        shared_secret: &KemSharedSecret<KDF_SIZE>,
         info: &[u8],
-    ) -> Result<KeySchedule<KEY_SIZE>, Error> {
+    ) -> KeySchedule<KEY_SIZE> {
         // Note: we use an empty IKM for the `psk_id_hash` and `secret` labelled extractions because
         // there is no PSK ID in base mode HPKE.
 
@@ -271,23 +271,23 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> HpkeAwsLcRs<KEY_SIZE, KDF_SIZ
         .concat();
 
         let key = AeadKey(self.key_schedule_labeled_expand::<KEY_SIZE>(
-            &shared_secret,
+            shared_secret,
             &key_schedule_context,
             Label::Key,
         ));
 
         let base_nonce = self.key_schedule_labeled_expand::<NONCE_LEN>(
-            &shared_secret,
+            shared_secret,
             &key_schedule_context,
             Label::BaseNonce,
         );
 
-        Ok(KeySchedule {
+        KeySchedule {
             aead: self.aead,
             key,
             base_nonce,
             seq_num: 0,
-        })
+        }
     }
 
     fn key_schedule_labeled_expand<const L: usize>(
@@ -299,7 +299,7 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> HpkeAwsLcRs<KEY_SIZE, KDF_SIZ
         let suite_id = LabeledSuiteId::Hpke(self.suite);
         labeled_expand::<L>(
             suite_id,
-            labeled_extract_for_expand(
+            &*labeled_extract_for_expand(
                 self.hkdf,
                 suite_id,
                 Some(&shared_secret.0),
@@ -406,7 +406,7 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Sealer<KEY_SIZE, KDF_SIZE> {
         //                            default_psk, default_psk_id)
 
         let (shared_secret, enc) = suite.dh_kem.encap(pub_key)?;
-        let key_schedule = suite.key_schedule(shared_secret, info)?;
+        let key_schedule = suite.key_schedule(&shared_secret, info);
         Ok((enc, Self { key_schedule }))
     }
 
@@ -420,7 +420,7 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Sealer<KEY_SIZE, KDF_SIZE> {
         sk_e: &[u8],
     ) -> Result<(EncapsulatedSecret, Self), Error> {
         let (shared_secret, enc) = suite.dh_kem.test_only_encap(pub_key, sk_e)?;
-        let key_schedule = suite.key_schedule(shared_secret, info)?;
+        let key_schedule = suite.key_schedule(&shared_secret, info);
         Ok((enc, Self { key_schedule }))
     }
 }
@@ -476,7 +476,7 @@ impl<const KEY_SIZE: usize, const KDF_SIZE: usize> Opener<KEY_SIZE, KDF_SIZE> {
         //   return KeyScheduleR(mode_base, shared_secret, info,
         //                       default_psk, default_psk_id)
         Ok(Self {
-            key_schedule: suite.key_schedule(suite.dh_kem.decap(enc, secret_key)?, info)?,
+            key_schedule: suite.key_schedule(&suite.dh_kem.decap(enc, secret_key)?, info),
         })
     }
 }
@@ -542,7 +542,7 @@ impl<const KDF_SIZE: usize> DhKem<KDF_SIZE> {
 
         let sk_e =
             agreement::PrivateKey::generate(self.agreement_algorithm).map_err(unspecified_err)?;
-        self.encap_impl(recipient, sk_e)
+        self.encap_impl(recipient, &sk_e)
     }
 
     /// A test-only encap operation that uses a fixed `test_only_ske` instead of generating
@@ -556,13 +556,13 @@ impl<const KDF_SIZE: usize> DhKem<KDF_SIZE> {
         // For test contexts only, we accept a static sk_e as an argument.
         let sk_e = agreement::PrivateKey::from_private_key(self.agreement_algorithm, test_only_ske)
             .map_err(key_rejected_err)?;
-        self.encap_impl(recipient, sk_e)
+        self.encap_impl(recipient, &sk_e)
     }
 
     fn encap_impl(
         &self,
         recipient: &HpkePublicKey,
-        sk_e: agreement::PrivateKey,
+        sk_e: &agreement::PrivateKey,
     ) -> Result<(KemSharedSecret<KDF_SIZE>, EncapsulatedSecret), Error> {
         // def Encap(pkR):
         //   skE, pkE = GenerateKeyPair()
@@ -579,7 +579,7 @@ impl<const KDF_SIZE: usize> DhKem<KDF_SIZE> {
         let pk_r = agreement::UnparsedPublicKey::new(self.agreement_algorithm, &recipient.0);
         let kem_context = [enc.as_ref(), pk_r.bytes()].concat();
 
-        let shared_secret = agreement::agree(&sk_e, pk_r, aws_lc_rs::error::Unspecified, |dh| {
+        let shared_secret = agreement::agree(sk_e, pk_r, aws_lc_rs::error::Unspecified, |dh| {
             Ok(self.extract_and_expand(dh, &kem_context))
         })
         .map_err(unspecified_err)?;
@@ -638,7 +638,7 @@ impl<const KDF_SIZE: usize> DhKem<KDF_SIZE> {
         let suite_id = LabeledSuiteId::Kem(self.id);
         labeled_expand(
             suite_id,
-            labeled_extract_for_expand(self.hkdf, suite_id, None, Label::EaePrk, dh),
+            &*labeled_extract_for_expand(self.hkdf, suite_id, None, Label::EaePrk, dh),
             Label::SharedSecret,
             kem_context,
         )
@@ -822,7 +822,7 @@ fn labeled_extract_for_prk(
 /// [0]: https://www.rfc-editor.org/rfc/rfc9180.html#section-4
 fn labeled_expand<const L: usize>(
     suite_id: LabeledSuiteId,
-    expander: Box<dyn HkdfExpander>,
+    expander: &dyn HkdfExpander,
     label: Label,
     kem_context: &[u8],
 ) -> [u8; L] {
@@ -840,11 +840,11 @@ fn labeled_expand<const L: usize>(
         kem_context,
     ];
 
-    expand(&*expander, info)
+    expand(expander, info)
 }
 
 /// Label describes the possible labels for use with [`labeled_extract_for_expand`] and [`labeled_expand`].
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 enum Label {
     PskIdHash,
     InfoHash,

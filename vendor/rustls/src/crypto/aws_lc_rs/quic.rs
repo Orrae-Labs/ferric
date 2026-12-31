@@ -7,7 +7,7 @@ use crate::quic;
 struct HeaderProtectionKey(aead::quic::HeaderProtectionKey);
 
 impl HeaderProtectionKey {
-    pub(crate) fn new(key: AeadKey, alg: &'static aead::quic::Algorithm) -> Self {
+    pub(crate) fn new(key: &AeadKey, alg: &'static aead::quic::Algorithm) -> Self {
         Self(aead::quic::HeaderProtectionKey::new(alg, key.as_ref()).unwrap())
     }
 
@@ -100,7 +100,7 @@ struct PacketKey {
 
 impl PacketKey {
     pub(crate) fn new(
-        key: AeadKey,
+        key: &AeadKey,
         iv: Iv,
         confidentiality_limit: u64,
         integrity_limit: u64,
@@ -220,7 +220,7 @@ pub(super) struct KeyBuilder {
 impl quic::Algorithm for KeyBuilder {
     fn packet_key(&self, key: AeadKey, iv: Iv) -> Box<dyn quic::PacketKey> {
         Box::new(PacketKey::new(
-            key,
+            &key,
             iv,
             self.confidentiality_limit,
             self.integrity_limit,
@@ -229,7 +229,7 @@ impl quic::Algorithm for KeyBuilder {
     }
 
     fn header_protection_key(&self, key: AeadKey) -> Box<dyn quic::HeaderProtectionKey> {
-        Box::new(HeaderProtectionKey::new(key, self.header_alg))
+        Box::new(HeaderProtectionKey::new(&key, self.header_alg))
     }
 
     fn aead_key_len(&self) -> usize {
