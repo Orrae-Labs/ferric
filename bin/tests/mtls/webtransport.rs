@@ -433,6 +433,40 @@ fn malformed_capsules_end_the_session() {
     });
 }
 
+// Requirement: the connection of a session counts toward `limit` as long as it is there, also
+// if the backend refused the session and the client does not read why.
+#[test]
+fn a_refused_session_counts_until_its_end() {
+    let lab = Lab::new();
+    block_on(async {
+        let backend = RawBackend::start(&lab, CURRENT);
+        let identity = lab.ca.client("edge");
+        let upstream = upstream(&backend.url(), &lab.ca, &identity, "limit 1");
+        let (port, _edge) = edge(&lab, "h3_webtransport", &format!("http3_only\n{upstream}"));
+        let client = client(&lab, port).await;
+        let (refused, mut session) = tokio::join!(ask(&client), async {
+            let mut offered = backend.accept().await;
+            offered.answer("403").await;
+            offered
+        });
+        let refused = refused.unwrap();
+        assert_eq!(refused.status(), "403");
+        session.write(b"some of the reason").await;
+
+        let waiting = tokio::time::timeout(Duration::from_secs(1), backend.endpoint.accept());
+        let (answer, dialled) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(1), ask(&client)),
+            waiting
+        );
+        assert!(dialled.is_err(), "a second connection to the backend");
+        assert!(!answer.is_ok_and(|answer| answer.is_ok_and(|answer| answer.status() == "200")));
+
+        session.send.finish().unwrap();
+        drop(refused);
+        let (_tunnel, _session) = open(&client, &backend).await;
+    });
+}
+
 // Requirement: the backend decides about a session, for example by its `Origin`, and a
 // resource without support for WebTransport answers 405 (section 3.2).
 #[test]

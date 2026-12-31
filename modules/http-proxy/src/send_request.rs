@@ -787,6 +787,17 @@ impl PoolReturnInfo {
         }
     }
 
+    /// Only gives the slot back, for a connection that is not used again.
+    #[must_use]
+    pub(crate) fn of_slot(mut item: PooledConnection) -> Self {
+        let (key, limit_permit) = item.disarm();
+        Self {
+            key,
+            wrapper: None,
+            _limit_permit: limit_permit,
+        }
+    }
+
     /// Discard the pulled slot without returning the connection.
     ///
     /// Used when the response body was truncated or abandoned mid-stream:
@@ -806,7 +817,11 @@ impl Drop for PoolReturnInfo {
     /// Returns the connection to the pool of this thread, the one it came from.
     #[inline]
     fn drop(&mut self) {
-        let (Some(wrapper), Some(key)) = (self.wrapper.take(), self.key.take()) else {
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        let Some(wrapper) = self.wrapper.take() else {
+            crate::connections::discard_connection_to_pool(&key);
             return;
         };
         match wrapper.check_ready(None) {

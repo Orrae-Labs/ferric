@@ -757,6 +757,8 @@ struct InUse {
     tracked_connection: Option<Arc<()>>,
     /// The request on its connection.
     stream: Option<ResponseStream>,
+    /// Others can use the connection, which does not end with this request.
+    is_shared: bool,
 }
 
 /// Builds the client response for an ordinary (not upgraded) backend
@@ -779,6 +781,7 @@ fn build_tracked_response(
 
     let backend_url = item.key().map_or_default(|k| k.upstream.proxy_to.clone());
 
+    let mut slot = None;
     let return_after_body = if enable_keepalive && !wrapper.is_closed() {
         let multiplexable = wrapper.multiplexable();
         let pool_return_info = PoolReturnInfo::from_item(item, wrapper);
@@ -791,8 +794,8 @@ fn build_tracked_response(
             Some(pool_return_info)
         }
     } else {
-        // Gives the slot back without a connection.
-        drop(item);
+        // A connection of its own counts until the body ends, and with it the connection.
+        slot = (!in_use.is_shared).then(|| PoolReturnInfo::of_slot(item));
         None
     };
 
@@ -828,7 +831,7 @@ fn build_tracked_response(
         in_use.tracked_connection,
         in_use.stream,
         Some(truncated_tracker),
-        return_after_body,
+        return_after_body.or(slot),
     );
 
     remove_response_connection_fields(parts.status, &mut parts.headers);
@@ -878,7 +881,8 @@ async fn send_via_wrapper(
     enable_keepalive: bool,
     metrics: &mut ProxyMetrics,
 ) -> Result<ferric_http::HttpResponse, ProxyError> {
-    let enable_keepalive = enable_keepalive && !share_early(&item, &wrapper);
+    let is_shared = enable_keepalive && share_early(&item, &wrapper);
+    let enable_keepalive = enable_keepalive && !is_shared;
     let extended_connect = wrapper.extended_connect();
     let is_tunnel = extended_connect
         && ctx.req.as_ref().is_some_and(|request| {
@@ -934,6 +938,7 @@ async fn send_via_wrapper(
     let in_use = InUse {
         tracked_connection,
         stream,
+        is_shared,
     };
 
     let status = response.status();
