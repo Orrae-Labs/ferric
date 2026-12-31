@@ -363,7 +363,7 @@ impl CompressionCache {
     ) -> Result<Arc<CompressionCacheEntry>, CompressionFailed> {
         let algorithm = compressor.algorithm();
         let encoding = original.get_encoding();
-        let uncompressed_len = encoding.len() as u32;
+        let uncompressed_len = u32::try_from(encoding.len()).map_err(|_| CompressionFailed)?;
         let compressed = compressor.compress(encoding, CompressionLevel::Interactive)?;
 
         // this `CompressionCacheEntry` in fact never makes it into the cache, so
@@ -408,7 +408,7 @@ impl CompressionCacheInner {
         drop(cache);
 
         // do compression:
-        let uncompressed_len = encoding.len() as u32;
+        let uncompressed_len = u32::try_from(encoding.len()).map_err(|_| CompressionFailed)?;
         let compressed = compressor.compress(encoding.clone(), CompressionLevel::Amortized)?;
         let new_entry = Arc::new(CompressionCacheEntry {
             algorithm,

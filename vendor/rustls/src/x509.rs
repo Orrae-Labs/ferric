@@ -12,32 +12,32 @@ pub(crate) fn wrap_in_bit_string(bytes: &[u8]) -> Vec<u8> {
 
 fn asn1_wrap(tag: u8, bytes_a: &[u8], bytes_b: &[u8]) -> Vec<u8> {
     let len = bytes_a.len() + bytes_b.len();
+    let size = len.to_be_bytes();
+    let mut ret = Vec::with_capacity(2 + size.len() + len);
+    ret.push(tag);
 
-    if len <= 0x7f {
+    if let Ok(short @ 0..=0x7f) = u8::try_from(len) {
         // Short form
-        let mut ret = Vec::with_capacity(2 + len);
-        ret.push(tag);
-        ret.push(len as u8);
-        ret.extend_from_slice(bytes_a);
-        ret.extend_from_slice(bytes_b);
-        ret
+        ret.push(short);
     } else {
-        // Long form
-        let size = len.to_be_bytes();
-        let leading_zero_bytes = size.iter().position(|&x| x != 0).unwrap_or(size.len());
-        assert!(leading_zero_bytes < size.len());
-        let encoded_bytes = size.len() - leading_zero_bytes;
-
-        let mut ret = Vec::with_capacity(2 + encoded_bytes + len);
-        ret.push(tag);
-
-        ret.push(0x80 + encoded_bytes as u8);
-        ret.extend_from_slice(&size[leading_zero_bytes..]);
-
-        ret.extend_from_slice(bytes_a);
-        ret.extend_from_slice(bytes_b);
-        ret
+        // Long form: the number of length bytes, then the length without
+        // leading zeros.
+        let mut digits = size.as_slice();
+        while let [0, rest @ ..] = digits {
+            digits = rest;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "there are at most `size_of::<usize>()` length bytes"
+        )]
+        let count = digits.len() as u8;
+        ret.push(0x80 + count);
+        ret.extend_from_slice(digits);
     }
+
+    ret.extend_from_slice(bytes_a);
+    ret.extend_from_slice(bytes_b);
+    ret
 }
 
 const DER_SEQUENCE_TAG: u8 = 0x30;

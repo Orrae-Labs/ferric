@@ -46,7 +46,7 @@ mod tests {
 
     #[test]
     fn debug() {
-        let vec: Vec<_> = (0..0x100).map(|b| b as u8).collect();
+        let vec: Vec<u8> = (0..=u8::MAX).collect();
 
         let expected = "b\"\
             \\0\\x01\\x02\\x03\\x04\\x05\\x06\\x07\
