@@ -505,6 +505,14 @@ pub(super) fn process_client_cert_type_extension(
     )
 }
 
+/// Why a server that selected `version`, which is not TLS 1.3, is refused.
+fn refused_version(version: ProtocolVersion) -> PeerIncompatible {
+    match version {
+        ProtocolVersion::TLSv1_2 => PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
+        _ => PeerIncompatible::ServerDoesNotSupportTls12Or13,
+    }
+}
+
 impl State<ClientConnectionData> for ExpectServerHello {
     fn handle<'m>(
         mut self: Box<Self>,
@@ -518,30 +526,34 @@ impl State<ClientConnectionData> for ExpectServerHello {
             require_handshake_msg!(m, HandshakeType::ServerHello, HandshakePayload::ServerHello)?;
         trace!("We got ServerHello {server_hello:#?}");
 
-        use crate::ProtocolVersion::{TLSv1_2, TLSv1_3};
         let config = &self.input.config;
 
-        let server_version = if server_hello.legacy_version == TLSv1_2 {
-            server_hello
-                .selected_version
-                .unwrap_or(server_hello.legacy_version)
-        } else {
-            server_hello.legacy_version
-        };
-
-        match server_version {
-            TLSv1_3 => {}
-            // RFC 8446 section 4.2.1: a version we did not offer is refused.  That makes it
-            // unnecessary to look for the downgrade sentinels of section 4.1.3 in the random.
-            _ => {
-                let reason = match server_version {
-                    TLSv1_2 => PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
-                    _ => PeerIncompatible::ServerDoesNotSupportTls12Or13,
-                };
-                return Err(cx
-                    .common
-                    .send_fatal_alert(AlertDescription::ProtocolVersion, reason));
+        // A version we did not offer is refused.  That makes it unnecessary to look for the
+        // downgrade sentinels of RFC 8446 section 4.1.3 in the random.
+        match server_hello.selected_version {
+            // RFC 8446 section 4.2.1: with this extension, the client ignores `legacy_version`.
+            Some(ProtocolVersion::TLSv1_3) => {}
+            Some(version) => {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::IllegalParameter,
+                    refused_version(version),
+                ));
             }
+            // RFC 8446 section 4.2.1: a server that selects TLS 1.3 sends the extension.
+            None => {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::ProtocolVersion,
+                    refused_version(server_hello.legacy_version),
+                ));
+            }
+        }
+
+        // RFC 8446 section 4.1.3: the server echoes the session ID of the ClientHello.
+        if server_hello.session_id != self.input.session_id {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::IllegalParameter,
+                PeerMisbehaved::ServerHelloWithWrongSessionId,
+            ));
         }
 
         if server_hello.compression_method != Compression::Null {
@@ -564,7 +576,7 @@ impl State<ClientConnectionData> for ExpectServerHello {
             ));
         }
 
-        cx.common.negotiated_version = Some(TLSv1_3);
+        cx.common.negotiated_version = Some(ProtocolVersion::TLSv1_3);
 
         let Some(Some(suite)) = self
             .input
@@ -574,7 +586,7 @@ impl State<ClientConnectionData> for ExpectServerHello {
             .then(|| config.find_cipher_suite(server_hello.cipher_suite, cx.common.protocol))
         else {
             return Err(cx.common.send_fatal_alert(
-                AlertDescription::HandshakeFailure,
+                AlertDescription::IllegalParameter,
                 PeerMisbehaved::SelectedUnofferedCipherSuite,
             ));
         };

@@ -26,6 +26,7 @@ mod tests {
     use crate::crypto::tls13::OkmBlock;
     use crate::enums::CertificateType;
     use crate::msgs::ccs::ChangeCipherSpecPayload;
+    use crate::msgs::codec::Codec;
     use crate::msgs::handshake::{HelloRetryRequestExtensions, KeyShareEntry, ServerExtensions};
     use crate::msgs::message::PlainMessage;
     use crate::pki_types::pem::PemObject;
@@ -35,104 +36,198 @@ mod tests {
     use crate::verify::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use crate::{DigitallySignedStruct, DistinguishedName, KeyLog, version};
 
+    /// The answer of a TLS 1.3 server to the record `client_hello`.
+    fn server_hello(client_hello: &[u8]) -> ServerHelloPayload {
+        // after the headers of the record and the message, the version and the random
+        let session_id = SessionId::read(&mut Reader::init(&client_hello[43..])).unwrap();
+        ServerHelloPayload {
+            random: Random([0; 32]),
+            compression_method: Compression::Null,
+            cipher_suite: CipherSuite::TLS13_AES_128_GCM_SHA256,
+            legacy_version: ProtocolVersion::TLSv1_2,
+            session_id,
+            extensions: Box::new(ServerExtensions {
+                key_share: Some(KeyShareEntry {
+                    group: NamedGroup::X25519,
+                    payload: PayloadU16::new(vec![0xaa; 32]),
+                }),
+                selected_version: Some(ProtocolVersion::TLSv1_3),
+                ..ServerExtensions::default()
+            }),
+        }
+    }
+
+    /// RFC 8446 section 4.2.1: the version of the "supported_versions" extension counts, and
+    /// `legacy_version` is ignored then.
+    #[test]
+    fn client_accepts_a_server_that_selects_tls13() {
+        for legacy_version in [ProtocolVersion::TLSv1_2, ProtocolVersion::TLSv1_1] {
+            let (result, sent) =
+                answer_to_server_hello(|hello| hello.legacy_version = legacy_version);
+            assert_eq!(result, Ok(()));
+            assert_ne!(sent.first(), Some(&u8::from(ContentType::Alert)));
+        }
+    }
+
     /// RFC 8446 section 4.1.2 and 4.2.1: the client sends a "protocol_version" alert if the
-    /// server selects a version that was not offered.  The random does not matter, so a
-    /// server that asserts a downgrade (section 4.1.3) is refused alike.
+    /// server negotiates an older version, and an "illegal_parameter" alert if it does so in
+    /// the "supported_versions" extension.  The random does not matter, so a server that
+    /// asserts a downgrade (section 4.1.3) is refused alike.
     #[test]
     fn client_refuses_servers_that_do_not_select_tls13() {
-        // control: the same server hello with TLS 1.3 is accepted.
-        let (result, sent) = answer_to_server_hello(
-            ProtocolVersion::TLSv1_2,
-            Some(ProtocolVersion::TLSv1_3),
-            [0; 32],
-        );
-        assert_eq!(result, Ok(()));
-        assert_ne!(sent.first(), Some(&u8::from(ContentType::Alert)));
+        use AlertDescription::{IllegalParameter, ProtocolVersion as VersionAlert};
+        use PeerIncompatible::{
+            ServerDoesNotSupportTls12Or13, ServerTlsVersionIsDisabledByOurConfig,
+        };
+        use ProtocolVersion::{TLSv1_1, TLSv1_2, TLSv1_3};
 
         let mut tls12_sentinel = [0; 32];
         tls12_sentinel[24..].copy_from_slice(b"DOWNGRD\x01");
 
-        for (legacy_version, selected_version, random, reason) in [
+        for (legacy_version, selected_version, random, reason, alert) in [
             (
-                ProtocolVersion::TLSv1_2,
+                TLSv1_2,
                 None,
                 [0; 32],
-                PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
+                ServerTlsVersionIsDisabledByOurConfig,
+                VersionAlert,
             ),
             (
-                ProtocolVersion::TLSv1_2,
+                TLSv1_2,
                 None,
                 tls12_sentinel,
-                PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
+                ServerTlsVersionIsDisabledByOurConfig,
+                VersionAlert,
             ),
             (
-                ProtocolVersion::TLSv1_2,
-                Some(ProtocolVersion::TLSv1_2),
-                [0; 32],
-                PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig,
-            ),
-            (
-                ProtocolVersion::TLSv1_1,
+                TLSv1_1,
                 None,
                 [0; 32],
-                PeerIncompatible::ServerDoesNotSupportTls12Or13,
+                ServerDoesNotSupportTls12Or13,
+                VersionAlert,
+            ),
+            (
+                TLSv1_3,
+                None,
+                [0; 32],
+                ServerDoesNotSupportTls12Or13,
+                VersionAlert,
+            ),
+            (
+                TLSv1_2,
+                Some(TLSv1_2),
+                [0; 32],
+                ServerTlsVersionIsDisabledByOurConfig,
+                IllegalParameter,
             ),
         ] {
-            let (result, sent) = answer_to_server_hello(legacy_version, selected_version, random);
+            let (result, sent) = answer_to_server_hello(|hello| {
+                hello.legacy_version = legacy_version;
+                hello.extensions.selected_version = selected_version;
+                hello.random = Random(random);
+            });
             assert_eq!(result, Err(reason.into()));
-            assert_eq!(
-                sent,
-                [
-                    u8::from(ContentType::Alert),
-                    0x03,
-                    0x03,
-                    0x00,
-                    0x02,
-                    u8::from(AlertLevel::Fatal),
-                    u8::from(AlertDescription::ProtocolVersion),
-                ]
-            );
+            assert_eq!(sent, fatal_alert(alert));
         }
     }
 
-    /// The outcome of a `ServerHello`, and the bytes the client sends in reply.
+    /// RFC 8446 section 4.1.3: a session ID that is not that of the ClientHello, and a cipher
+    /// suite that was not offered, end the handshake with "illegal_parameter".
+    #[test]
+    fn client_refuses_a_server_hello_that_does_not_fit_its_hello() {
+        let other_session_id = SessionId::read(&mut Reader::init(
+            &[[32; 1].as_slice(), &[0x55; 32]].concat(),
+        ))
+        .unwrap();
+        for session_id in [SessionId::empty(), other_session_id] {
+            let (result, sent) = answer_to_server_hello(|hello| hello.session_id = session_id);
+            assert_eq!(
+                result,
+                Err(PeerMisbehaved::ServerHelloWithWrongSessionId.into())
+            );
+            assert_eq!(sent, fatal_alert(AlertDescription::IllegalParameter));
+        }
+
+        let (result, sent) = answer_to_server_hello(|hello| {
+            hello.cipher_suite = CipherSuite::TLS13_AES_128_CCM_SHA256;
+        });
+        assert_eq!(
+            result,
+            Err(PeerMisbehaved::SelectedUnofferedCipherSuite.into())
+        );
+        assert_eq!(sent, fatal_alert(AlertDescription::IllegalParameter));
+    }
+
+    /// RFC 8446 section 4.2: an extension of the ClientHello that has no place in a ServerHello
+    /// ends the handshake, also one that no message of a server has.
+    #[test]
+    fn client_refuses_an_extension_that_is_not_for_a_server_hello() {
+        let mut conn = connection();
+        let mut client_hello = Vec::new();
+        conn.write_tls(&mut client_hello).unwrap();
+        let mut answer = server_hello_record(server_hello(&client_hello));
+        // an empty "signature_algorithms", in the lengths of the record, message and extensions
+        answer.extend([0x00, 0x0d, 0x00, 0x00]);
+        let session_id_len = usize::from(answer[43]);
+        for length_at in [3, 7, 44 + session_id_len + 3] {
+            let length = u16::from_be_bytes([answer[length_at], answer[length_at + 1]]) + 4;
+            answer[length_at..length_at + 2].copy_from_slice(&length.to_be_bytes());
+        }
+
+        let (result, sent) = receive(&mut conn, &answer);
+        assert_eq!(
+            result,
+            Err(PeerMisbehaved::UnexpectedCleartextExtension.into())
+        );
+        assert_eq!(sent, fatal_alert(AlertDescription::UnsupportedExtension));
+    }
+
+    fn fatal_alert(alert: AlertDescription) -> [u8; 7] {
+        [
+            u8::from(ContentType::Alert),
+            0x03,
+            0x03,
+            0x00,
+            0x02,
+            u8::from(AlertLevel::Fatal),
+            u8::from(alert),
+        ]
+    }
+
+    /// The outcome of a `ServerHello` that `change` changed, and the bytes the client sends in
+    /// reply.
     fn answer_to_server_hello(
-        legacy_version: ProtocolVersion,
-        selected_version: Option<ProtocolVersion>,
-        random: [u8; 32],
+        change: impl FnOnce(&mut ServerHelloPayload),
     ) -> (Result<(), Error>, Vec<u8>) {
+        let mut conn = connection();
+        let mut client_hello = Vec::new();
+        conn.write_tls(&mut client_hello).unwrap();
+        let mut hello = server_hello(&client_hello);
+        change(&mut hello);
+        receive(&mut conn, &server_hello_record(hello))
+    }
+
+    fn connection() -> ClientConnection {
         let config = ClientConfig::builder_with_provider(x25519_provider().into())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots())
             .with_no_client_auth();
-        let mut conn =
-            ClientConnection::new(config.into(), ServerName::try_from("localhost").unwrap())
-                .unwrap();
-        conn.write_tls(&mut Vec::new()).unwrap();
+        ClientConnection::new(config.into(), ServerName::try_from("localhost").unwrap()).unwrap()
+    }
 
-        let server_hello = Message {
+    fn server_hello_record(hello: ServerHelloPayload) -> Vec<u8> {
+        Message {
             version: ProtocolVersion::TLSv1_2,
             payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ServerHello(ServerHelloPayload {
-                    random: Random(random),
-                    compression_method: Compression::Null,
-                    cipher_suite: CipherSuite::TLS13_AES_128_GCM_SHA256,
-                    legacy_version,
-                    session_id: SessionId::empty(),
-                    extensions: Box::new(ServerExtensions {
-                        key_share: Some(KeyShareEntry {
-                            group: NamedGroup::X25519,
-                            payload: PayloadU16::new(vec![0xaa; 32]),
-                        }),
-                        selected_version,
-                        ..ServerExtensions::default()
-                    }),
-                }),
+                HandshakePayload::ServerHello(hello),
             )),
-        };
-        conn.read_tls(&mut server_hello.into_wire_bytes().as_slice())
-            .unwrap();
+        }
+        .into_wire_bytes()
+    }
+
+    fn receive(conn: &mut ClientConnection, record: &[u8]) -> (Result<(), Error>, Vec<u8>) {
+        conn.read_tls(&mut &record[..]).unwrap();
         let result = conn.process_new_packets().map(|_| ());
 
         let mut sent = Vec::new();
@@ -306,20 +401,7 @@ mod tests {
         let sh = Message {
             version: ProtocolVersion::TLSv1_3,
             payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ServerHello(ServerHelloPayload {
-                    random: Random([0; 32]),
-                    compression_method: Compression::Null,
-                    cipher_suite: CipherSuite::TLS13_AES_128_GCM_SHA256,
-                    legacy_version: ProtocolVersion::TLSv1_3,
-                    session_id: SessionId::empty(),
-                    extensions: Box::new(ServerExtensions {
-                        key_share: Some(KeyShareEntry {
-                            group: NamedGroup::X25519,
-                            payload: PayloadU16::new(vec![0xaa; 32]),
-                        }),
-                        ..ServerExtensions::default()
-                    }),
-                }),
+                HandshakePayload::ServerHello(server_hello(&sent)),
             )),
         };
         conn.read_tls(&mut sh.into_wire_bytes().as_slice()).unwrap();
@@ -358,20 +440,7 @@ mod tests {
         let sh = Message {
             version: ProtocolVersion::TLSv1_3,
             payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ServerHello(ServerHelloPayload {
-                    random: Random([0; 32]),
-                    compression_method: Compression::Null,
-                    cipher_suite: CipherSuite::TLS13_AES_128_GCM_SHA256,
-                    legacy_version: ProtocolVersion::TLSv1_3,
-                    session_id: SessionId::empty(),
-                    extensions: Box::new(ServerExtensions {
-                        key_share: Some(KeyShareEntry {
-                            group: NamedGroup::X25519,
-                            payload: PayloadU16::new(vec![0xaa; 32]),
-                        }),
-                        ..ServerExtensions::default()
-                    }),
-                }),
+                HandshakePayload::ServerHello(server_hello(&sent)),
             )),
         };
         conn.read_tls(&mut sh.into_wire_bytes().as_slice()).unwrap();

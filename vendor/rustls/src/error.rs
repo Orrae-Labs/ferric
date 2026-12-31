@@ -272,6 +272,7 @@ pub enum PeerMisbehaved {
     SelectedUnofferedCipherSuite,
     SelectedUnofferedCompression,
     SelectedUnofferedPsk,
+    ServerHelloWithWrongSessionId,
     ServerNameDifferedOnRetry,
     ServerNameMustContainOneHostName,
     SignedHandshakeWithUnadvertisedSigScheme,
