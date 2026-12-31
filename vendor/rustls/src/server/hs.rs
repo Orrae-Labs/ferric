@@ -343,13 +343,12 @@ impl ExpectClientHello {
             suite: before_retry,
             ..
         }) = self.previous_hello
+            && before_retry != suite.suite()
         {
-            if before_retry != suite.suite() {
-                return Err(cx.common.send_fatal_alert(
-                    AlertDescription::IllegalParameter,
-                    PeerMisbehaved::CipherSuiteDifferedOnRetry,
-                ));
-            }
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::IllegalParameter,
+                PeerMisbehaved::CipherSuiteDifferedOnRetry,
+            ));
         }
 
         debug!("decided upon suite {suite:?}");

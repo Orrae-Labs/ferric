@@ -231,10 +231,10 @@ impl CryptoProvider {
         for cs in &self.cipher_suites {
             let SupportedCipherSuite::Tls13(cs) = cs;
 
-            if cs.common.suite == CipherSuite::TLS13_AES_128_GCM_SHA256 {
-                if let Some(quic_suite) = cs.quic_suite() {
-                    return Ok(quic_suite);
-                }
+            if cs.common.suite == CipherSuite::TLS13_AES_128_GCM_SHA256
+                && let Some(quic_suite) = cs.quic_suite()
+            {
+                return Ok(quic_suite);
             }
         }
 

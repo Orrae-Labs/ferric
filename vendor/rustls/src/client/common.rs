@@ -102,16 +102,16 @@ impl ClientAuthDetails {
             .map(std::convert::AsRef::as_ref)
             .collect::<Vec<&[u8]>>();
 
-        if let Some(certkey) = resolver.resolve(&acceptable_issuers, sigschemes) {
-            if let Some(signer) = certkey.key.choose_scheme(sigschemes) {
-                debug!("Attempting client auth");
-                return Self::Verify {
-                    certkey,
-                    signer,
-                    auth_context_tls13,
-                    compressor,
-                };
-            }
+        if let Some(certkey) = resolver.resolve(&acceptable_issuers, sigschemes)
+            && let Some(signer) = certkey.key.choose_scheme(sigschemes)
+        {
+            debug!("Attempting client auth");
+            return Self::Verify {
+                certkey,
+                signer,
+                auth_context_tls13,
+                compressor,
+            };
         }
 
         debug!("Client auth requested but no cert/sigscheme available");

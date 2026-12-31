@@ -237,10 +237,10 @@ fn emit_client_hello_for_retry(
     // If this is a second client hello we're constructing in response to an HRR, and
     // we've rejected ECH or sent GREASE ECH, then we need to carry forward the
     // exact same ECH extension we used in the first hello.
-    if matches!(cx.data.ech_status, EchStatus::Rejected | EchStatus::Grease) & retryreq.is_some() {
-        if let Some(prev_ech_ext) = input.prev_ech_ext.take() {
-            exts.encrypted_client_hello = Some(prev_ech_ext);
-        }
+    if matches!(cx.data.ech_status, EchStatus::Rejected | EchStatus::Grease) & retryreq.is_some()
+        && let Some(prev_ech_ext) = input.prev_ech_ext.take()
+    {
+        exts.encrypted_client_hello = Some(prev_ech_ext);
     }
 
     // Do we have a SessionID or ticket cached for this host?
@@ -451,13 +451,14 @@ pub(super) fn process_alpn_protocol(
 ) -> Result<(), Error> {
     common.alpn_protocol = selected.map(ToOwned::to_owned);
 
-    if let Some(alpn_protocol) = &common.alpn_protocol {
-        if check_selected_offered && !offered_protocols.contains(alpn_protocol) {
-            return Err(common.send_fatal_alert(
-                AlertDescription::IllegalParameter,
-                PeerMisbehaved::SelectedUnofferedApplicationProtocol,
-            ));
-        }
+    if let Some(alpn_protocol) = &common.alpn_protocol
+        && check_selected_offered
+        && !offered_protocols.contains(alpn_protocol)
+    {
+        return Err(common.send_fatal_alert(
+            AlertDescription::IllegalParameter,
+            PeerMisbehaved::SelectedUnofferedApplicationProtocol,
+        ));
     }
 
     // RFC 9001 says: "While ALPN only specifies that servers use this alert, QUIC clients MUST
@@ -661,27 +662,27 @@ impl ExpectServerHelloOrHelloRetryRequest {
         // retry of a group we already sent.
         let config = &self.next.input.config;
 
-        if let (None, Some(req_group)) = (&hrr.cookie, hrr.key_share) {
-            if self.next.key_shares.offers(req_group) {
-                return Err({
-                    cx.common.send_fatal_alert(
-                        AlertDescription::IllegalParameter,
-                        PeerMisbehaved::IllegalHelloRetryRequestWithOfferedGroup,
-                    )
-                });
-            }
+        if let (None, Some(req_group)) = (&hrr.cookie, hrr.key_share)
+            && self.next.key_shares.offers(req_group)
+        {
+            return Err({
+                cx.common.send_fatal_alert(
+                    AlertDescription::IllegalParameter,
+                    PeerMisbehaved::IllegalHelloRetryRequestWithOfferedGroup,
+                )
+            });
         }
 
         // Or has an empty cookie.
-        if let Some(cookie) = &hrr.cookie {
-            if cookie.0.is_empty() {
-                return Err({
-                    cx.common.send_fatal_alert(
-                        AlertDescription::IllegalParameter,
-                        PeerMisbehaved::IllegalHelloRetryRequestWithEmptyCookie,
-                    )
-                });
-            }
+        if let Some(cookie) = &hrr.cookie
+            && cookie.0.is_empty()
+        {
+            return Err({
+                cx.common.send_fatal_alert(
+                    AlertDescription::IllegalParameter,
+                    PeerMisbehaved::IllegalHelloRetryRequestWithEmptyCookie,
+                )
+            });
         }
 
         // Or asks us to change nothing.

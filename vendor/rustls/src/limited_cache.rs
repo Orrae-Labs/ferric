@@ -42,10 +42,11 @@ where
             }
         };
 
-        if inserted_new_item && self.oldest.len() > self.max {
-            if let Some(oldest_key) = self.oldest.pop_front() {
-                self.map.remove(&oldest_key);
-            }
+        if inserted_new_item
+            && self.oldest.len() > self.max
+            && let Some(oldest_key) = self.oldest.pop_front()
+        {
+            self.map.remove(&oldest_key);
         }
     }
 
@@ -86,10 +87,11 @@ where
             }
         };
 
-        if inserted_new_item && self.oldest.len() > self.max {
-            if let Some(oldest_key) = self.oldest.pop_front() {
-                self.map.remove(&oldest_key);
-            }
+        if inserted_new_item
+            && self.oldest.len() > self.max
+            && let Some(oldest_key) = self.oldest.pop_front()
+        {
+            self.map.remove(&oldest_key);
         }
     }
 

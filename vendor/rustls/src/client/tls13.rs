@@ -332,10 +332,10 @@ impl KeyShares {
                 return Some((share.group, KeyExchangeChoice::Whole(share.kx)));
             }
 
-            if let Some(component) = share.component {
-                if component.name() == name {
-                    return Some((component, KeyExchangeChoice::Component(share.kx)));
-                }
+            if let Some(component) = share.component
+                && component.name() == name
+            {
+                return Some((component, KeyExchangeChoice::Component(share.kx)));
             }
         }
 
@@ -402,20 +402,19 @@ pub(super) fn fill_in_psk_binder(
     let key_schedule = KeyScheduleEarly::new(suite, resuming.secret());
     let real_binder = key_schedule.resumption_psk_binder_key_and_sign_verify_data(&handshake_hash);
 
-    if let HandshakePayload::ClientHello(ch) = &mut hmp.0 {
-        if let Some(PresharedKeyOffer {
+    if let HandshakePayload::ClientHello(ch) = &mut hmp.0
+        && let Some(PresharedKeyOffer {
             binders,
             identities,
         }) = &mut ch.preshared_key_offer
-        {
-            // the caller of this function must have set up the desired identity, and a
-            // matching (dummy) binder; or else the binder we compute here will be incorrect.
-            // See `prepare_resumption()`.
-            debug_assert_eq!(identities.len(), 1);
-            debug_assert_eq!(binders.len(), 1);
-            debug_assert_eq!(binders[0].as_ref().len(), real_binder.as_ref().len());
-            binders[0] = PresharedKeyBinder::from(real_binder.as_ref().to_vec());
-        }
+    {
+        // the caller of this function must have set up the desired identity, and a
+        // matching (dummy) binder; or else the binder we compute here will be incorrect.
+        // See `prepare_resumption()`.
+        debug_assert_eq!(identities.len(), 1);
+        debug_assert_eq!(binders.len(), 1);
+        debug_assert_eq!(binders[0].as_ref().len(), real_binder.as_ref().len());
+        binders[0] = PresharedKeyBinder::from(real_binder.as_ref().to_vec());
     }
 
     key_schedule
@@ -1551,10 +1550,10 @@ impl ExpectTraffic {
 
         if cx.common.is_quic() {
             // RFC 9001 section 4.6.1: the only valid `max_early_data_size` is 0xffffffff.
-            if let Some(sz) = nst.extensions.max_early_data_size {
-                if sz != 0xffff_ffff {
-                    return Err(PeerMisbehaved::InvalidMaxEarlyDataSize.into());
-                }
+            if let Some(sz) = nst.extensions.max_early_data_size
+                && sz != 0xffff_ffff
+            {
+                return Err(PeerMisbehaved::InvalidMaxEarlyDataSize.into());
             }
 
             if let Some(quic_params) = &cx.common.quic.params {

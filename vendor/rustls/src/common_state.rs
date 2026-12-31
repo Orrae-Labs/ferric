@@ -268,16 +268,16 @@ impl CommonState {
 
         // Check the record limit for the last fragment before encrypting any of them, so
         // that a write crossing the limit is not sent in part.
-        if let Some(last) = (iter.len() as u64).checked_sub(1) {
-            if !self.check_pre_encrypt_action(last) {
-                // RefreshOrClose sets `write_failed`; the Refuse action does
-                // not, and preserves the historical silent drop.
-                return if self.write_failed {
-                    Err(Error::EncryptError)
-                } else {
-                    Ok(len)
-                };
-            }
+        if let Some(last) = (iter.len() as u64).checked_sub(1)
+            && !self.check_pre_encrypt_action(last)
+        {
+            // RefreshOrClose sets `write_failed`; the Refuse action does
+            // not, and preserves the historical silent drop.
+            return if self.write_failed {
+                Err(Error::EncryptError)
+            } else {
+                Ok(len)
+            };
         }
 
         let mut sent = 0;
