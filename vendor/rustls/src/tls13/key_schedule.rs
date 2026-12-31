@@ -238,13 +238,10 @@ impl KeyScheduleHandshakeStart {
         );
 
         if common.is_quic() {
-            common.quic.hs_secrets = Some(quic::Secrets::new(
+            common.quic.hs_secrets = Some(self.ks.quic_secrets(
                 client_secret.clone(),
                 server_secret.clone(),
-                self.ks.suite,
-                self.ks.suite.quic.unwrap(),
-                common.side,
-                common.quic.version,
+                common,
             ));
         }
 
@@ -309,13 +306,10 @@ impl KeyScheduleHandshake {
         before_finished.ks.set_encrypter(server_secret, common);
 
         if common.is_quic() {
-            common.quic.traffic_secrets = Some(quic::Secrets::new(
+            common.quic.traffic_secrets = Some(before_finished.ks.quic_secrets(
                 before_finished.current_client_traffic_secret.clone(),
                 server_secret.clone(),
-                before_finished.ks.suite,
-                before_finished.ks.suite.quic.unwrap(),
-                common.side,
-                common.quic.version,
+                common,
             ));
         }
 
@@ -441,13 +435,10 @@ impl KeyScheduleClientBeforeFinished {
         next.ks.set_encrypter(client_secret, common);
 
         if common.is_quic() {
-            common.quic.traffic_secrets = Some(quic::Secrets::new(
+            common.quic.traffic_secrets = Some(next.ks.quic_secrets(
                 client_secret.clone(),
                 server_secret.clone(),
-                next.ks.suite,
-                next.ks.suite.quic.unwrap(),
-                common.side,
-                common.quic.version,
+                common,
             ));
         }
 
@@ -694,6 +685,27 @@ impl KeyScheduleSuite {
         let key = derive_traffic_key(expander.as_ref(), self.suite.aead_alg);
         let iv = derive_traffic_iv(expander.as_ref());
         self.suite.aead_alg.decrypter(key, iv)
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "a QUIC connection only selects suites that pass `usable_for_protocol`, which requires `quic`"
+    )]
+    fn quic_secrets(
+        self,
+        client: OkmBlock,
+        server: OkmBlock,
+        common: &CommonState,
+    ) -> quic::Secrets {
+        let algorithm = self.suite.quic.expect("suite without QUIC support");
+        quic::Secrets::new(
+            client,
+            server,
+            self.suite,
+            algorithm,
+            common.side,
+            common.quic.version,
+        )
     }
 
     /// Sign the finished message consisting of `hs_hash` using a current
