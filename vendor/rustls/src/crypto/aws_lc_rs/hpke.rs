@@ -831,6 +831,10 @@ fn labeled_expand<const L: usize>(
     //                         label, info)
     //   return Expand(prk, labeled_info, L)
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "`L` is a key, nonce or hash length, at most 64"
+    )]
     let output_len = u16::to_be_bytes(L as u16);
     let info = &[
         &output_len[..],

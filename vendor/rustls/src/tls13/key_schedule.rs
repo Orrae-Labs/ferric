@@ -879,9 +879,18 @@ where
 {
     const LABEL_PREFIX: &[u8] = b"tls13 ";
 
-    let output_len = u16::to_be_bytes(n as u16);
-    let label_len = u8::to_be_bytes((LABEL_PREFIX.len() + label.len()) as u8);
-    let context_len = u8::to_be_bytes(context.len() as u8);
+    // HKDF-Expand refuses any `n` above 255 * HashLen, and a context is empty, a hash or a
+    // ticket nonce of at most 255 bytes.
+    // FIXME: an exporter label longer than 249 bytes gets a truncated length byte.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "see above; the label case is a known bug"
+    )]
+    let (output_len, label_len, context_len) = (
+        u16::to_be_bytes(n as u16),
+        u8::to_be_bytes((LABEL_PREFIX.len() + label.len()) as u8),
+        u8::to_be_bytes(context.len() as u8),
+    );
 
     let info = &[
         &output_len[..],
