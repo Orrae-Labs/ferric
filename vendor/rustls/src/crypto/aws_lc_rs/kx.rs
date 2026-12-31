@@ -2,6 +2,7 @@ use core::fmt;
 
 use aws_lc_rs::agreement;
 use aws_lc_rs::rand::SystemRandom;
+
 use crate::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
 use crate::error::{Error, PeerMisbehaved};
 use crate::msgs::enums::NamedGroup;
@@ -39,9 +40,7 @@ impl SupportedKxGroup for KxGroup {
         let priv_key = agreement::EphemeralPrivateKey::generate(self.agreement_algorithm, &rng)
             .map_err(|_| GetRandomFailed)?;
 
-        let pub_key = priv_key
-            .compute_public_key()
-            .map_err(|_| GetRandomFailed)?;
+        let pub_key = priv_key.compute_public_key().map_err(|_| GetRandomFailed)?;
 
         Ok(Box::new(KeyExchange {
             name: self.name,
@@ -149,4 +148,3 @@ mod tests {
         assert_eq!("X25519", format!("{:?}", super::X25519));
     }
 }
-

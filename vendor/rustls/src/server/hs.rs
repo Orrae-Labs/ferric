@@ -1,28 +1,27 @@
+use std::sync::Arc;
+
+use log::{debug, trace};
 use pki_types::DnsName;
 
 use super::server_conn::ServerConnectionData;
+use crate::SupportedCipherSuite;
 use crate::common_state::{KxState, Protocol, State};
 use crate::conn::ConnectionRandoms;
 use crate::crypto::SupportedKxGroup;
 use crate::enums::{
-    AlertDescription, CertificateType, CipherSuite, HandshakeType, ProtocolVersion,
-    SignatureScheme,
+    AlertDescription, CertificateType, CipherSuite, HandshakeType, ProtocolVersion, SignatureScheme,
 };
 use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::{HandshakeHash, HandshakeHashBuffer};
-use log::{debug, trace};
 use crate::msgs::enums::{Compression, ExtensionType, NamedGroup};
 use crate::msgs::handshake::{
     ClientHelloPayload, HandshakePayload, ProtocolName, Random, ServerExtensions,
-    ServerExtensionsInput, ServerNamePayload, SingleProtocolName,
-    TransportParameters,
+    ServerExtensionsInput, ServerNamePayload, SingleProtocolName, TransportParameters,
 };
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist;
 use crate::server::common::ActiveCertifiedKey;
 use crate::server::{ClientHello, ServerConfig, tls13};
-use std::sync::Arc;
-use crate::SupportedCipherSuite;
 
 pub(super) type NextState<'a> = Box<dyn State<ServerConnectionData> + 'a>;
 pub(super) type NextStateOrError<'a> = Result<NextState<'a>, Error>;
@@ -67,9 +66,7 @@ impl ExtensionProcessing {
             None => {}
         }
 
-        Self {
-            extensions,
-        }
+        Self { extensions }
     }
 
     pub(super) fn process_common(
@@ -124,9 +121,7 @@ impl ExtensionProcessing {
             let transport_params = hello
                 .transport_parameters
                 .as_ref()
-                .or(hello
-                    .transport_parameters_draft
-                    .as_ref());
+                .or(hello.transport_parameters_draft.as_ref());
             match transport_params {
                 Some(params) => cx.common.quic.params = Some(params.to_owned().into_vec()),
                 None => {
@@ -145,11 +140,7 @@ impl ExtensionProcessing {
         }
 
         // The OCSP response is not allowed if we're resuming.
-        if for_resume
-            || hello
-                .certificate_status_request
-                .is_none()
-        {
+        if for_resume || hello.certificate_status_request.is_none() {
             // Throw away any OCSP response so we don't try to send it later.
             ocsp_response.take();
         }
@@ -173,9 +164,7 @@ impl ExtensionProcessing {
 
         self.process_cert_type_extension(
             client_supports,
-            config
-                .cert_resolver
-                .only_raw_public_keys(),
+            config.cert_resolver.only_raw_public_keys(),
             ExtensionType::ServerCertificateType,
             cx,
         )
@@ -194,9 +183,7 @@ impl ExtensionProcessing {
 
         self.process_cert_type_extension(
             client_supports,
-            config
-                .verifier
-                .requires_raw_public_keys(),
+            config.verifier.requires_raw_public_keys(),
             ExtensionType::ClientCertificateType,
             cx,
         )
@@ -308,11 +295,7 @@ impl ExpectClientHello {
             .provider
             .cipher_suites
             .iter()
-            .any(|scs| {
-                client_hello
-                    .cipher_suites
-                    .contains(&scs.suite())
-            })
+            .any(|scs| client_hello.cipher_suites.contains(&scs.suite()))
         {
             sig_schemes.clear();
         }
@@ -323,25 +306,16 @@ impl ExpectClientHello {
                 server_name: &cx.data.sni,
                 signature_schemes: &sig_schemes,
                 alpn: client_hello.protocols.as_ref(),
-                client_cert_types: client_hello
-                    .client_certificate_types
-                    .as_deref(),
-                server_cert_types: client_hello
-                    .server_certificate_types
-                    .as_deref(),
+                client_cert_types: client_hello.client_certificate_types.as_deref(),
+                server_cert_types: client_hello.server_certificate_types.as_deref(),
                 cipher_suites: &client_hello.cipher_suites,
-                certificate_authorities: client_hello
-                    .certificate_authority_names
-                    .as_deref(),
+                certificate_authorities: client_hello.certificate_authority_names.as_deref(),
                 named_groups: client_hello.named_groups.as_deref(),
                 trust_anchors: client_hello.trust_anchors.as_deref(),
             };
             trace!("Resolving server certificate: {client_hello:#?}");
 
-            let certkey = self
-                .config
-                .cert_resolver
-                .resolve_path(client_hello);
+            let certkey = self.config.cert_resolver.resolve_path(client_hello);
 
             certkey.ok_or_else(|| {
                 cx.common.send_fatal_alert(
@@ -355,10 +329,7 @@ impl ExpectClientHello {
         let (suite, skxg) = self
             .choose_suite_and_kx_group(
                 cx.common.protocol,
-                client_hello
-                    .named_groups
-                    .as_deref()
-                    .unwrap_or_default(),
+                client_hello.named_groups.as_deref().unwrap_or_default(),
                 &client_hello.cipher_suites,
             )
             .map_err(|incompat| {
@@ -455,9 +426,7 @@ impl ExpectClientHello {
             client_suites
                 .iter()
                 .find_map(|client_suite| {
-                    suitable_suites
-                        .iter()
-                        .find(|x| *client_suite == x.suite())
+                    suitable_suites.iter().find(|x| *client_suite == x.suite())
                 })
                 .copied()
         }
@@ -557,15 +526,12 @@ pub(super) fn process_client_hello<'m>(
         return Err(PeerMisbehaved::ServerNameDifferedOnRetry.into());
     }
 
-    let sig_schemes = client_hello
-        .signature_schemes
-        .as_ref()
-        .ok_or_else(|| {
-            cx.common.send_fatal_alert(
-                AlertDescription::HandshakeFailure,
-                PeerIncompatible::SignatureAlgorithmsExtensionRequired,
-            )
-        })?;
+    let sig_schemes = client_hello.signature_schemes.as_ref().ok_or_else(|| {
+        cx.common.send_fatal_alert(
+            AlertDescription::HandshakeFailure,
+            PeerIncompatible::SignatureAlgorithmsExtensionRequired,
+        )
+    })?;
 
     Ok((client_hello, sig_schemes.to_owned()))
 }

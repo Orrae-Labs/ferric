@@ -1,3 +1,4 @@
+use std::sync::Arc;
 
 use pki_types::PrivateKeyDer;
 use webpki::aws_lc_rs as webpki_algs;
@@ -8,7 +9,6 @@ use crate::enums::SignatureScheme;
 use crate::rand::GetRandomFailed;
 use crate::sign::SigningKey;
 use crate::suites::SupportedCipherSuite;
-use std::sync::Arc;
 use crate::webpki::WebPkiSupportedAlgorithms;
 use crate::{Error, OtherError};
 
@@ -243,11 +243,7 @@ mod tests {
     #[cfg(feature = "fips")]
     #[test]
     fn default_suites_are_fips() {
-        assert!(
-            super::DEFAULT_CIPHER_SUITES
-                .iter()
-                .all(|scs| scs.fips())
-        );
+        assert!(super::DEFAULT_CIPHER_SUITES.iter().all(|scs| scs.fips()));
     }
 
     #[cfg(not(feature = "fips"))]
@@ -265,9 +261,7 @@ mod tests {
                 .iter()
                 .map(|alg| {
                     (
-                        alg.public_key_alg_id()
-                            .as_ref()
-                            .to_vec(),
+                        alg.public_key_alg_id().as_ref().to_vec(),
                         alg.signature_alg_id().as_ref().to_vec(),
                     )
                 })

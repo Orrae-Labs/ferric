@@ -1,4 +1,5 @@
 use core::{cmp, fmt};
+use std::sync::{Arc, Weak};
 
 use pki_types::{DnsName, UnixTime};
 use zeroize::Zeroizing;
@@ -9,7 +10,6 @@ use crate::error::InvalidMessage;
 use crate::msgs::base::{MaybeEmpty, PayloadU8, PayloadU16};
 use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::handshake::{CertificateChain, ProtocolName};
-use std::sync::{Arc, Weak};
 use crate::tls13::Tls13CipherSuite;
 use crate::verify::ServerCertVerifier;
 
@@ -52,9 +52,7 @@ impl<T: core::ops::Deref<Target = ClientSessionCommon>> Retrieved<T> {
     pub(crate) fn has_expired(&self) -> bool {
         let common = &*self.value;
         common.lifetime_secs != 0
-            && common
-                .epoch
-                .saturating_add(u64::from(common.lifetime_secs))
+            && common.epoch.saturating_add(u64::from(common.lifetime_secs))
                 < self.retrieved_at.as_secs()
     }
 }
@@ -212,9 +210,7 @@ impl ClientSessionCommon {
                 false
             }
             (_, _) => {
-                log::trace!(
-                    "resumption not allowed between different ResolvesClientCert values"
-                );
+                log::trace!("resumption not allowed between different ResolvesClientCert values");
                 false
             }
         }
@@ -331,8 +327,7 @@ impl Codec<'_> for ServerSessionValue {
         }
         self.application_data.encode(bytes);
         self.creation_time_sec.encode(bytes);
-        self.age_obfuscation_offset
-            .encode(bytes);
+        self.age_obfuscation_offset.encode(bytes);
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
@@ -415,10 +410,8 @@ impl ServerSessionValue {
         time_now: UnixTime,
     ) -> Self {
         let client_age_ms = obfuscated_client_age_ms.wrapping_sub(self.age_obfuscation_offset);
-        let server_age_ms = (time_now
-            .as_secs()
-            .saturating_sub(self.creation_time_sec) as u32)
-            .saturating_mul(1000);
+        let server_age_ms =
+            (time_now.as_secs().saturating_sub(self.creation_time_sec) as u32).saturating_mul(1000);
 
         let age_difference = server_age_ms.abs_diff(client_age_ms);
 

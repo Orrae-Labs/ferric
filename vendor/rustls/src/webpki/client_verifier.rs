@@ -1,3 +1,4 @@
+use std::sync::Arc;
 
 use pki_types::{CertificateDer, CertificateRevocationListDer, UnixTime};
 use webpki::{CertRevocationList, ExpirationPolicy, RevocationCheckDepth, UnknownStatusPolicy};
@@ -10,7 +11,6 @@ use crate::crypto;
 use crate::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 #[cfg(doc)]
 use crate::server::ServerConfig;
-use std::sync::Arc;
 use crate::verify::{
     ClientCertVerified, ClientCertVerifier, DigitallySignedStruct, HandshakeSignatureValid,
     NoClientAuth,
@@ -269,10 +269,7 @@ impl WebPkiClientVerifier {
         note = "use `builder_with_provider()` to specify an explicit CryptoProvider"
     )]
     pub fn builder(roots: Arc<RootCertStore>) -> ClientCertVerifierBuilder {
-        Self::builder_with_provider(
-            roots,
-            CryptoProvider::get_default_or_install().clone(),
-        )
+        Self::builder_with_provider(roots, CryptoProvider::get_default_or_install().clone())
     }
 
     /// Create a builder for the `webpki` client certificate verifier configuration using
@@ -418,6 +415,8 @@ pub(crate) enum AnonymousClientPolicy {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use crate::crypto::aws_lc_rs as provider;
 
     use pki_types::pem::PemObject;
@@ -426,7 +425,6 @@ mod tests {
     use super::WebPkiClientVerifier;
     use crate::RootCertStore;
     use crate::server::VerifierBuilderError;
-    use std::sync::Arc;
 
     fn load_crls(crls_der: &[&[u8]]) -> Vec<CertificateRevocationListDer<'static>> {
         crls_der
@@ -444,11 +442,9 @@ mod tests {
 
     fn load_roots(roots_der: &[&[u8]]) -> Arc<RootCertStore> {
         let mut roots = RootCertStore::empty();
-        roots_der.iter().for_each(|der| {
-            roots
-                .add(CertificateDer::from(der.to_vec()))
-                .unwrap()
-        });
+        roots_der
+            .iter()
+            .for_each(|der| roots.add(CertificateDer::from(der.to_vec())).unwrap());
         roots.into()
     }
 

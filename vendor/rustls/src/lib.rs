@@ -299,9 +299,7 @@ pub use crate::key_log_file::KeyLogFile;
 pub use crate::msgs::enums::NamedGroup;
 pub use crate::msgs::handshake::{DistinguishedName, TrustAnchorId};
 pub use crate::stream::{Stream, StreamOwned};
-pub use crate::suites::{
-    CipherSuiteCommon, SupportedCipherSuite,
-};
+pub use crate::suites::{CipherSuiteCommon, SupportedCipherSuite};
 pub use crate::ticketer::TicketRotator;
 pub use crate::tls13::Tls13CipherSuite;
 pub use crate::verify::DigitallySignedStruct;
@@ -413,4 +411,3 @@ pub mod ticketer;
 pub mod time_provider;
 
 mod lock;
-

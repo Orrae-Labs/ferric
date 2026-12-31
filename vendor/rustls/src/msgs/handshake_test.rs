@@ -1,3 +1,4 @@
+use std::sync::Arc;
 
 use pki_types::{CertificateDer, DnsName};
 
@@ -12,15 +13,13 @@ use super::handshake::{
     KeyShareEntry, NewSessionTicketExtensions, NewSessionTicketPayloadTls13, PresharedKeyBinder,
     PresharedKeyIdentity, PresharedKeyOffer, ProtocolName, PskKeyExchangeModes, Random,
     ServerEncryptedClientHello, ServerExtensions, ServerHelloPayload, ServerNamePayload, SessionId,
-    SingleProtocolName, SupportedEcPointFormats, SupportedProtocolVersions,
-    TrustAnchorId,
+    SingleProtocolName, SupportedEcPointFormats, SupportedProtocolVersions, TrustAnchorId,
 };
 use crate::enums::{
     CertificateCompressionAlgorithm, CertificateType, CipherSuite, HandshakeType, ProtocolVersion,
     SignatureScheme,
 };
 use crate::error::InvalidMessage;
-use std::sync::Arc;
 use crate::verify::DigitallySignedStruct;
 
 #[test]
@@ -315,9 +314,7 @@ fn client_extensions_empty() {
     // both sides of empty-encoding branch
     assert_eq!(ClientExtensions::default().get_encoding(), Vec::<u8>::new());
     assert_eq!(
-        ClientExtensions::read_bytes(&[])
-            .unwrap()
-            .collect_used(),
+        ClientExtensions::read_bytes(&[]).unwrap().collect_used(),
         vec![]
     );
 

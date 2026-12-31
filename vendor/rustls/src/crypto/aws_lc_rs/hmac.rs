@@ -1,4 +1,3 @@
-
 use crate::crypto;
 
 pub(crate) static HMAC_SHA256: Hmac = Hmac(&aws_lc_rs::hmac::HMAC_SHA256);
@@ -35,9 +34,6 @@ impl crypto::hmac::Key for Key {
     }
 
     fn tag_len(&self) -> usize {
-        self.0
-            .algorithm()
-            .digest_algorithm()
-            .output_len()
+        self.0.algorithm().digest_algorithm().output_len()
     }
 }

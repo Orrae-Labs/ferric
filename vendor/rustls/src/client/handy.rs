@@ -1,8 +1,9 @@
+use std::sync::Arc;
+
 use pki_types::ServerName;
 
 use crate::enums::SignatureScheme;
 use crate::msgs::persist;
-use std::sync::Arc;
 use crate::{NamedGroup, client, sign};
 
 /// An implementer of `ClientSessionStore` which does nothing.
@@ -24,8 +25,8 @@ impl client::ClientSessionStore for NoClientSessionStorage {
 }
 
 mod cache {
-    use std::collections::VecDeque;
     use core::fmt;
+    use std::collections::VecDeque;
 
     use pki_types::ServerName;
 
@@ -78,7 +79,6 @@ mod cache {
                 servers: Mutex::new(limited_cache::LimitedCache::new(max_servers)),
             }
         }
-
     }
 
     impl super::client::ClientSessionStore for ClientSessionMemoryCache {
@@ -102,15 +102,15 @@ mod cache {
             server_name: ServerName<'static>,
             value: persist::Tls13ClientSessionValue,
         ) {
-            self.servers
-                .lock()
-                .unwrap()
-                .get_or_insert_default_and_edit(server_name.clone(), |data| {
+            self.servers.lock().unwrap().get_or_insert_default_and_edit(
+                server_name.clone(),
+                |data| {
                     if data.tls13.len() == data.tls13.capacity() {
                         data.tls13.pop_front();
                     }
                     data.tls13.push_back(value);
-                });
+                },
+            );
         }
 
         fn take_tls13_ticket(
@@ -128,8 +128,7 @@ mod cache {
     impl fmt::Debug for ClientSessionMemoryCache {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             // Note: we omit self.servers as it may contain sensitive data.
-            f.debug_struct("ClientSessionMemoryCache")
-                .finish()
+            f.debug_struct("ClientSessionMemoryCache").finish()
         }
     }
 }
@@ -180,12 +179,12 @@ impl client::ResolvesClientCert for AlwaysResolvesClientRawPublicKeys {
 mod tests {
     use crate::crypto::aws_lc_rs as provider;
     use core::time::Duration;
+    use std::sync::Arc;
 
     use pki_types::{ServerName, UnixTime};
 
     use super::ClientSessionMemoryCache;
     use super::NoClientSessionStorage;
-    use provider::cipher_suite;
     use crate::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use crate::client::{ClientSessionStore, ResolvesClientCert};
     use crate::msgs::base::PayloadU16;
@@ -194,8 +193,8 @@ mod tests {
     use crate::msgs::persist::Tls13ClientSessionValue;
     use crate::pki_types::CertificateDer;
     use crate::suites::SupportedCipherSuite;
-    use std::sync::Arc;
     use crate::{DigitallySignedStruct, Error, SignatureScheme, sign};
+    use provider::cipher_suite;
 
     #[test]
     fn test_noclientsessionstorage_does_nothing() {

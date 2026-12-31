@@ -1,9 +1,10 @@
+use std::sync::Arc;
+
+use log::{debug, trace};
 
 use super::ResolvesClientCert;
-use log::{debug, trace};
 use crate::msgs::enums::ExtensionType;
 use crate::msgs::handshake::{CertificateChain, DistinguishedName, ProtocolName, ServerExtensions};
-use std::sync::Arc;
 use crate::{CipherSuite, SignatureScheme, compress, sign};
 
 #[derive(Debug)]

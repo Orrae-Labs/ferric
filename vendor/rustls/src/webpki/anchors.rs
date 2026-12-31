@@ -1,10 +1,10 @@
 use std::fmt;
 
+use log::{debug, trace};
 use pki_types::{CertificateDer, TrustAnchor};
 use webpki::anchor_from_trusted_cert;
 
 use super::pki_error;
-use log::{debug, trace};
 use crate::{DistinguishedName, Error};
 
 /// A container for root certificates able to provide a root-of-trust

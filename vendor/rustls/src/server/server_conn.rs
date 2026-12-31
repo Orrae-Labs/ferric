@@ -2,7 +2,9 @@ use core::fmt;
 use core::fmt::{Debug, Formatter};
 use core::marker::PhantomData;
 use std::io;
+use std::sync::Arc;
 
+use log::trace;
 use pki_types::{DnsName, UnixTime};
 
 use super::hs;
@@ -16,13 +18,11 @@ use crate::crypto;
 use crate::crypto::CryptoProvider;
 use crate::enums::{CertificateType, CipherSuite, SignatureScheme};
 use crate::error::Error;
-use log::trace;
 use crate::msgs::base::Payload;
 use crate::msgs::handshake::{
     ClientHelloPayload, ProtocolName, ServerExtensionsInput, TrustAnchorId,
 };
 use crate::msgs::message::Message;
-use std::sync::Arc;
 use crate::time_provider::DefaultTimeProvider;
 use crate::time_provider::TimeProvider;
 use crate::vecbuf::ChunkVecBuffer;
@@ -126,8 +126,7 @@ pub trait ResolvesServerCert: Debug + Send + Sync {
     ///
     /// A resolver that wraps another one has to forward both.
     fn resolve_path(&self, client_hello: ClientHello<'_>) -> Option<ResolvedServerCert> {
-        self.resolve(client_hello)
-            .map(ResolvedServerCert::from)
+        self.resolve(client_hello).map(ResolvedServerCert::from)
     }
 
     /// Return true when the server only supports raw public keys.
@@ -216,11 +215,8 @@ impl<'a> ClientHello<'a> {
     /// The server can specify supported ALPN protocols by setting [`ServerConfig::alpn_protocols`].
     /// During the handshake, the server will select the first protocol configured that the client supports.
     pub fn alpn(&self) -> Option<impl Iterator<Item = &'a [u8]>> {
-        self.alpn.map(|protocols| {
-            protocols
-                .iter()
-                .map(|proto| proto.as_ref())
-        })
+        self.alpn
+            .map(|protocols| protocols.iter().map(|proto| proto.as_ref()))
     }
 
     /// Get cipher suites.
@@ -496,11 +492,9 @@ impl ServerConfig {
         // Safety assumptions:
         // 1. that the provider has been installed (explicitly or implicitly)
         // 2. that the process-level default provider is usable with the supplied protocol versions.
-        Self::builder_with_provider(
-            CryptoProvider::get_default_or_install().clone(),
-        )
-        .with_protocol_versions(versions)
-        .unwrap()
+        Self::builder_with_provider(CryptoProvider::get_default_or_install().clone())
+            .with_protocol_versions(versions)
+            .unwrap()
     }
 
     /// Create a builder for a server configuration with a specific [`CryptoProvider`].
@@ -607,8 +601,8 @@ mod connection {
     use crate::conn::{ConnectionCommon, ConnectionCore};
     use crate::error::Error;
     use crate::server::hs;
-        use std::sync::Arc;
     use crate::vecbuf::ChunkVecBuffer;
+    use std::sync::Arc;
 
     /// Allows reading of early data in resumed TLS1.3 connections.
     ///
@@ -629,7 +623,6 @@ mod connection {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             self.early_data.read(buf)
         }
-
     }
 
     /// This represents a single TLS server connection.
@@ -738,8 +731,7 @@ mod connection {
 
     impl Debug for ServerConnection {
         fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-            f.debug_struct("ServerConnection")
-                .finish()
+            f.debug_struct("ServerConnection").finish()
         }
     }
 
@@ -948,16 +940,10 @@ impl Accepted {
             server_name: &self.connection.core.data.sni,
             signature_schemes: &self.sig_schemes,
             alpn: payload.protocols.as_ref(),
-            server_cert_types: payload
-                .server_certificate_types
-                .as_deref(),
-            client_cert_types: payload
-                .client_certificate_types
-                .as_deref(),
+            server_cert_types: payload.server_certificate_types.as_deref(),
+            client_cert_types: payload.client_certificate_types.as_deref(),
             cipher_suites: &payload.cipher_suites,
-            certificate_authorities: payload
-                .certificate_authority_names
-                .as_deref(),
+            certificate_authorities: payload.certificate_authority_names.as_deref(),
             named_groups: payload.named_groups.as_deref(),
             trust_anchors: payload.trust_anchors.as_deref(),
         };
@@ -1162,5 +1148,4 @@ mod tests {
             "Err(Kind(BrokenPipe))"
         );
     }
-
 }

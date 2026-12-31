@@ -1,6 +1,7 @@
+use log::warn;
+
 use crate::enums::{ContentType, HandshakeType};
 use crate::error::Error;
-use log::warn;
 use crate::msgs::message::MessagePayload;
 
 /// For a Message $m, and a HandshakePayload enum member $payload_type,

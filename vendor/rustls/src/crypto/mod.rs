@@ -1,11 +1,11 @@
 use core::fmt::Debug;
+use std::sync::Arc;
 
 use pki_types::PrivateKeyDer;
 use zeroize::Zeroize;
 
 use crate::enums::CipherSuite;
 use crate::sign::SigningKey;
-use std::sync::Arc;
 pub use crate::webpki::{
     WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature,
     verify_tls13_signature_with_raw_key,
@@ -536,10 +536,10 @@ pub fn default_fips_provider() -> CryptoProvider {
 }
 
 mod static_default {
+    use std::sync::Arc;
     use std::sync::OnceLock;
 
     use super::CryptoProvider;
-    use std::sync::Arc;
 
     pub(crate) fn install_default(
         default_provider: CryptoProvider,

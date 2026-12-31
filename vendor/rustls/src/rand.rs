@@ -1,6 +1,5 @@
 //! The single place where we generate random material for our own use.
 
-
 use crate::crypto::SecureRandom;
 
 /// Make a [`Vec<u8>`] of the given size containing random material.

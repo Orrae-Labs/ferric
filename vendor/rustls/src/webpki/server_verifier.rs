@@ -1,16 +1,15 @@
+use std::sync::Arc;
 
+use log::trace;
 use pki_types::{CertificateDer, CertificateRevocationListDer, ServerName, UnixTime};
 use webpki::{CertRevocationList, ExpirationPolicy, RevocationCheckDepth, UnknownStatusPolicy};
 
 use crate::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
-use log::trace;
-use std::sync::Arc;
 use crate::verify::{
     DigitallySignedStruct, HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
 };
 use crate::webpki::verify::{
-    ParsedCertificate, verify_server_cert_signed_by_trust_anchor_impl,
-    verify_tls13_signature,
+    ParsedCertificate, verify_server_cert_signed_by_trust_anchor_impl, verify_tls13_signature,
 };
 use crate::webpki::{VerifierBuilderError, parse_crls, verify_server_name};
 #[cfg(doc)]
@@ -154,10 +153,7 @@ impl WebPkiServerVerifier {
         note = "use `builder_with_provider()` to specify an explicit CryptoProvider"
     )]
     pub fn builder(roots: Arc<RootCertStore>) -> ServerCertVerifierBuilder {
-        Self::builder_with_provider(
-            roots,
-            CryptoProvider::get_default_or_install().clone(),
-        )
+        Self::builder_with_provider(roots, CryptoProvider::get_default_or_install().clone())
     }
 
     /// Create a builder for the `webpki` server certificate verifier configuration using
@@ -296,6 +292,8 @@ impl ServerCertVerifier for WebPkiServerVerifier {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use crate::crypto::aws_lc_rs as provider;
 
     use pki_types::pem::PemObject;
@@ -303,7 +301,6 @@ mod tests {
 
     use super::{VerifierBuilderError, WebPkiServerVerifier};
     use crate::RootCertStore;
-    use std::sync::Arc;
 
     fn load_crls(crls_der: &[&[u8]]) -> Vec<CertificateRevocationListDer<'static>> {
         crls_der
@@ -321,11 +318,9 @@ mod tests {
 
     fn load_roots(roots_der: &[&[u8]]) -> Arc<RootCertStore> {
         let mut roots = RootCertStore::empty();
-        roots_der.iter().for_each(|der| {
-            roots
-                .add(CertificateDer::from(der.to_vec()))
-                .unwrap()
-        });
+        roots_der
+            .iter()
+            .for_each(|der| roots.add(CertificateDer::from(der.to_vec())).unwrap());
         roots.into()
     }
 

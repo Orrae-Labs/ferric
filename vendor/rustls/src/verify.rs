@@ -340,7 +340,6 @@ impl Codec<'_> for DigitallySignedStruct {
 
 #[test]
 fn assertions_are_debug() {
-
     assert_eq!(
         format!("{:?}", ClientCertVerified::assertion()),
         "ClientCertVerified(())"

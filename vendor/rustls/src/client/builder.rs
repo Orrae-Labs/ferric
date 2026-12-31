@@ -1,4 +1,5 @@
 use core::marker::PhantomData;
+use std::sync::Arc;
 
 use pki_types::{CertificateDer, PrivateKeyDer};
 
@@ -8,7 +9,6 @@ use crate::client::{ClientConfig, EchMode, ResolvesClientCert, handy};
 use crate::error::Error;
 use crate::key_log::NoKeyLog;
 use crate::sign::{CertifiedKey, SingleCertAndKey};
-use std::sync::Arc;
 use crate::versions::TLS13;
 use crate::webpki::{self, WebPkiServerVerifier};
 use crate::{WantsVersions, compress, verify};
@@ -51,9 +51,7 @@ impl ConfigBuilder<ClientConfig, WantsVerifier> {
         self,
         root_store: impl Into<Arc<webpki::RootCertStore>>,
     ) -> ConfigBuilder<ClientConfig, WantsClientCert> {
-        let algorithms = self
-            .provider
-            .signature_verification_algorithms;
+        let algorithms = self.provider.signature_verification_algorithms;
         self.with_webpki_verifier(
             WebPkiServerVerifier::new_without_revocation(root_store, algorithms).into(),
         )
@@ -88,9 +86,9 @@ impl ConfigBuilder<ClientConfig, WantsVerifier> {
 /// Container for unsafe APIs
 pub(super) mod danger {
     use core::marker::PhantomData;
+    use std::sync::Arc;
 
     use crate::client::WantsClientCert;
-    use std::sync::Arc;
     use crate::{ClientConfig, ConfigBuilder, WantsVerifier, verify};
 
     /// Accessor for dangerous configuration options.

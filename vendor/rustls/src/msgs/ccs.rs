@@ -1,4 +1,3 @@
-
 use crate::error::InvalidMessage;
 use crate::msgs::codec::{Codec, Reader};
 
@@ -16,7 +15,6 @@ impl Codec<'_> for ChangeCipherSpecPayload {
             return Err(InvalidMessage::InvalidCcs);
         }
 
-        r.expect_empty("ChangeCipherSpecPayload")
-            .map(|_| Self {})
+        r.expect_empty("ChangeCipherSpecPayload").map(|_| Self {})
     }
 }

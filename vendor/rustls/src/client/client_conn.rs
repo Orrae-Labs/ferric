@@ -1,6 +1,8 @@
 use core::marker::PhantomData;
 use core::{fmt, mem};
+use std::sync::Arc;
 
+use log::trace;
 use pki_types::{ServerName, UnixTime};
 
 use super::handy::NoClientSessionStorage;
@@ -13,12 +15,10 @@ use crate::conn::ConnectionCore;
 use crate::crypto::{CryptoProvider, SupportedKxGroup};
 use crate::enums::{CipherSuite, SignatureScheme};
 use crate::error::Error;
-use log::trace;
 use crate::msgs::enums::NamedGroup;
 use crate::msgs::handshake::{ClientExtensionsInput, TrustAnchorId};
 use crate::msgs::persist;
 use crate::suites::SupportedCipherSuite;
-use std::sync::Arc;
 use crate::time_provider::DefaultTimeProvider;
 use crate::time_provider::TimeProvider;
 #[cfg(doc)]
@@ -292,11 +292,9 @@ impl ClientConfig {
         // Safety assumptions:
         // 1. that the provider has been installed (explicitly or implicitly)
         // 2. that the process-level default provider is usable with the supplied protocol versions.
-        Self::builder_with_provider(
-            CryptoProvider::get_default_or_install().clone(),
-        )
-        .with_protocol_versions(versions)
-        .unwrap()
+        Self::builder_with_provider(CryptoProvider::get_default_or_install().clone())
+            .with_protocol_versions(versions)
+            .unwrap()
     }
 
     /// Create a builder for a client configuration with a specific [`CryptoProvider`].
@@ -317,6 +315,7 @@ impl ClientConfig {
             side: PhantomData,
         }
     }
+
     /// Create a builder for a client configuration with no default implementation details.
     ///
     /// You must provide a specific [`TimeProvider`].
@@ -390,10 +389,7 @@ impl ClientConfig {
             .find(|&scs| scs.suite() == suite && scs.usable_for_protocol(protocol))
     }
 
-    pub(super) fn find_kx_group(
-        &self,
-        group: NamedGroup,
-    ) -> Option<&'static dyn SupportedKxGroup> {
+    pub(super) fn find_kx_group(&self, group: NamedGroup) -> Option<&'static dyn SupportedKxGroup> {
         self.provider
             .kx_groups
             .iter()
@@ -565,9 +561,10 @@ impl Default for Resumption {
 
 /// Container for unsafe APIs
 pub(super) mod danger {
+    use std::sync::Arc;
+
     use super::ClientConfig;
     use super::verify::ServerCertVerifier;
-    use std::sync::Arc;
 
     /// Accessor for dangerous configuration options.
     #[derive(Debug)]
@@ -665,6 +662,7 @@ mod connection {
     use core::fmt;
     use core::ops::{Deref, DerefMut};
     use std::io;
+    use std::sync::Arc;
 
     use pki_types::ServerName;
 
@@ -674,7 +672,6 @@ mod connection {
     use crate::common_state::Protocol;
     use crate::conn::{ConnectionCommon, ConnectionCore};
     use crate::error::Error;
-    use std::sync::Arc;
 
     /// Stub that implements io::Write and dispatches to `write_early_data`.
     pub struct WriteEarlyData<'a> {
@@ -689,12 +686,7 @@ mod connection {
         /// How many bytes you may send.  Writes will become short
         /// once this reaches zero.
         pub fn bytes_left(&self) -> usize {
-            self.sess
-                .inner
-                .core
-                .data
-                .early_data
-                .bytes_left()
+            self.sess.inner.core.data.early_data.bytes_left()
         }
     }
 
@@ -726,8 +718,7 @@ mod connection {
 
     impl fmt::Debug for ClientConnection {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.debug_struct("ClientConnection")
-                .finish()
+            f.debug_struct("ClientConnection").finish()
         }
     }
 
@@ -773,13 +764,7 @@ mod connection {
         /// in this case the data is lost but the connection continues.  You
         /// can tell this happened using `is_early_data_accepted`.
         pub fn early_data(&mut self) -> Option<WriteEarlyData<'_>> {
-            if self
-                .inner
-                .core
-                .data
-                .early_data
-                .is_enabled()
-            {
+            if self.inner.core.data.early_data.is_enabled() {
                 Some(WriteEarlyData::new(self))
             } else {
                 None
@@ -805,11 +790,7 @@ mod connection {
         /// This is also there after a failed handshake, so that the client can try again with
         /// one of the available trust anchors.
         pub fn server_trust_anchors(&self) -> &ServerTrustAnchors {
-            &self
-                .inner
-                .core
-                .data
-                .server_trust_anchors
+            &self.inner.core.data.server_trust_anchors
         }
 
         /// Returns the number of TLS1.3 tickets that have been received.
@@ -827,12 +808,7 @@ mod connection {
         }
 
         fn write_early_data(&mut self, data: &[u8]) -> io::Result<usize> {
-            let sz = self
-                .inner
-                .core
-                .data
-                .early_data
-                .check_write(data.len())?;
+            let sz = self.inner.core.data.early_data.check_write(data.len())?;
             self.inner
                 .send_early_plaintext(&data[..sz])
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))

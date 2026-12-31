@@ -88,7 +88,6 @@ where
         self.prepare_read()?;
         self.conn.reader().read(buf)
     }
-
 }
 
 impl<'a, C, T, S> BufRead for Stream<'a, C, T>
@@ -133,10 +132,7 @@ where
     fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> Result<usize> {
         self.complete_prior_io()?;
 
-        let len = self
-            .conn
-            .writer()
-            .write_vectored(bufs)?;
+        let len = self.conn.writer().write_vectored(bufs)?;
 
         // Try to write the underlying transport here, but don't let
         // any errors mask the fact we've consumed `len` bytes.
@@ -239,7 +235,6 @@ where
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         self.as_stream().read(buf)
     }
-
 }
 
 impl<C, T, S> BufRead for StreamOwned<C, T>

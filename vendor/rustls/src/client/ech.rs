@@ -1,5 +1,6 @@
 use core::iter;
 
+use log::{debug, trace, warn};
 use pki_types::{DnsName, EchConfigListBytes, ServerName};
 use subtle::ConstantTimeEq;
 
@@ -8,7 +9,6 @@ use crate::crypto::SecureRandom;
 use crate::crypto::hash::Hash;
 use crate::crypto::hpke::{EncapsulatedSecret, Hpke, HpkePublicKey, HpkeSealer, HpkeSuite};
 use crate::hash_hs::{HandshakeHash, HandshakeHashBuffer};
-use log::{debug, trace, warn};
 use crate::msgs::base::{Payload, PayloadU16};
 use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::enums::{ExtensionType, HpkeKem};
@@ -134,10 +134,7 @@ impl EchConfig {
                     kem: key_config.kem_id,
                     sym: *cipher_suite,
                 };
-                if let Some(hpke) = hpke_suites
-                    .iter()
-                    .find(|hpke| hpke.suite() == suite)
-                {
+                if let Some(hpke) = hpke_suites.iter().find(|hpke| hpke.suite() == suite) {
                     debug!(
                         "selected ECH config ID {:?} suite {:?} public_name {:?}",
                         key_config.config_id, suite, contents.public_name
@@ -455,9 +452,7 @@ impl EchState {
         }
 
         // Start the inner transcript hash now that we know the hash algorithm to use.
-        let inner_transcript = self
-            .inner_hello_transcript
-            .start_hash(hash);
+        let inner_transcript = self.inner_hello_transcript.start_hash(hash);
 
         // Fork the transcript that we've started with the inner hello to use for a confirmation step.
         // We need to preserve the original inner_transcript to use if this confirmation succeeds.
@@ -568,10 +563,7 @@ impl EchState {
     pub(crate) fn transcript_hrr_update(&mut self, hash: &'static dyn Hash, m: &Message<'_>) {
         trace!("Updating ECH inner transcript for HRR");
 
-        let inner_transcript = self
-            .inner_hello_transcript
-            .clone()
-            .start_hash(hash);
+        let inner_transcript = self.inner_hello_transcript.clone().start_hash(hash);
 
         let mut inner_transcript_buffer = inner_transcript.into_hrr_buffer();
         inner_transcript_buffer.add_message(m);
@@ -629,8 +621,7 @@ impl EchState {
             // to the inner hello.
             if matches!(
                 ext,
-                ExtensionType::ExtendedMasterSecret
-                    | ExtensionType::ECPointFormats
+                ExtensionType::ExtendedMasterSecret | ExtensionType::ECPointFormats
             ) {
                 continue;
             }
@@ -731,8 +722,7 @@ impl EchState {
         };
 
         // Update the inner transcript buffer with the inner hello message.
-        self.inner_hello_transcript
-            .add_message(&inner_hello_msg);
+        self.inner_hello_transcript.add_message(&inner_hello_msg);
 
         encoded_hello
     }
@@ -742,13 +732,11 @@ impl EchState {
         for ident in psk_offer.identities.iter_mut() {
             // "For each PSK identity advertised in the ClientHelloInner, the
             // client generates a random PSK identity with the same length."
-            self.secure_random
-                .fill(&mut ident.identity.0)?;
+            self.secure_random.fill(&mut ident.identity.0)?;
             // "It also generates a random, 32-bit, unsigned integer to use as
             // the obfuscated_ticket_age."
             let mut ticket_age = [0_u8; 4];
-            self.secure_random
-                .fill(&mut ticket_age)?;
+            self.secure_random.fill(&mut ticket_age)?;
             ident.obfuscated_ticket_age = u32::from_be_bytes(ticket_age);
         }
 
@@ -761,8 +749,7 @@ impl EchState {
                 // We can't access the wrapped binder PresharedKeyBinder's PayloadU8 mutably,
                 // so we construct new PresharedKeyBinder's from scratch with the same length.
                 let mut new_binder = vec![0; old_binder.as_ref().len()];
-                self.secure_random
-                    .fill(&mut new_binder)?;
+                self.secure_random.fill(&mut new_binder)?;
                 Ok::<PresharedKeyBinder, Error>(PresharedKeyBinder::from(new_binder))
             })
             .collect::<Result<_, _>>()?;
@@ -947,10 +934,10 @@ mod tests {
     }
 
     mod hello_retry_request {
-        use crate::crypto::aws_lc_rs as provider;
         use super::*;
         use crate::common_state::Side;
         use crate::crypto::SharedSecret;
+        use crate::crypto::aws_lc_rs as provider;
         use crate::msgs::base::PayloadU16;
         use crate::msgs::handshake::{HelloRetryRequestExtensions, SupportedProtocolVersions};
         use crate::tls13::key_schedule::KeySchedulePreHandshake;
@@ -962,9 +949,7 @@ mod tests {
             let mut state = ech_state();
 
             // the server accepts our offer in its hello retry request...
-            state
-                .ech_hello(outer_hello(), None, &None)
-                .unwrap();
+            state.ech_hello(outer_hello(), None, &None).unwrap();
             let hrr = accepting_hello_retry_request(&state, suite);
             assert!(
                 state
@@ -972,9 +957,7 @@ mod tests {
                     .unwrap()
             );
             state.transcript_hrr_update(hash, &hrr_message(&hrr));
-            state
-                .ech_hello(outer_hello(), Some(&hrr), &None)
-                .unwrap();
+            state.ech_hello(outer_hello(), Some(&hrr), &None).unwrap();
 
             // ...but its server hello does not confirm that acceptance
             let server_hello = server_hello(suite);
@@ -1002,9 +985,7 @@ mod tests {
 
             // without a hello retry request, a confirming server hello accepts ECH
             let mut state = ech_state();
-            state
-                .ech_hello(outer_hello(), None, &None)
-                .unwrap();
+            state.ech_hello(outer_hello(), None, &None).unwrap();
             let server_hello = confirming_server_hello(&state, &mut key_schedule, suite);
             let mut server_name = inner_name();
             assert!(
@@ -1024,9 +1005,7 @@ mod tests {
 
             // but after a rejecting hello retry request, a confirming server hello cannot revive it
             let mut state = ech_state();
-            state
-                .ech_hello(outer_hello(), None, &None)
-                .unwrap();
+            state.ech_hello(outer_hello(), None, &None).unwrap();
             let hrr = hello_retry_request(suite, None);
             assert!(
                 !state
@@ -1094,9 +1073,7 @@ mod tests {
                 compression_methods: vec![Compression::Null],
                 extensions: Box::new(ClientExtensions {
                     server_name: Some(ServerNamePayload::from(&public_name())),
-                    supported_versions: Some(SupportedProtocolVersions {
-                        tls13: true,
-                    }),
+                    supported_versions: Some(SupportedProtocolVersions { tls13: true }),
                     ..Default::default()
                 }),
             }

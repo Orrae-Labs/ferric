@@ -139,14 +139,14 @@ impl Clone for HandshakeHash {
 
 #[cfg(test)]
 mod tests {
-    use crate::crypto::aws_lc_rs as provider;
-    use provider::hash::SHA256;
     use super::*;
+    use crate::crypto::aws_lc_rs as provider;
     use crate::crypto::hash::Hash;
     use crate::enums::ProtocolVersion;
     use crate::msgs::base::Payload;
     use crate::msgs::enums::KeyUpdateRequest;
     use crate::msgs::handshake::{HandshakeMessagePayload, HandshakePayload};
+    use provider::hash::SHA256;
 
     #[test]
     fn hashes_correctly() {
@@ -189,9 +189,7 @@ mod tests {
         hhb.add_message(&app_data_ignored);
         hhb.add_message(&end_of_early_data_flight);
         assert_eq!(
-            hhb.start_hash(&SHA256)
-                .current_hash()
-                .as_ref(),
+            hhb.start_hash(&SHA256).current_hash().as_ref(),
             SHA256
                 .hash(b"\x18\x00\x00\x01\x00\x05\x00\x00\x00")
                 .as_ref()

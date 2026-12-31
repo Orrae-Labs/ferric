@@ -1,4 +1,3 @@
-
 use zeroize::Zeroize;
 
 /// A concrete HMAC implementation, for a single cryptographic hash function.

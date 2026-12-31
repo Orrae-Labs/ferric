@@ -669,8 +669,7 @@ impl fmt::Display for CertificateError {
                  ({} seconds ago)",
                 time.as_secs(),
                 not_after.as_secs(),
-                time.as_secs()
-                    .saturating_sub(not_after.as_secs())
+                time.as_secs().saturating_sub(not_after.as_secs())
             ),
 
             Self::NotValidYetContext { time, not_before } => write!(
@@ -680,9 +679,7 @@ impl fmt::Display for CertificateError {
                  ({} seconds in future)",
                 time.as_secs(),
                 not_before.as_secs(),
-                not_before
-                    .as_secs()
-                    .saturating_sub(time.as_secs())
+                not_before.as_secs().saturating_sub(time.as_secs())
             ),
 
             Self::ExpiredRevocationListContext { time, next_update } => write!(
@@ -693,8 +690,7 @@ impl fmt::Display for CertificateError {
                  ({} seconds ago)",
                 time.as_secs(),
                 next_update.as_secs(),
-                time.as_secs()
-                    .saturating_sub(next_update.as_secs())
+                time.as_secs().saturating_sub(next_update.as_secs())
             ),
 
             Self::InvalidPurposeContext {
@@ -995,9 +991,9 @@ impl From<rand::GetRandomFailed> for Error {
 mod other_error {
     use core::fmt;
     use std::error::Error as StdError;
+    use std::sync::Arc;
 
     use super::Error;
-    use std::sync::Arc;
 
     /// Any other error that cannot be expressed by a more specific [`Error`] variant.
     ///
@@ -1038,13 +1034,13 @@ pub use other_error::OtherError;
 #[cfg(test)]
 mod tests {
     use core::time::Duration;
+    use std::sync::Arc;
 
     use pki_types::ServerName;
 
     use super::{
         CertRevocationListError, Error, InconsistentKeys, InvalidMessage, OtherError, UnixTime,
     };
-    use std::sync::Arc;
 
     #[test]
     fn certificate_error_equality() {
@@ -1141,27 +1137,21 @@ mod tests {
         );
         assert_eq!(NotValidForName, NotValidForName);
         let context = NotValidForNameContext {
-            expected: ServerName::try_from("example.com")
-                .unwrap()
-                .to_owned(),
+            expected: ServerName::try_from("example.com").unwrap().to_owned(),
             presented: vec!["other.com".into()],
         };
         assert_eq!(context, context);
         assert_ne!(
             context,
             NotValidForNameContext {
-                expected: ServerName::try_from("example.com")
-                    .unwrap()
-                    .to_owned(),
+                expected: ServerName::try_from("example.com").unwrap().to_owned(),
                 presented: vec![]
             }
         );
         assert_ne!(
             context,
             NotValidForNameContext {
-                expected: ServerName::try_from("huh.com")
-                    .unwrap()
-                    .to_owned(),
+                expected: ServerName::try_from("huh.com").unwrap().to_owned(),
                 presented: vec!["other.com".into()],
             }
         );
@@ -1171,9 +1161,7 @@ mod tests {
             ApplicationVerificationFailure
         );
         assert_eq!(InvalidOcspResponse, InvalidOcspResponse);
-        let other = Other(OtherError(
-            Arc::from(Box::from("")),
-        ));
+        let other = Other(OtherError(Arc::from(Box::from(""))));
         assert_ne!(other, other);
         assert_ne!(BadEncoding, Expired);
     }
@@ -1218,9 +1206,7 @@ mod tests {
         assert_eq!(UnsupportedDeltaCrl, UnsupportedDeltaCrl);
         assert_eq!(UnsupportedIndirectCrl, UnsupportedIndirectCrl);
         assert_eq!(UnsupportedRevocationReason, UnsupportedRevocationReason);
-        let other = Other(OtherError(
-            Arc::from(Box::from("")),
-        ));
+        let other = Other(OtherError(Arc::from(Box::from(""))));
         assert_ne!(other, other);
         assert_ne!(BadSignature, InvalidCrlNumber);
     }
@@ -1254,23 +1240,17 @@ mod tests {
             Error::AlertReceived(AlertDescription::ExportRestriction),
             super::CertificateError::Expired.into(),
             super::CertificateError::NotValidForNameContext {
-                expected: ServerName::try_from("example.com")
-                    .unwrap()
-                    .to_owned(),
+                expected: ServerName::try_from("example.com").unwrap().to_owned(),
                 presented: vec![],
             }
             .into(),
             super::CertificateError::NotValidForNameContext {
-                expected: ServerName::try_from("example.com")
-                    .unwrap()
-                    .to_owned(),
+                expected: ServerName::try_from("example.com").unwrap().to_owned(),
                 presented: vec!["DnsName(\"hello.com\")".into()],
             }
             .into(),
             super::CertificateError::NotValidForNameContext {
-                expected: ServerName::try_from("example.com")
-                    .unwrap()
-                    .to_owned(),
+                expected: ServerName::try_from("example.com").unwrap().to_owned(),
                 presented: vec![
                     "DnsName(\"hello.com\")".into(),
                     "DnsName(\"goodbye.com\")".into(),
@@ -1303,9 +1283,7 @@ mod tests {
             Error::InconsistentKeys(InconsistentKeys::KeyMismatch),
             Error::InconsistentKeys(InconsistentKeys::Unknown),
             Error::InvalidCertRevocationList(CertRevocationListError::BadSignature),
-            Error::Other(OtherError(
-                Arc::from(Box::from("")),
-            )),
+            Error::Other(OtherError(Arc::from(Box::from("")))),
         ];
 
         for err in all {

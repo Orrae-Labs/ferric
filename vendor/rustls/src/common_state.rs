@@ -1,11 +1,10 @@
-
+use log::{debug, error, warn};
 use pki_types::CertificateDer;
 
 use crate::crypto::SupportedKxGroup;
 use crate::enums::{AlertDescription, ContentType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
-use log::{debug, error, warn};
 use crate::msgs::alert::AlertMessagePayload;
 use crate::msgs::base::Payload;
 use crate::msgs::codec::Codec;
@@ -226,9 +225,7 @@ impl CommonState {
     /// Fragment `m`, encrypt the fragments, and then queue
     /// the encrypted fragments for sending.
     pub(crate) fn send_msg_encrypt(&mut self, m: PlainMessage) {
-        let iter = self
-            .message_fragmenter
-            .fragment_message(&m);
+        let iter = self.message_fragmenter.fragment_message(&m);
         for m in iter {
             self.send_single_fragment(m);
         }
@@ -251,19 +248,15 @@ impl CommonState {
         // be out by whatever the cipher+record overhead is.  That's a
         // constant and predictable amount, so it's not a terrible issue.
         let len = match limit {
-            Limit::Yes => self
-                .sendable_tls
-                .apply_limit(payload.len()),
+            Limit::Yes => self.sendable_tls.apply_limit(payload.len()),
             Limit::No => payload.len(),
         };
 
-        let iter = self
-            .message_fragmenter
-            .fragment_payload(
-                ContentType::ApplicationData,
-                ProtocolVersion::TLSv1_2,
-                payload.split_at(len).0,
-            );
+        let iter = self.message_fragmenter.fragment_payload(
+            ContentType::ApplicationData,
+            ProtocolVersion::TLSv1_2,
+            payload.split_at(len).0,
+        );
 
         // Check the record limit for the last fragment before encrypting any of them, so
         // that a write crossing the limit is not sent in part.
@@ -320,10 +313,7 @@ impl CommonState {
     ///
     /// Returns `false` if that record must not be encrypted.
     fn check_pre_encrypt_action(&mut self, add: u64) -> bool {
-        match self
-            .record_layer
-            .pre_encrypt_action(add)
-        {
+        match self.record_layer.pre_encrypt_action(add) {
             PreEncryptAction::Nothing => true,
 
             // Close connection once we start to run out of
@@ -433,18 +423,14 @@ impl CommonState {
                     );
                     let mut bytes = Vec::new();
                     m.payload.encode(&mut bytes);
-                    self.quic
-                        .hs_queue
-                        .push_back((must_encrypt, bytes));
+                    self.quic.hs_queue.push_back((must_encrypt, bytes));
                 }
                 return;
             }
         }
         if !must_encrypt {
             let msg = &m.into();
-            let iter = self
-                .message_fragmenter
-                .fragment_message(msg);
+            let iter = self.message_fragmenter.fragment_message(msg);
             for m in iter {
                 self.queue_tls_message(m.to_unencrypted_opaque());
             }
@@ -455,8 +441,7 @@ impl CommonState {
 
     pub(crate) fn take_received_plaintext(&mut self, bytes: Payload<'_>) {
         self.temper_counters.received_app_data();
-        self.received_plaintext
-            .append(bytes.into_vec());
+        self.received_plaintext.append(bytes.into_vec());
     }
 
     pub(crate) fn missing_extension(&mut self, why: PeerMisbehaved) -> Error {
@@ -483,8 +468,7 @@ impl CommonState {
         // user_cancelled).  Before that is negotiated, they are nonfatal.
         let err = Error::AlertReceived(alert.description);
         if alert.level == AlertLevel::Warning {
-            self.temper_counters
-                .received_warning_alert()?;
+            self.temper_counters.received_warning_alert()?;
             if self.is_tls13() && alert.description != AlertDescription::UserCanceled {
                 return Err(self.send_fatal_alert(AlertDescription::DecodeError, err));
             }
@@ -547,14 +531,11 @@ impl CommonState {
     }
 
     pub(crate) fn set_max_fragment_size(&mut self, new: Option<usize>) -> Result<(), Error> {
-        self.message_fragmenter
-            .set_max_fragment_size(new)
+        self.message_fragmenter.set_max_fragment_size(new)
     }
 
     pub(crate) fn get_alpn_protocol(&self) -> Option<&[u8]> {
-        self.alpn_protocol
-            .as_ref()
-            .map(AsRef::as_ref)
+        self.alpn_protocol.as_ref().map(AsRef::as_ref)
     }
 
     /// Returns true if the caller should call [`Connection::read_tls`] as soon
@@ -594,8 +575,7 @@ impl CommonState {
         &mut self,
         key_update_request: &KeyUpdateRequest,
     ) -> Result<bool, Error> {
-        self.temper_counters
-            .received_key_update_request()?;
+        self.temper_counters.received_key_update_request()?;
 
         match key_update_request {
             KeyUpdateRequest::UpdateNotRequested => Ok(false),
@@ -617,8 +597,7 @@ impl CommonState {
     }
 
     pub(crate) fn received_tls13_change_cipher_spec(&mut self) -> Result<(), Error> {
-        self.temper_counters
-            .received_tls13_change_cipher_spec()
+        self.temper_counters.received_tls13_change_cipher_spec()
     }
 }
 
@@ -900,8 +879,7 @@ impl<'a> HandshakeFlight<'a> {
     pub(crate) fn add(&mut self, hs: HandshakeMessagePayload<'_>) {
         let start_len = self.body.len();
         hs.encode(&mut self.body);
-        self.transcript
-            .add(&self.body[start_len..]);
+        self.transcript.add(&self.body[start_len..]);
     }
 
     pub(crate) fn finish(self, common: &mut CommonState) {

@@ -24,9 +24,7 @@ fn can_round_trip_sample_messages() {
         assert!(!rd.any_left());
 
         let msg = Message::try_from(msg).unwrap();
-        let enc = PlainMessage::from(msg)
-            .into_unencrypted_opaque()
-            .encode();
+        let enc = PlainMessage::from(msg).into_unencrypted_opaque().encode();
         assert_eq!(bytes, enc);
     }
 }
@@ -110,8 +108,7 @@ fn tls13_unpadded_message_rejects_protected_change_cipher_spec() {
         &mut payload,
     );
     assert_eq!(
-        msg.into_tls13_unpadded_message()
-            .unwrap_err(),
+        msg.into_tls13_unpadded_message().unwrap_err(),
         Error::PeerMisbehaved(PeerMisbehaved::IllegalMiddleboxChangeCipherSpec)
     );
 }

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use pki_types::{CertificateDer, ServerName};
 
 use crate::client::{ClientConfig, ClientConnection, KeyShareSelection};
@@ -11,12 +13,12 @@ use crate::msgs::handshake::{
     ServerHelloPayload, SessionId,
 };
 use crate::msgs::message::{Message, MessagePayload, OutboundOpaqueMessage};
-use std::sync::Arc;
 use crate::{Error, PeerIncompatible, PeerMisbehaved, RootCertStore};
 
 mod tests {
-    use crate::crypto::aws_lc_rs as provider;
     use std::sync::OnceLock;
+
+    use crate::crypto::aws_lc_rs as provider;
 
     use super::*;
     use crate::client::AlwaysResolvesClientRawPublicKeys;
@@ -159,12 +161,11 @@ mod tests {
     #[test]
     fn test_client_does_not_offer_sha1() {
         for version in crate::ALL_VERSIONS {
-            let config =
-                ClientConfig::builder_with_provider(provider::default_provider().into())
-                    .with_protocol_versions(&[version])
-                    .unwrap()
-                    .with_root_certificates(roots())
-                    .with_no_client_auth();
+            let config = ClientConfig::builder_with_provider(provider::default_provider().into())
+                .with_protocol_versions(&[version])
+                .unwrap()
+                .with_root_certificates(roots())
+                .with_no_client_auth();
             let ch = client_hello_sent_for_config(config).unwrap();
             assert!(
                 !ch.extensions
@@ -179,12 +180,11 @@ mod tests {
 
     #[test]
     fn test_client_rejects_hrr_with_varied_session_id() {
-        let config =
-            ClientConfig::builder_with_provider(provider::default_provider().into())
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots())
-                .with_no_client_auth();
+        let config = ClientConfig::builder_with_provider(provider::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots())
+            .with_no_client_auth();
         let mut conn =
             ClientConnection::new(config.into(), ServerName::try_from("localhost").unwrap())
                 .unwrap();
@@ -322,8 +322,7 @@ mod tests {
                 }),
             )),
         };
-        conn.read_tls(&mut sh.into_wire_bytes().as_slice())
-            .unwrap();
+        conn.read_tls(&mut sh.into_wire_bytes().as_slice()).unwrap();
         conn.process_new_packets().unwrap();
 
         let ee = Message {
@@ -337,8 +336,7 @@ mod tests {
         let enc_ee = encrypter
             .encrypt(PlainMessage::from(ee).borrow_outbound(), 0)
             .unwrap();
-        conn.read_tls(&mut enc_ee.encode().as_slice())
-            .unwrap();
+        conn.read_tls(&mut enc_ee.encode().as_slice()).unwrap();
         conn.process_new_packets().map(|_| ())
     }
 
@@ -376,8 +374,7 @@ mod tests {
                 }),
             )),
         };
-        conn.read_tls(&mut sh.into_wire_bytes().as_slice())
-            .unwrap();
+        conn.read_tls(&mut sh.into_wire_bytes().as_slice()).unwrap();
         conn.process_new_packets().unwrap();
 
         // A change_cipher_spec protected under the handshake keys is not a
@@ -391,8 +388,7 @@ mod tests {
         let enc_ccs = encrypter
             .encrypt(PlainMessage::from(ccs).borrow_outbound(), 0)
             .unwrap();
-        conn.read_tls(&mut enc_ccs.encode().as_slice())
-            .unwrap();
+        conn.read_tls(&mut enc_ccs.encode().as_slice()).unwrap();
         assert_eq!(
             conn.process_new_packets().unwrap_err(),
             PeerMisbehaved::IllegalMiddleboxChangeCipherSpec.into()
@@ -418,10 +414,7 @@ mod tests {
             .load_private_key(client_key())
             .unwrap();
         let public_key_as_cert = vec![CertificateDer::from(
-            key.public_key()
-                .unwrap()
-                .as_ref()
-                .to_vec(),
+            key.public_key().unwrap().as_ref().to_vec(),
         )];
         CertifiedKey::new(public_key_as_cert, key)
     }
@@ -525,10 +518,7 @@ mod tests {
                 .tls13()
                 .unwrap();
 
-            let secret = self
-                .server_handshake_secret
-                .get()
-                .unwrap();
+            let secret = self.server_handshake_secret.get().unwrap();
 
             let expander = cipher_suite
                 .hkdf_provider
@@ -548,9 +538,7 @@ mod tests {
 
         fn log(&self, label: &str, _client_random: &[u8], secret: &[u8]) {
             if label == "SERVER_HANDSHAKE_TRAFFIC_SECRET" {
-                self.server_handshake_secret
-                    .set(secret.to_vec())
-                    .unwrap();
+                self.server_handshake_secret.set(secret.to_vec()).unwrap();
             }
         }
     }
@@ -567,11 +555,7 @@ fn hybrid_kx_component_share_not_offered_by_default() {
     )
     .unwrap();
 
-    let key_shares = ch
-        .extensions
-        .key_shares
-        .as_ref()
-        .unwrap();
+    let key_shares = ch.extensions.key_shares.as_ref().unwrap();
     assert_eq!(key_shares.len(), 2);
     assert_eq!(key_shares[0].group, NamedGroup::X25519MLKEM768);
     assert_eq!(key_shares[1].group, NamedGroup::secp384r1);
@@ -593,11 +577,7 @@ fn hybrid_kx_component_share_not_offered_unless_supported_separately() {
     )
     .unwrap();
 
-    let key_shares = ch
-        .extensions
-        .key_shares
-        .as_ref()
-        .unwrap();
+    let key_shares = ch.extensions.key_shares.as_ref().unwrap();
     assert_eq!(key_shares.len(), 1);
     assert_eq!(key_shares[0].group, NamedGroup::X25519MLKEM768);
 }
@@ -615,12 +595,7 @@ fn test_key_share_selection() {
     assert!(selection.contains(last));
     assert!(!selection.contains(1));
     assert!(!selection.contains(KeyShareSelection::CAPACITY));
-    assert!(
-        KeyShareSelection::default()
-            .iter()
-            .next()
-            .is_none()
-    );
+    assert!(KeyShareSelection::default().iter().next().is_none());
 }
 
 #[cfg(not(feature = "fips"))]

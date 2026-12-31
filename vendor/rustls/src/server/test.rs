@@ -1,4 +1,3 @@
-
 use super::ServerConnectionData;
 use crate::common_state::Context;
 use crate::enums::{AlertDescription, CipherSuite, ContentType, SignatureScheme};
@@ -61,6 +60,8 @@ fn test_process_client_hello(hello: ClientHelloPayload) -> Result<(), Error> {
 }
 
 mod tests {
+    use std::sync::Arc;
+
     use crate::crypto::aws_lc_rs as provider;
 
     use super::*;
@@ -76,7 +77,6 @@ mod tests {
     use crate::pki_types::{CertificateDer, PrivateKeyDer};
     use crate::server::{AlwaysResolvesServerRawPublicKeys, ServerConfig, ServerConnection};
     use crate::sign::CertifiedKey;
-    use std::sync::Arc;
     use crate::tls13::key_schedule::KeyScheduleEarly;
     use crate::{CipherSuiteCommon, SupportedCipherSuite, Tls13CipherSuite, version};
 
@@ -177,8 +177,7 @@ mod tests {
         };
 
         let mut conn = ServerConnection::new(server_config_for_rpk().into()).unwrap();
-        conn.read_tls(&mut ch.into_wire_bytes().as_slice())
-            .unwrap();
+        conn.read_tls(&mut ch.into_wire_bytes().as_slice()).unwrap();
         assert_eq!(
             conn.process_new_packets().unwrap_err(),
             PeerIncompatible::IncorrectCertificateTypeExtension.into(),
@@ -197,8 +196,7 @@ mod tests {
         };
 
         let mut conn = ServerConnection::new(server_config_for_rpk().into()).unwrap();
-        conn.read_tls(&mut ch.into_wire_bytes().as_slice())
-            .unwrap();
+        conn.read_tls(&mut ch.into_wire_bytes().as_slice()).unwrap();
         assert_eq!(
             conn.process_new_packets().unwrap_err(),
             PeerIncompatible::IncorrectCertificateTypeExtension.into(),
@@ -242,8 +240,7 @@ mod tests {
             PresharedKeyIdentity::new(vec![0u8; 16], 0),
             vec![0u8; 32],
         ));
-        conn.read_tls(&mut encode(first).as_slice())
-            .unwrap();
+        conn.read_tls(&mut encode(first).as_slice()).unwrap();
         conn.process_new_packets().unwrap();
 
         let mut second = minimal_client_hello();
@@ -251,8 +248,7 @@ mod tests {
             psk_dhe: true,
             psk: false,
         });
-        conn.read_tls(&mut encode(second).as_slice())
-            .unwrap();
+        conn.read_tls(&mut encode(second).as_slice()).unwrap();
         conn.process_new_packets().unwrap();
     }
 
@@ -291,16 +287,14 @@ mod tests {
         let mut first = minimal_client_hello();
         first.cipher_suites = vec![CipherSuite::TLS13_AES_128_GCM_SHA256];
         first.extensions.key_shares = Some(vec![]);
-        conn.read_tls(&mut encode(first).as_slice())
-            .unwrap();
+        conn.read_tls(&mut encode(first).as_slice()).unwrap();
         conn.process_new_packets().unwrap();
 
         // the second hello follows the retry, but offers only a different suite. It shares
         // the retried suite's hash, so the transcript stays valid and nothing else objects.
         let mut second = minimal_client_hello();
         second.cipher_suites = vec![TLS13_AES_128_GCM_SHA256_ALT.suite()];
-        conn.read_tls(&mut encode(second).as_slice())
-            .unwrap();
+        conn.read_tls(&mut encode(second).as_slice()).unwrap();
 
         assert_eq!(
             conn.process_new_packets().unwrap_err(),
@@ -342,8 +336,7 @@ mod tests {
             .unwrap();
         config.max_early_data_size = 1024;
 
-        let SupportedCipherSuite::Tls13(suite) =
-            provider::cipher_suite::TLS13_AES_128_GCM_SHA256;
+        let SupportedCipherSuite::Tls13(suite) = provider::cipher_suite::TLS13_AES_128_GCM_SHA256;
 
         let secret = [0x42u8; 32];
         let ticket = b"resumable ticket";
@@ -392,18 +385,15 @@ mod tests {
         let HandshakePayload::ClientHello(ch) = &mut hmp.0 else {
             unreachable!();
         };
-        ch.preshared_key_offer
-            .as_mut()
-            .unwrap()
-            .binders[index] = PresharedKeyBinder::from(binder.as_ref().to_vec());
+        ch.preshared_key_offer.as_mut().unwrap().binders[index] =
+            PresharedKeyBinder::from(binder.as_ref().to_vec());
 
         let ch = Message {
             version: ProtocolVersion::TLSv1_3,
             payload: MessagePayload::handshake(hmp),
         };
         let mut conn = ServerConnection::new(config.into()).unwrap();
-        conn.read_tls(&mut ch.into_wire_bytes().as_slice())
-            .unwrap();
+        conn.read_tls(&mut ch.into_wire_bytes().as_slice()).unwrap();
         conn.process_new_packets().unwrap();
 
         let mut flight = vec![];
@@ -456,10 +446,7 @@ mod tests {
             .load_private_key(server_key())
             .unwrap();
         let public_key_as_cert = vec![CertificateDer::from(
-            key.public_key()
-                .unwrap()
-                .as_ref()
-                .to_vec(),
+            key.public_key().unwrap().as_ref().to_vec(),
         )];
         CertifiedKey::new(public_key_as_cert, key)
     }
@@ -477,7 +464,6 @@ mod tests {
             CertificateDer::from(&include_bytes!("../testdata/test-ca/rsa-2048/inter.der")[..]),
         ]
     }
-
 }
 
 fn minimal_client_hello() -> ClientHelloPayload {
