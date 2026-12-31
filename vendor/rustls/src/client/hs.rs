@@ -888,10 +888,10 @@ fn retrieve_session(
                 .ok()?;
 
             let retrieved = persist::Retrieved::new(resuming, now);
-            if !retrieved.has_expired() {
-                Some(retrieved)
-            } else {
+            if retrieved.has_expired() {
                 None
+            } else {
+                Some(retrieved)
             }
         });
 

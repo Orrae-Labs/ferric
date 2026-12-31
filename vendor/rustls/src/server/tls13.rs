@@ -300,17 +300,12 @@ mod client_hello {
                 }
             }
 
-            if !client_hello
+            if client_hello
                 .preshared_key_modes
                 .as_ref()
                 .map(|offer| offer.psk_dhe)
                 .unwrap_or_default()
             {
-                debug!("Client unwilling to resume, PSK_DHE_KE not offered");
-                self.send_tickets = 0;
-                chosen_psk_index = None;
-                resumedata = None;
-            } else {
                 // RFC 9149: if the client sent a ticket_request extension and the
                 // server has configured a max, honor the client's request.
                 self.send_tickets = if self.config.max_tls13_tickets > 0 {
@@ -327,6 +322,11 @@ mod client_hello {
                 } else {
                     self.config.send_tls13_tickets
                 };
+            } else {
+                debug!("Client unwilling to resume, PSK_DHE_KE not offered");
+                self.send_tickets = 0;
+                chosen_psk_index = None;
+                resumedata = None;
             }
 
             if let Some(resume) = &resumedata {
@@ -1290,12 +1290,12 @@ impl ExpectFinished {
         let mut payload = NewSessionTicketPayloadTls13::new(lifetime, age_add, nonce, ticket);
 
         if config.max_early_data_size > 0 {
-            if !stateless {
-                payload.extensions.max_early_data_size = Some(config.max_early_data_size);
-            } else {
+            if stateless {
                 // We implement RFC8446 section 8.1: by enforcing that 0-RTT is
                 // only possible if using stateful resumption
                 warn!("early_data with stateless resumption is not allowed");
+            } else {
+                payload.extensions.max_early_data_size = Some(config.max_early_data_size);
             }
         }
 

@@ -220,13 +220,13 @@ impl CommonState {
     // been protected with two different record layer protections,
     // which is illegal.  Not mentioned in RFC.
     pub(crate) fn check_aligned_handshake(&mut self) -> Result<(), Error> {
-        if !self.aligned_handshake {
+        if self.aligned_handshake {
+            Ok(())
+        } else {
             Err(self.send_fatal_alert(
                 AlertDescription::UnexpectedMessage,
                 PeerMisbehaved::KeyEpochWithPendingFragment,
             ))
-        } else {
-            Ok(())
         }
     }
 
@@ -435,14 +435,14 @@ impl CommonState {
                 return;
             }
         }
-        if !must_encrypt {
+        if must_encrypt {
+            self.send_msg_encrypt(m.into());
+        } else {
             let msg = &m.into();
             let iter = self.message_fragmenter.fragment_message(msg);
             for m in iter {
                 self.queue_tls_message(m.to_unencrypted_opaque());
             }
-        } else {
-            self.send_msg_encrypt(m.into());
         }
     }
 
