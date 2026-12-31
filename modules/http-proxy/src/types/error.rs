@@ -30,7 +30,7 @@ pub(crate) enum ProxyError {
     TlsHandshakeFailed(std::io::Error),
     BuildProxyHeader(std::io::Error),
     WriteProxyHeader(std::io::Error),
-    HttpHandshakeFailed(hyper::Error),
+    HttpHandshakeFailed(BackendError),
     NoRequest,
     InvalidRequestUri(http::uri::InvalidUri),
     InvalidRequestHeader(http::header::InvalidHeaderValue),
@@ -128,7 +128,7 @@ impl fmt::Display for ProxyError {
                 f,
                 "PROXY protocol write failed: PROXY header write failed: {error}"
             ),
-            Self::HttpHandshakeFailed(error) => write!(f, "Hyper error: {error}"),
+            Self::HttpHandshakeFailed(error) => write!(f, "HTTP handshake failed: {error}"),
             Self::NoRequest => f.write_str("Request construct failed: no request in context"),
             Self::InvalidRequestUri(error) => write!(f, "Request construct failed: {error}"),
             Self::InvalidRequestHeader(error) => write!(f, "Request construct failed: {error}"),
@@ -205,9 +205,9 @@ impl StdError for ProxyError {
     }
 }
 
-impl From<hyper::Error> for ProxyError {
+impl From<BackendError> for ProxyError {
     #[inline]
-    fn from(error: hyper::Error) -> Self {
+    fn from(error: BackendError) -> Self {
         Self::HttpHandshakeFailed(error)
     }
 }

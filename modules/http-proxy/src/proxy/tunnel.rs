@@ -2,11 +2,13 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use ferric_http::tunnel::{TunnelFailure, TunnelLimits};
+use h2::Reason;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use zincio_http::Http3ResponseBody;
 use zincio_hyper::ZincioIo;
 
 use crate::backend_message::BackendBody;
+use crate::http2::{Http2ResponseBody, Http2Tunnel};
 
 #[derive(Debug)]
 pub(super) enum TunnelError {
@@ -38,12 +40,14 @@ impl TunnelError {
 pub(super) enum BackendTunnel {
     /// The response with what `hyper` left in it.
     Hyper(http::Response<()>),
+    Http2(Box<Http2ResponseBody>),
     Http3(Box<Http3ResponseBody>),
 }
 
 /// The bytes of [`BackendTunnel`].
 pub(super) enum OpenBackendTunnel {
     Hyper(ZincioIo<hyper::upgrade::Upgraded>),
+    Http2(Http2Tunnel),
     Http3(zincio_http::Upgraded),
 }
 
@@ -51,6 +55,7 @@ impl BackendTunnel {
     pub(super) fn new(response: &http::response::Parts, body: BackendBody) -> Self {
         match body {
             BackendBody::Hyper(_) => Self::Hyper(http::Response::from_parts(response.clone(), ())),
+            BackendBody::Http2(body) => Self::Http2(body),
             BackendBody::Http3 { body, .. } => Self::Http3(body),
         }
     }
@@ -61,6 +66,10 @@ impl BackendTunnel {
                 .await
                 .map(|upgraded| OpenBackendTunnel::Hyper(ZincioIo::new(upgraded)))
                 .map_err(|error| TunnelError::BackendUpgrade(Some(error))),
+            Self::Http2(body) => body
+                .into_tunnel()
+                .map(OpenBackendTunnel::Http2)
+                .ok_or(TunnelError::BackendUpgrade(None)),
             Self::Http3(body) => {
                 let (upgraded, sending) = body
                     .into_tunnel(Some(limits.half_closed))
@@ -73,11 +82,12 @@ impl BackendTunnel {
 }
 
 impl OpenBackendTunnel {
-    /// Keeps the backend from taking what it got for all there is. Over TCP, `hyper`
-    /// does not offer that.
+    /// Keeps the backend from taking what it got for all there is. `hyper` does not
+    /// offer that for HTTP/1.
     pub(super) fn abort(self) {
         match self {
             Self::Hyper(_) => {}
+            Self::Http2(tunnel) => tunnel.abort(Reason::CANCEL),
             Self::Http3(upgraded) => upgraded.abort(),
         }
     }
@@ -86,6 +96,7 @@ impl OpenBackendTunnel {
     pub(super) fn abort_malformed(self) {
         match self {
             Self::Hyper(_) => {}
+            Self::Http2(tunnel) => tunnel.abort(Reason::PROTOCOL_ERROR),
             Self::Http3(upgraded) => upgraded.abort_malformed(),
         }
     }
@@ -100,6 +111,7 @@ impl AsyncRead for OpenBackendTunnel {
     ) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Self::Hyper(io) => Pin::new(io).poll_read(cx, buf),
+            Self::Http2(io) => Pin::new(io).poll_read(cx, buf),
             Self::Http3(io) => Pin::new(io).poll_read(cx, buf),
         }
     }
@@ -114,6 +126,7 @@ impl AsyncWrite for OpenBackendTunnel {
     ) -> Poll<std::io::Result<usize>> {
         match self.get_mut() {
             Self::Hyper(io) => Pin::new(io).poll_write(cx, buf),
+            Self::Http2(io) => Pin::new(io).poll_write(cx, buf),
             Self::Http3(io) => Pin::new(io).poll_write(cx, buf),
         }
     }
@@ -122,6 +135,7 @@ impl AsyncWrite for OpenBackendTunnel {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Self::Hyper(io) => Pin::new(io).poll_flush(cx),
+            Self::Http2(io) => Pin::new(io).poll_flush(cx),
             Self::Http3(io) => Pin::new(io).poll_flush(cx),
         }
     }
@@ -130,6 +144,7 @@ impl AsyncWrite for OpenBackendTunnel {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             Self::Hyper(io) => Pin::new(io).poll_shutdown(cx),
+            Self::Http2(io) => Pin::new(io).poll_shutdown(cx),
             Self::Http3(io) => Pin::new(io).poll_shutdown(cx),
         }
     }

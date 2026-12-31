@@ -451,8 +451,8 @@ fn a_request_that_is_given_up_waited_for_a_backend() {
     clippy::future_not_send,
     reason = "the pool belongs to one thread, and `block_on` stays on it"
 )]
-async fn through_a_server(upstream: String, version: &str) -> String {
-    let proxy = std::rc::Rc::new(Proxy::new(&upstream, &[]));
+async fn through_a_server(upstream: String, options: &[&[&'static str]], version: &str) -> String {
+    let proxy = std::rc::Rc::new(Proxy::new(&upstream, options));
     let (mut client, server) = tokio::io::duplex(1 << 16);
     let options = zincio_http::Http1Options::new().send_date_header(false);
     let connection = zincio_http::Http1::new(server, options).handle(
@@ -500,15 +500,56 @@ fn interim_responses_of_a_backend_reach_the_client() {
     run(async move {
         let last = "200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\ndone";
         assert_eq!(
-            through_a_server(format!("http://{address}"), "1.1").await,
+            through_a_server(format!("http://{address}"), &[], "1.1").await,
             format!(
                 "HTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 103 Early Hints\r\nlink: </a.css>\r\n\r\n\
                  HTTP/1.1 104 \r\nx: y\r\n\r\nHTTP/1.1 {last}"
             )
         );
         assert_eq!(
-            through_a_server(format!("http://{address}"), "1.0").await,
+            through_a_server(format!("http://{address}"), &[], "1.0").await,
             format!("HTTP/1.0 {last}")
+        );
+    });
+}
+
+// Requirement: the interim responses of an HTTP/2 backend reach the client too (RFC 9110 section
+// 15.2), without the 100 that the client did not ask for.
+#[test]
+fn interim_responses_of_an_http2_backend_reach_the_client() {
+    let address = backend(|stream| {
+        stream.set_nonblocking(true).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let stream = tokio::net::TcpStream::from_std(stream).unwrap();
+            let mut connection = h2::server::handshake(stream).await.unwrap();
+            while let Some(Ok((_request, mut respond))) = connection.accept().await {
+                tokio::spawn(async move {
+                    for status in [100, 102, 103] {
+                        let mut interim = http::Response::builder().status(status);
+                        if status == 103 {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            interim = interim.header("link", "</a.css>");
+                        }
+                        let interim = interim.body(()).unwrap();
+                        respond.send_informational(interim).unwrap();
+                    }
+                    let response = http::Response::builder().header("content-length", "4");
+                    let response = response.body(()).unwrap();
+                    let mut stream = respond.send_response(response, false).unwrap();
+                    stream.send_data("done".into(), true).unwrap();
+                });
+            }
+        });
+    });
+    run(async move {
+        assert_eq!(
+            through_a_server(format!("http://{address}"), &[&["http2_only"]], "1.1").await,
+            "HTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 103 Early Hints\r\nlink: </a.css>\r\n\r\n\
+             HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\ndone"
         );
     });
 }

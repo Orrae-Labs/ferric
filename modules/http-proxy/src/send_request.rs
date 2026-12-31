@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ferric_http::backend::{
-    BoundedReads, MAX_STREAMS, announce_unusual_body, http2_builder, relay_interim_response,
+    BoundedReads, MAX_STREAMS, announce_unusual_body, relay_interim_response,
 };
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt as _, Empty};
@@ -22,6 +22,7 @@ use zincio_hyper::ZincioIo;
 use crate::backend_message::{BackendBody, BackendError};
 use crate::connections::{LimitPermit, PoolKey, PooledConnection, Readiness};
 use crate::first_settings::FirstSettings;
+use crate::http2::{self, Http2Client, Http2SendError};
 use crate::http3::{self, Purpose};
 use crate::streams::{OpenStream, ResponseStream, Streams};
 use crate::types::error::ProxyError;
@@ -268,28 +269,13 @@ impl hyper::body::Body for ProxyBody {
     }
 }
 
-/// Whether an HTTP/2 backend refused the stream, which promises that it did
-/// nothing with the request (RFC 9113, section 8.7).
-///
-/// A GOAWAY frame makes the same promise for later streams, but the error does
-/// not tell whether it was one of them.
-fn is_refused_stream(error: &hyper::Error) -> bool {
-    std::error::Error::source(error)
-        .and_then(|cause| cause.downcast_ref::<h2::Error>())
-        .is_some_and(|cause| {
-            cause.is_reset()
-                && cause.is_remote()
-                && cause.reason() == Some(h2::Reason::REFUSED_STREAM)
-        })
-}
-
 enum SendRequestInner {
     Http1 {
         sender: hyper::client::conn::http1::SendRequest<ProxyBody>,
         streams: Arc<Streams>,
     },
     Http2 {
-        sender: hyper::client::conn::http2::SendRequest<ProxyBody>,
+        client: Http2Client,
         /// Whether the backend does extended CONNECT. `None` before its
         /// settings have come.
         extended_connect: watch::Receiver<Option<bool>>,
@@ -303,7 +289,7 @@ impl SendRequestInner {
     async fn wait_ready(&mut self) -> bool {
         match self {
             Self::Http1 { sender, .. } => sender.ready().await.is_ok(),
-            Self::Http2 { sender, .. } => sender.ready().await.is_ok(),
+            Self::Http2 { client, .. } => !client.is_closed(),
             Self::Http3(sender) => sender.client.wait_ready().await,
         }
     }
@@ -311,11 +297,11 @@ impl SendRequestInner {
     fn readiness(&self) -> Readiness {
         let (is_ready, is_full) = match self {
             Self::Http1 { sender, .. } => (sender.is_ready(), false),
-            // `hyper` would hold the next request back until a stream ends, and a
-            // tunnel can stay open for days.
+            // `h2` would hold the next request back until a stream ends, and a tunnel
+            // can stay open for days.
             Self::Http2 {
-                sender, streams, ..
-            } => (sender.is_ready(), streams.is_full()),
+                client, streams, ..
+            } => (!client.is_closed(), streams.is_full()),
             Self::Http3(sender) => return sender.readiness(),
         };
         if !is_ready {
@@ -334,7 +320,7 @@ impl SendRequestInner {
 /// handshake has ended for the client. The task that drives the connection can
 /// read the alert first, and the request then only learns that it was
 /// canceled.
-type ConnectionFailure = Arc<OnceLock<Arc<hyper::Error>>>;
+type ConnectionFailure = Arc<OnceLock<BackendError>>;
 
 #[expect(
     clippy::redundant_pub_crate,
@@ -362,7 +348,7 @@ impl SendRequestWrapper {
 
     #[inline]
     fn http2(
-        sender: hyper::client::conn::http2::SendRequest<ProxyBody>,
+        client: Http2Client,
         extended_connect: watch::Receiver<Option<bool>>,
         streams: Arc<Streams>,
         failure: ConnectionFailure,
@@ -370,7 +356,7 @@ impl SendRequestWrapper {
         Self {
             failure,
             inner: Some(SendRequestInner::Http2 {
-                sender,
+                client,
                 extended_connect,
                 streams,
             }),
@@ -430,8 +416,8 @@ impl SendRequestWrapper {
                 sender.is_closed() || streams.is_closing()
             }
             Some(SendRequestInner::Http2 {
-                sender, streams, ..
-            }) => sender.is_closed() || streams.is_closing(),
+                client, streams, ..
+            }) => client.is_closed() || streams.is_closing(),
             Some(SendRequestInner::Http3(sender)) => sender.client.is_closed(),
             None => true,
         }
@@ -494,20 +480,21 @@ impl SendRequestWrapper {
                 (response.map(BackendBody::Hyper), inner, Some(stream))
             }
             Some(SendRequestInner::Http2 {
-                mut sender,
+                mut client,
                 extended_connect,
                 streams,
             }) => {
                 let stream = ResponseStream::open(&streams);
                 let req = req.map(|body| body.on_stream(&stream));
-                let result = sender.try_send_request(req).await;
-                let response = result.map_err(|e| self.send_error(e))?;
+                let result = Box::pin(client.send_request(req)).await;
+                let response = result.map_err(|e| self.http2_send_error(e))?;
                 let inner = SendRequestInner::Http2 {
-                    sender,
+                    client,
                     extended_connect,
                     streams,
                 };
-                (response.map(BackendBody::Hyper), inner, Some(stream))
+                let response = response.map(|body| BackendBody::Http2(Box::new(body)));
+                (response, inner, Some(stream))
             }
             Some(SendRequestInner::Http3(sender)) => {
                 let response = sender.send_request(req).await?;
@@ -522,11 +509,19 @@ impl SendRequestWrapper {
 
     fn send_error(&self, error: TrySendError<Request<ProxyBody>>) -> ProxyError {
         // Hyper gives the request back if it wrote nothing of it.
-        let is_unsent = error.message().is_some() || is_refused_stream(error.error());
+        let is_unsent = error.message().is_some();
         let reason = self.failure.get().cloned();
         ProxyError::SendRequestFailed {
-            error: BackendError::Hyper(reason.unwrap_or_else(|| Arc::new(error.into_error()))),
+            error: reason.unwrap_or_else(|| error.into_error().into()),
             is_unsent,
+        }
+    }
+
+    fn http2_send_error(&self, error: Http2SendError) -> ProxyError {
+        let reason = self.failure.get().cloned();
+        ProxyError::SendRequestFailed {
+            error: reason.unwrap_or_else(|| error.error.into()),
+            is_unsent: error.is_unsent,
         }
     }
 
@@ -637,7 +632,7 @@ impl Http3Sender {
 ///
 /// # Errors
 ///
-/// Returns the hyper handshake error converted to [`ProxyError`].
+/// Returns the handshake error converted to [`ProxyError`].
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
@@ -652,7 +647,9 @@ where
     G: 'static,
 {
     let io = ZincioIo::new(BoundedReads::new(io));
-    let (sender, conn) = hyper::client::conn::http1::handshake(io).await?;
+    let (sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(BackendError::from)?;
     let conn_with_upgrades = conn.with_upgrades();
     let failure = ConnectionFailure::default();
     let task_failure = Arc::clone(&failure);
@@ -663,7 +660,7 @@ where
         tokio::select! {
             ended = conn_with_upgrades => if let Err(e) = ended {
                 // Only this task sets the reason, and only here.
-                let _first = task_failure.set(Arc::new(e));
+                let _first = task_failure.set(e.into());
             },
             () = abandoned.cancelled() => {}
         }
@@ -675,35 +672,14 @@ where
     Ok(SendRequestWrapper::http1(sender, streams, failure))
 }
 
-/// Runs what `hyper` starts for an HTTP/2 connection, until the token is cancelled.
-/// `hyper` keeps the connection open as long as a request body is.
-#[derive(Clone)]
-struct ConnectionExecutor(CancellationToken);
-
-impl<F> hyper::rt::Executor<F> for ConnectionExecutor
-where
-    F: Future<Output = ()> + 'static,
-{
-    fn execute(&self, task: F) {
-        let cancelled = self.0.clone().cancelled_owned();
-        zincio::spawn_detached(async move {
-            tokio::select! {
-                biased;
-                () = task => {}
-                () = cancelled => {}
-            }
-        });
-    }
-}
-
-/// HTTP/2 handshake using zincio executor.
+/// Starts HTTP/2 on `io`.
 ///
 /// `drop_guard` keeps the underlying poll stream alive until the connection
 /// teardown; it is generic so both TCP and Unix streams share this path.
 ///
 /// # Errors
 ///
-/// Returns the hyper handshake error converted to [`ProxyError`].
+/// Returns the handshake error converted to [`ProxyError`].
 #[inline]
 #[expect(
     clippy::redundant_pub_crate,
@@ -718,13 +694,13 @@ where
     G: 'static,
 {
     let (io, extended_connect) = FirstSettings::watch(io);
-    let io = ZincioIo::new(io);
     let abandoned = CancellationToken::new();
-    let executor = ConnectionExecutor(abandoned.clone());
-    let (sender, mut conn) = http2_builder(executor).handshake(io).await?;
-    let max_streams = conn.current_max_send_streams().min(MAX_STREAMS);
+    let (client, mut conn) = Box::pin(http2::start(io))
+        .await
+        .map_err(BackendError::from)?;
+    let max_streams = conn.max_concurrent_send_streams().min(MAX_STREAMS);
     let (streams, late_uploads) = Streams::new(max_streams);
-    let limit = late_uploads.limit(abandoned);
+    let limit = late_uploads.limit(abandoned.clone());
     let task_streams = Arc::downgrade(&streams);
     let failure = ConnectionFailure::default();
     let task_failure = Arc::clone(&failure);
@@ -732,24 +708,26 @@ where
         let ended = std::future::poll_fn(move |cx| {
             let poll = std::pin::Pin::new(&mut conn).poll(cx);
             // The backend can change its limit at any time.
-            let max = conn.current_max_send_streams().min(MAX_STREAMS);
+            let max = conn.max_concurrent_send_streams().min(MAX_STREAMS);
             if let Some(streams) = task_streams.upgrade() {
                 streams.set_max(max);
             }
             poll
         });
-        if let Err(e) = ended.await {
-            // Only this task sets the reason, and only here.
-            let _first = task_failure.set(Arc::new(e));
+        tokio::select! {
+            ended = ended => if let Err(e) = ended {
+                // Only this task sets the reason, and only here.
+                let _first = task_failure.set(e.into());
+            },
+            () = abandoned.cancelled() => {}
         }
         drop(drop_guard);
     };
-    // Without a sender left, `drive` ends before the requests do.
     zincio::spawn_detached(async move {
         tokio::join!(drive, limit);
     });
     Ok(SendRequestWrapper::http2(
-        sender,
+        client,
         extended_connect,
         streams,
         failure,

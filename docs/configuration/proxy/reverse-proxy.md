@@ -676,7 +676,7 @@ Ferric forwards an upgrade to any protocol except another version of HTTP, such 
 
 A backend can only switch to a protocol that Ferric offered it in `Upgrade`. If it answers `101` to a request without an upgrade, or with an `Upgrade` that is missing or names another protocol, the client gets `502` and no tunnel is opened (RFC 9110 section 7.8).
 
-Ferric passes interim responses of HTTP/1.1 and HTTP/3 backends on to the client before the final response, such as `103 Early Hints` and `102 Processing`, without a change by other directives. HTTP/1.0 clients don't get them. Each request can have up to 32, and Ferric drops the others. It also drops those of HTTP/2 backends. Ferric answers `Expect: 100-continue` itself, so a `100 Continue` of the backend stays with it. [`h1_enable_early_hints`](/docs/configuration/server/host) has no effect on this.
+Ferric passes interim responses of backends on to the client before the final response, such as `103 Early Hints` and `102 Processing`, without a change by other directives. HTTP/1.0 clients don't get them. Each request can have up to 32, and Ferric drops the others. Ferric answers `Expect: 100-continue` itself, so a `100 Continue` of the backend stays with it. [`h1_enable_early_hints`](/docs/configuration/server/host) has no effect on this.
 
 Upgrades, such as WebSocket, work between all versions that the client and the backend can use:
 

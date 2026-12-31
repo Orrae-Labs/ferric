@@ -1,8 +1,7 @@
 //! Reads from the first frame of an HTTP/2 backend whether it does extended
 //! CONNECT (RFC 8441 section 3).
 //!
-//! `hyper` knows this too, but only tells it to whoever owns the connection,
-//! and not when it learns it.
+//! `h2` knows this too, but does not tell when it learns it.
 
 use std::io::{self, IoSlice};
 use std::pin::Pin;
@@ -46,7 +45,7 @@ impl Progress {
                 let [a, b, c, kind, ..] = *bytes;
                 let left = usize::try_from(u32::from_be_bytes([0, a, b, c])).unwrap_or(usize::MAX);
                 // Every other frame is an error here (RFC 9113 section 3.4),
-                // which `hyper` reports.
+                // which `h2` reports.
                 if kind != SETTINGS_FRAME || left == 0 {
                     *self = Self::Done;
                     return Some(false);

@@ -1,5 +1,5 @@
 //! What a backend sends, and how that fails, whichever client gets it: that of
-//! `hyper`, or our own for HTTP/3.
+//! `hyper` for HTTP/1, or our own ones for HTTP/2 and HTTP/3.
 
 use std::fmt;
 use std::pin::Pin;
@@ -12,6 +12,7 @@ use hyper::body::{Body, Frame, SizeHint};
 use quinn::ConnectionError;
 use zincio_http::{Http3ClientError, Http3ResponseBody};
 
+use crate::http2::Http2ResponseBody;
 use crate::http3::describe;
 
 /// Why a request to a backend, or its response, failed.
@@ -23,6 +24,7 @@ use crate::http3::describe;
 pub(crate) enum BackendError {
     /// The task that drives the connection can hold the same error.
     Hyper(Arc<hyper::Error>),
+    Http2(Arc<h2::Error>),
     Http3 {
         error: Http3ClientError,
         /// Why the connection ended, if it is why the request failed. The stream of
@@ -46,11 +48,24 @@ impl BackendError {
     }
 }
 
+impl From<hyper::Error> for BackendError {
+    fn from(error: hyper::Error) -> Self {
+        Self::Hyper(Arc::new(error))
+    }
+}
+
+impl From<h2::Error> for BackendError {
+    fn from(error: h2::Error) -> Self {
+        Self::Http2(Arc::new(error))
+    }
+}
+
 impl fmt::Display for BackendError {
     /// With the causes, because `source` has none.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Hyper(error) => write!(f, "{}", with_causes(&**error)),
+            Self::Http2(error) => write!(f, "{}", with_causes(&**error)),
             Self::Http3 {
                 end_of_connection: Some(reason),
                 ..
@@ -70,6 +85,7 @@ impl std::error::Error for BackendError {}
 )]
 pub(crate) enum BackendBody {
     Hyper(hyper::body::Incoming),
+    Http2(Box<Http2ResponseBody>),
     Http3 {
         body: Box<Http3ResponseBody>,
         conn: quinn::Connection,
@@ -86,9 +102,10 @@ impl Body for BackendBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BackendError>>> {
         match self.get_mut() {
-            Self::Hyper(body) => Pin::new(body)
+            Self::Hyper(body) => Pin::new(body).poll_frame(cx).map_err(BackendError::from),
+            Self::Http2(body) => Pin::new(&mut **body)
                 .poll_frame(cx)
-                .map_err(|error| BackendError::Hyper(Arc::new(error))),
+                .map_err(BackendError::from),
             Self::Http3 { body, conn } => Pin::new(&mut **body)
                 .poll_frame(cx)
                 .map_err(|error| BackendError::http3(error, conn)),
@@ -99,6 +116,7 @@ impl Body for BackendBody {
     fn is_end_stream(&self) -> bool {
         match self {
             Self::Hyper(body) => body.is_end_stream(),
+            Self::Http2(body) => body.is_end_stream(),
             Self::Http3 { body, .. } => body.is_end_stream(),
         }
     }
@@ -107,6 +125,7 @@ impl Body for BackendBody {
     fn size_hint(&self) -> SizeHint {
         match self {
             Self::Hyper(body) => body.size_hint(),
+            Self::Http2(body) => body.size_hint(),
             Self::Http3 { body, .. } => body.size_hint(),
         }
     }

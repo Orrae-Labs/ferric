@@ -22,7 +22,7 @@ use crate::connection::remove_response_connection_fields;
 ///
 /// A response gets at most this much through in each round trip to the backend, so
 /// a smaller window makes downloads from distant backends slower.
-const STREAM_WINDOW: u32 = 512 * 1024;
+pub const STREAM_WINDOW: u32 = 512 * 1024;
 
 /// How many streams may be open on an HTTP/2 connection to a backend.
 ///
@@ -34,7 +34,7 @@ pub const MAX_STREAMS: usize = u32_to_usize(STREAM_COUNT);
 const STREAM_COUNT: u32 = 1024;
 
 /// The windows of all streams together.
-const CONNECTION_WINDOW: u32 = STREAM_COUNT * STREAM_WINDOW;
+pub const CONNECTION_WINDOW: u32 = STREAM_COUNT * STREAM_WINDOW;
 
 /// `hyper` doubles its buffer of 64 KiB when a read fills it, so this is one
 /// octet less.
@@ -58,8 +58,6 @@ where
 /// Call it for a `request` that is about to be sent. `100 Continue` is left out,
 /// because the HTTP server sends it itself. The fields of the connection to the
 /// backend are removed.
-// FIXME: Interim responses of HTTP/2 backends are lost, because the client of
-// `hyper` 1 drops them without a call.
 pub fn on_interim_response<B>(
     request: &mut http::Request<B>,
     relay: impl Fn(StatusCode, HeaderMap) + Send + Sync + 'static,
