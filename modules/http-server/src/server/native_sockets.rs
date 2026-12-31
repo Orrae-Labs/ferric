@@ -9,7 +9,7 @@ use ferric_observability::{
     MetricEvent, UnsignedOrFloat,
 };
 use ferric_tls::TlsConnectionParams;
-use ferric_tls::observability::HandshakeResult;
+use ferric_tls::observability::{EchOutcome, HandshakeResult};
 use tokio_util::sync::CancellationToken;
 use zincio_http::{Http1, Http1Options, Http2, Http2Options, HttpProtocol, RequestRejection};
 
@@ -183,6 +183,8 @@ pub(super) struct NegotiatedTls {
     /// Whether ALPN selected HTTP/2.
     pub(super) http2: bool,
     pub(super) params: TlsConnectionParams,
+    /// `None` if Encrypted Client Hello is off.
+    ech: Option<EchOutcome>,
 }
 
 /// A failed TLS handshake, to log and count.
@@ -237,7 +239,12 @@ pub(super) fn report_handshake_failure(
         "unknown",
         HandshakeResult::Error,
     );
-    ferric_tls::observability::emit_handshake_total(observability, host, HandshakeResult::Error);
+    ferric_tls::observability::emit_handshake_total(
+        observability,
+        host,
+        HandshakeResult::Error,
+        None,
+    );
 }
 
 /// Counts a TLS connection as active until it is dropped.
@@ -269,19 +276,27 @@ pub(super) fn record_handshake_success(
         &negotiated.params.cipher_suite,
         HandshakeResult::Success,
     );
-    ferric_tls::observability::emit_handshake_total(observability, host, HandshakeResult::Success);
+    ferric_tls::observability::emit_handshake_total(
+        observability,
+        host,
+        HandshakeResult::Success,
+        negotiated.ech,
+    );
     ActiveTlsConnection::new(observability, host)
 }
 
 impl NegotiatedTls {
-    /// `client_auth` is the policy that the handshake was done with.
+    /// `client_auth` is the policy that the handshake was done with, and `has_ech` tells
+    /// whether Encrypted Client Hello is on.
     pub(super) fn from_connection(
         connection: &rustls::ServerConnection,
         client_auth: &Arc<ClientAuthPolicy>,
+        has_ech: bool,
     ) -> Self {
         Self {
             server_name: connection.server_name().map(ToOwned::to_owned),
             client_auth: Arc::clone(client_auth),
+            ech: has_ech.then(|| connection.ech_status().into()),
             peer_identity: connection
                 .peer_certificates()
                 .filter(|c| !c.is_empty())

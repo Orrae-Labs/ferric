@@ -16,7 +16,9 @@ use rustls::crypto::hpke::Hpke;
 use rustls::pki_types::{EchConfigListBytes, ServerName};
 use rustls::{AlertDescription, ClientConfig, ClientConnection, PeerIncompatible};
 
-use super::support::{Ca, Ferric, Response, block_on, connect, exchange, free_port, validate};
+use super::support::{
+    Ca, Ferric, Response, block_on, connect, exchange, free_port, get_path, validate,
+};
 use super::{GLOBAL, Lab};
 
 const PUBLIC: &str = "public.test";
@@ -292,4 +294,27 @@ fn a_public_name_without_a_certificate_is_reported() {
     let config = config.replace("public.test:8443", "other.test:8443");
     let (valid, output) = validate(lab.path(), &config);
     assert!(valid && output.contains(warning), "{output}");
+}
+
+// Requirement: an operator can see whether clients use it.
+#[test]
+fn the_outcome_is_counted() {
+    let lab = Lab::new();
+    let (port, metrics) = (free_port(), free_port());
+    let config = config(&lab, port)
+        + &format!(
+            "{{\nobservability {{\nprovider prometheus\nendpoint_listen \"127.0.0.1:{metrics}\"\n}}\n}}\n"
+        );
+    let ferric = Ferric::start(lab.path(), "server", port, &config);
+    let server = Server { lab, port, ferric };
+    get(&server, mode(server.dns_parameter(), METHODS[0]), SECRET).unwrap();
+    super::wait_until("the handshake is counted", || {
+        get_path(metrics, "/metrics").is_ok_and(|response| {
+            response.text.lines().any(|line| {
+                line.starts_with("ferric_tls_handshake_total")
+                    && line.contains(SECRET)
+                    && line.contains("ferric_tls_ech=\"accepted\"")
+            })
+        })
+    });
 }

@@ -162,8 +162,10 @@ The core server emits per-host TLS metrics for every HTTPS connection. Each metr
 | ---------------------------------- | ------------- | ---------------------------------------------------------------------------------------- | --------------------------------- |
 | `ferric.tls.certificate_not_after` | Gauge         | `ferric.host`, `ferric.tls.provider`, `crypto.certificate.serial_number`                 | Certificate `notAfter` in epoch seconds |
 | `ferric.tls.handshake.duration`    | Histogram     | `ferric.host`, `tls.protocol.version`, `tls.cipher_suite`, `ferric.tls.handshake.result` | TLS handshake latency             |
-| `ferric.tls.handshake.total`       | Counter       | `ferric.host`, `ferric.tls.handshake.result`                                             | TLS handshake attempts            |
+| `ferric.tls.handshake.total`       | Counter       | `ferric.host`, `ferric.tls.handshake.result`, `ferric.tls.ech`                           | TLS handshake attempts            |
 | `ferric.tls.connections.active`    | UpDownCounter | `ferric.host`                                                                            | Open TLS connections              |
+
+`ferric.tls.ech` is only there with [Encrypted Client Hello](/docs/configuration/security/ech) on, for successful handshakes. It is `accepted`, `not_accepted` or `not_offered`. Browsers without the HTTPS record of a host often send random data in place of an encrypted name, which also counts as `not_accepted`.
 
 ## Alerting patterns
 

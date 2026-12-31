@@ -101,6 +101,10 @@ The file has a private key in PEM format, followed by an `ECHCONFIG` block with 
 
 Several servers can share the file, for example behind a load balancer. If it is missing, one of them creates it, and the others wait for up to 5 seconds. All servers behind the same DNS name need the same keys. Ferric creates the file so that only its own user can read it, and reads it only at a start and reload.
 
+## See whether clients use it
+
+The attribute `ferric.tls.ech` of the metric `ferric.tls.handshake.total` tells for each successful handshake over TCP or a Unix socket whether Ferric `accepted` the encrypted name. See [TLS metrics](/docs/configuration/observability/metrics#tls-metrics).
+
 ## Errors
 
 Ferric never goes on without ECH if it can't use the settings. These are errors:

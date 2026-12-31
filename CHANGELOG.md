@@ -58,6 +58,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 #### Observability
 
+- **Use of Encrypted Client Hello**: with `ech`, the metric `ferric.tls.handshake.total` has the new attribute `ferric.tls.ech`, which tells whether Ferric accepted the encrypted name of a client.
 - **`SIGUSR1` reopens the log files**: after logrotate or another program has moved the log files, Ferric goes on in new files at the configured paths, without a lost line. Before, it wrote to the moved files until its next start, and `SIGUSR1` ended the process.
 
 ### Changed

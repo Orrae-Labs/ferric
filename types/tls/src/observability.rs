@@ -13,6 +13,7 @@ use ferric_observability::{
     MetricAttributeValue, MetricEvent, MetricValue, UnsignedOrFloat,
 };
 use num_bigint::ToBigInt;
+use rustls::client::EchStatus;
 use rustls_pki_types::CertificateDer;
 
 /// Name of the unified certificate `notAfter` gauge emitted by every TLS
@@ -54,6 +55,37 @@ impl HandshakeResult {
         match self {
             Self::Success => "success",
             Self::Error => "error",
+        }
+    }
+}
+
+/// What became of the Encrypted Client Hello of a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EchOutcome {
+    Accepted,
+    /// The client offered it, but no key of the server fits. Some clients send random
+    /// data when they have no key for the host, which looks the same.
+    NotAccepted,
+    NotOffered,
+}
+
+impl EchOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::NotAccepted => "not_accepted",
+            Self::NotOffered => "not_offered",
+        }
+    }
+}
+
+impl From<EchStatus> for EchOutcome {
+    fn from(status: EchStatus) -> Self {
+        match status {
+            EchStatus::Accepted => Self::Accepted,
+            EchStatus::Rejected | EchStatus::Grease | EchStatus::Offered => Self::NotAccepted,
+            EchStatus::NotOffered => Self::NotOffered,
         }
     }
 }
@@ -179,23 +211,35 @@ pub fn emit_handshake_duration(
     }));
 }
 
-pub fn emit_handshake_total(event_sink: &CompositeEventSink, host: &str, result: HandshakeResult) {
+/// Counts a TLS handshake. `ech` is `None` if Encrypted Client Hello is off, or if the
+/// handshake failed.
+pub fn emit_handshake_total(
+    event_sink: &CompositeEventSink,
+    host: &str,
+    result: HandshakeResult,
+    ech: Option<EchOutcome>,
+) {
     if event_sink.is_empty() {
         return;
     }
 
+    let mut attributes = vec![
+        (
+            "ferric.host",
+            MetricAttributeValue::String(host.to_string()),
+        ),
+        (
+            "ferric.tls.handshake.result",
+            MetricAttributeValue::StaticStr(result.as_str()),
+        ),
+    ];
+    attributes.extend(ech.map(|ech| {
+        let value = MetricAttributeValue::StaticStr(ech.as_str());
+        ("ferric.tls.ech", value)
+    }));
     event_sink.emit(Event::Metric(MetricEvent {
         name: HANDSHAKE_TOTAL_METRIC,
-        attributes: vec![
-            (
-                "ferric.host",
-                MetricAttributeValue::String(host.to_string()),
-            ),
-            (
-                "ferric.tls.handshake.result",
-                MetricAttributeValue::StaticStr(result.as_str()),
-            ),
-        ],
+        attributes,
         measurement: Measurement::Counter(UnsignedOrFloat::U64(1)),
         unit: Some("{handshake}"),
         description: Some("Total TLS handshake attempts"),
@@ -341,6 +385,15 @@ mod tests {
         assert_eq!(
             [HandshakeResult::Success, HandshakeResult::Error].map(HandshakeResult::as_str),
             ["success", "error"]
+        );
+        assert_eq!(
+            [
+                EchOutcome::Accepted,
+                EchOutcome::NotAccepted,
+                EchOutcome::NotOffered
+            ]
+            .map(EchOutcome::as_str),
+            ["accepted", "not_accepted", "not_offered"]
         );
     }
 }

@@ -544,7 +544,11 @@ async fn serve_tls(
         }
     };
 
-    let negotiated = NegotiatedTls::from_connection(tls_stream.get_ref().1, &host_tls.client_auth);
+    let negotiated = NegotiatedTls::from_connection(
+        tls_stream.get_ref().1,
+        &host_tls.client_auth,
+        accepted.server_config.ech.is_some(),
+    );
     let host = hinted_hostname
         .clone()
         .unwrap_or_else(|| "_global".to_string());
