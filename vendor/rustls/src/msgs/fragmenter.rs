@@ -59,6 +59,8 @@ impl MessageFragmenter {
     ///
     /// A `max_fragment_size` of `None` sets the highest allowable fragment size.
     ///
+    /// # Errors
+    ///
     /// Returns `BadMaxFragmentSize` if the size is smaller than 32 or larger than 16389.
     pub const fn set_max_fragment_size(
         &mut self,

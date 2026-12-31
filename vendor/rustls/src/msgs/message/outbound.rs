@@ -175,6 +175,8 @@ impl OutboundOpaqueMessage {
 
     /// Construct by decoding from a [`Reader`].
     ///
+    /// # Errors
+    ///
     /// `MessageError` allows callers to distinguish between valid prefixes (might
     /// become valid if we read more data) and invalid data.
     pub fn read(r: &mut Reader<'_>) -> Result<Self, MessageError> {

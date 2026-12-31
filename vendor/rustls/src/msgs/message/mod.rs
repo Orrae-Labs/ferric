@@ -48,6 +48,12 @@ impl<'a> MessagePayload<'a> {
         }
     }
 
+    /// Decodes `payload` as a message of type `typ`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidMessage`] if `payload` is not a valid message of that type,
+    /// or if `typ` is not one that carries messages.
     pub fn new(
         typ: ContentType,
         vers: ProtocolVersion,

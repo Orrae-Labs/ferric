@@ -61,6 +61,8 @@ impl<'a> InboundOpaqueMessage<'a> {
 
     /// For TLS1.3 (only), checks the length msg.payload is valid and removes the padding.
     ///
+    /// # Errors
+    ///
     /// Returns an error if the message (pre-unpadding) is too long, or the padding is invalid,
     /// or the inner content type is `change_cipher_spec`, or the message (post-unpadding) is
     /// too long.
