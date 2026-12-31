@@ -26,6 +26,7 @@ use crate::msgs::handshake::{
 };
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist;
+use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::KeyScheduleEarly;
 
 pub(super) type NextState<'a> = Box<dyn State<ClientConnectionData> + 'a>;
@@ -146,6 +147,202 @@ fn emit_client_hello_for_retry(
     cx: &mut ClientContext<'_>,
     mut ech_state: Option<EchState>,
 ) -> NextStateOrError<'static> {
+    let mut exts = client_extensions(
+        &mut input,
+        cx.data.ech_status,
+        ech_state.as_ref(),
+        retryreq,
+        &key_shares,
+        &extra_exts,
+    );
+    let config = &input.config;
+
+    // Do we have a SessionID or ticket cached for this host?
+    let tls13_session = prepare_resumption(input.resuming.as_ref(), &mut exts, suite, cx, config);
+
+    let cipher_suites = config
+        .provider
+        .cipher_suites
+        .iter()
+        .filter(|cs| cs.usable_for_protocol(cx.common.protocol))
+        .map(SupportedCipherSuite::suite)
+        .collect();
+
+    let mut chp_payload = ClientHelloPayload {
+        client_version: ProtocolVersion::TLSv1_2,
+        random: input.random,
+        session_id: input.session_id,
+        cipher_suites,
+        compression_methods: vec![Compression::Null],
+        extensions: exts,
+    };
+
+    let ech_grease_ext = config.ech_mode.as_ref().and_then(|mode| match mode {
+        EchMode::Grease(cfg) => Some(cfg.grease_ext(
+            config.provider.secure_random,
+            input.server_name.clone(),
+            &chp_payload,
+        )),
+        EchMode::Enable(_) => None,
+    });
+
+    chp_payload = offer_ech(
+        chp_payload,
+        ech_state.as_mut(),
+        ech_grease_ext,
+        retryreq,
+        tls13_session.as_ref(),
+        &mut cx.data.ech_status,
+        &mut input.prev_ech_ext,
+    )?;
+
+    // Note what extensions we sent.
+    input.hello.sent_extensions = chp_payload.collect_used();
+    input
+        .hello
+        .offered_cipher_suites
+        .clone_from(&chp_payload.cipher_suites);
+
+    let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(chp_payload));
+
+    let tls13_early_data_key_schedule = bind_psk(
+        ech_state.as_mut(),
+        tls13_session,
+        &transcript_buffer,
+        &mut chp,
+    );
+
+    send_client_hello(
+        chp,
+        retryreq,
+        &mut transcript_buffer,
+        &mut input.sent_tls13_fake_ccs,
+        cx.common,
+    );
+
+    // Calculate the hash of ClientHello and use it to derive EarlyTrafficSecret
+    let early_data_key_schedule =
+        tls13_early_data_key_schedule.map(|(resuming_suite, schedule)| {
+            if !cx.data.early_data.is_enabled() {
+                return schedule;
+            }
+
+            let (transcript_buffer, random) = match &ech_state {
+                // When using ECH the early data key schedule is derived based on the inner
+                // hello transcript and random.
+                Some(ech_state) => (
+                    &ech_state.inner_hello_transcript,
+                    &ech_state.inner_hello_random.0,
+                ),
+                None => (&transcript_buffer, &input.random.0),
+            };
+
+            tls13::derive_early_traffic_secret(
+                &*config.key_log,
+                cx,
+                resuming_suite.common.hash_provider,
+                &schedule,
+                &mut input.sent_tls13_fake_ccs,
+                transcript_buffer,
+                random,
+            );
+            schedule
+        });
+
+    let next = ExpectServerHello {
+        input,
+        transcript_buffer,
+        early_data_key_schedule,
+        key_shares,
+        suite,
+        ech_state,
+    };
+
+    Ok(if retryreq.is_none() {
+        Box::new(ExpectServerHelloOrHelloRetryRequest {
+            next,
+            extra_exts: extra_exts.into_owned(),
+        })
+    } else {
+        Box::new(next)
+    })
+}
+
+/// Fills in the PSK binder of `chp` if we resume `session`, and returns the key schedule for
+/// early data with the suite of the session.
+fn bind_psk(
+    ech_state: Option<&mut EchState>,
+    session: Option<persist::Retrieved<&persist::Tls13ClientSessionValue>>,
+    transcript_buffer: &HandshakeHashBuffer,
+    chp: &mut HandshakeMessagePayload<'_>,
+) -> Option<(&'static Tls13CipherSuite, KeyScheduleEarly)> {
+    match (ech_state, session) {
+        // If we're performing ECH and resuming, then the PSK binder will have been dealt with
+        // separately, and we need to take the early_data_key_schedule computed for the inner hello.
+        (Some(ech_state), Some(tls13_session)) => ech_state
+            .early_data_key_schedule
+            .take()
+            .map(|schedule| (tls13_session.suite(), schedule)),
+
+        // When we're not doing ECH and resuming, then the PSK binder need to be filled in as
+        // normal.
+        (_, Some(tls13_session)) => Some((
+            tls13_session.suite(),
+            tls13::fill_in_psk_binder(&tls13_session, transcript_buffer, chp),
+        )),
+
+        // No early key schedule in other cases.
+        _ => None,
+    }
+}
+
+/// Sends the `ClientHello` and adds it to the transcript.
+fn send_client_hello(
+    chp: HandshakeMessagePayload<'static>,
+    retryreq: Option<&HelloRetryRequest>,
+    transcript_buffer: &mut HandshakeHashBuffer,
+    sent_tls13_fake_ccs: &mut bool,
+    common: &mut CommonState,
+) {
+    let ch = Message {
+        version: match retryreq {
+            // <https://datatracker.ietf.org/doc/html/rfc8446#section-5.1>:
+            // "This value MUST be set to 0x0303 for all records generated
+            //  by a TLS 1.3 implementation ..."
+            Some(_) => ProtocolVersion::TLSv1_2,
+            // "... other than an initial ClientHello (i.e., one not
+            // generated after a HelloRetryRequest), where it MAY also be
+            // 0x0301 for compatibility purposes"
+            //
+            // (retryreq == None means we're in the "initial ClientHello" case)
+            None => ProtocolVersion::TLSv1_0,
+        },
+        payload: MessagePayload::handshake(chp),
+    };
+
+    if retryreq.is_some() {
+        // send dummy CCS to fool middleboxes prior
+        // to second client hello
+        tls13::emit_fake_ccs(sent_tls13_fake_ccs, common);
+    }
+
+    trace!("Sending ClientHello {ch:#?}");
+
+    transcript_buffer.add_message(&ch);
+    common.send_msg(ch, false);
+}
+
+/// The extensions of a `ClientHello`, without those of session resumption and of ECH.
+///
+/// Records in `input` whether certificate compression is offered.
+fn client_extensions(
+    input: &mut ClientHelloInput,
+    ech_status: EchStatus,
+    ech_state: Option<&EchState>,
+    retryreq: Option<&HelloRetryRequest>,
+    key_shares: &tls13::KeyShares,
+    extra_exts: &ClientExtensionsInput<'static>,
+) -> Box<ClientExtensions<'static>> {
     let config = &input.config;
     let mut exts = Box::new(ClientExtensions {
         named_groups: Some(
@@ -177,7 +374,7 @@ fn emit_client_hello_for_retry(
 
     exts.ec_point_formats = Some(SupportedEcPointFormats::default());
 
-    exts.server_name = match (ech_state.as_ref(), config.enable_sni) {
+    exts.server_name = match (ech_state, config.enable_sni) {
         // If we have ECH state we have a "cover name" to send in the outer hello
         // as the SNI domain name. This happens unconditionally so we ignore the
         // `enable_sni` value. That will be used later to decide what to do for
@@ -240,61 +437,39 @@ fn emit_client_hello_for_retry(
     // If this is a second client hello we're constructing in response to an HRR, and
     // we've rejected ECH or sent GREASE ECH, then we need to carry forward the
     // exact same ECH extension we used in the first hello.
-    if matches!(cx.data.ech_status, EchStatus::Rejected | EchStatus::Grease) & retryreq.is_some()
+    if matches!(ech_status, EchStatus::Rejected | EchStatus::Grease) & retryreq.is_some()
         && let Some(prev_ech_ext) = input.prev_ech_ext.take()
     {
         exts.encrypted_client_hello = Some(prev_ech_ext);
     }
 
-    // Do we have a SessionID or ticket cached for this host?
-    let tls13_session = prepare_resumption(input.resuming.as_ref(), &mut exts, suite, cx, config);
-
     // Extensions MAY be randomized
     // but they also need to keep the same order as the previous ClientHello
     exts.order_seed = input.hello.extension_order_seed;
 
-    let cipher_suites = config
-        .provider
-        .cipher_suites
-        .iter()
-        .filter_map(|cs| {
-            if cs.usable_for_protocol(cx.common.protocol) {
-                Some(cs.suite())
-            } else {
-                None
-            }
-        })
-        .collect();
+    exts
+}
 
-    let mut chp_payload = ClientHelloPayload {
-        client_version: ProtocolVersion::TLSv1_2,
-        random: input.random,
-        session_id: input.session_id,
-        cipher_suites,
-        compression_methods: vec![Compression::Null],
-        extensions: exts,
-    };
-
-    let ech_grease_ext = config.ech_mode.as_ref().and_then(|mode| match mode {
-        EchMode::Grease(cfg) => Some(cfg.grease_ext(
-            config.provider.secure_random,
-            input.server_name.clone(),
-            &chp_payload,
-        )),
-        EchMode::Enable(_) => None,
-    });
-
-    match (cx.data.ech_status, &mut ech_state) {
+/// Turns `chp_payload` into an ECH offer, or adds the GREASE extension to it, as the
+/// configuration and the state of ECH ask for.
+fn offer_ech(
+    mut chp_payload: ClientHelloPayload,
+    ech_state: Option<&mut EchState>,
+    ech_grease_ext: Option<Result<EncryptedClientHello, Error>>,
+    retryreq: Option<&HelloRetryRequest>,
+    session: Option<&persist::Retrieved<&persist::Tls13ClientSessionValue>>,
+    ech_status: &mut EchStatus,
+    prev_ech_ext: &mut Option<EncryptedClientHello>,
+) -> Result<ClientHelloPayload, Error> {
+    match (*ech_status, ech_state) {
         // If we haven't offered ECH, or have offered ECH but got a non-rejecting HRR, then
         // we need to replace the client hello payload with an ECH client hello payload.
         (EchStatus::NotOffered | EchStatus::Offered, Some(ech_state)) => {
             // Replace the client hello payload with an ECH client hello payload.
-            chp_payload = ech_state.ech_hello(chp_payload, retryreq, tls13_session.as_ref())?;
-            cx.data.ech_status = EchStatus::Offered;
+            chp_payload = ech_state.ech_hello(chp_payload, retryreq, session)?;
+            *ech_status = EchStatus::Offered;
             // Store the ECH extension in case we need to carry it forward in a subsequent hello.
-            input
-                .prev_ech_ext
-                .clone_from(&chp_payload.encrypted_client_hello);
+            prev_ech_ext.clone_from(&chp_payload.encrypted_client_hello);
         }
         // If we haven't offered ECH, and have no ECH state, then consider whether to use GREASE
         // ECH.
@@ -303,117 +478,17 @@ fn emit_client_hello_for_retry(
                 // Add the GREASE ECH extension.
                 let grease_ext = grease_ext?;
                 chp_payload.encrypted_client_hello = Some(grease_ext.clone());
-                cx.data.ech_status = EchStatus::Grease;
+                *ech_status = EchStatus::Grease;
                 // Store the GREASE ECH extension in case we need to carry it forward in a
                 // subsequent hello.
-                input.prev_ech_ext = Some(grease_ext);
+                *prev_ech_ext = Some(grease_ext);
             }
         }
         (EchStatus::Offered, None)
         | (EchStatus::Grease | EchStatus::Accepted | EchStatus::Rejected, _) => {}
     }
 
-    // Note what extensions we sent.
-    input.hello.sent_extensions = chp_payload.collect_used();
-    input
-        .hello
-        .offered_cipher_suites
-        .clone_from(&chp_payload.cipher_suites);
-
-    let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(chp_payload));
-
-    let tls13_early_data_key_schedule = match (ech_state.as_mut(), tls13_session) {
-        // If we're performing ECH and resuming, then the PSK binder will have been dealt with
-        // separately, and we need to take the early_data_key_schedule computed for the inner hello.
-        (Some(ech_state), Some(tls13_session)) => ech_state
-            .early_data_key_schedule
-            .take()
-            .map(|schedule| (tls13_session.suite(), schedule)),
-
-        // When we're not doing ECH and resuming, then the PSK binder need to be filled in as
-        // normal.
-        (_, Some(tls13_session)) => Some((
-            tls13_session.suite(),
-            tls13::fill_in_psk_binder(&tls13_session, &transcript_buffer, &mut chp),
-        )),
-
-        // No early key schedule in other cases.
-        _ => None,
-    };
-
-    let ch = Message {
-        version: match retryreq {
-            // <https://datatracker.ietf.org/doc/html/rfc8446#section-5.1>:
-            // "This value MUST be set to 0x0303 for all records generated
-            //  by a TLS 1.3 implementation ..."
-            Some(_) => ProtocolVersion::TLSv1_2,
-            // "... other than an initial ClientHello (i.e., one not
-            // generated after a HelloRetryRequest), where it MAY also be
-            // 0x0301 for compatibility purposes"
-            //
-            // (retryreq == None means we're in the "initial ClientHello" case)
-            None => ProtocolVersion::TLSv1_0,
-        },
-        payload: MessagePayload::handshake(chp),
-    };
-
-    if retryreq.is_some() {
-        // send dummy CCS to fool middleboxes prior
-        // to second client hello
-        tls13::emit_fake_ccs(&mut input.sent_tls13_fake_ccs, cx.common);
-    }
-
-    trace!("Sending ClientHello {ch:#?}");
-
-    transcript_buffer.add_message(&ch);
-    cx.common.send_msg(ch, false);
-
-    // Calculate the hash of ClientHello and use it to derive EarlyTrafficSecret
-    let early_data_key_schedule =
-        tls13_early_data_key_schedule.map(|(resuming_suite, schedule)| {
-            if !cx.data.early_data.is_enabled() {
-                return schedule;
-            }
-
-            let (transcript_buffer, random) = match &ech_state {
-                // When using ECH the early data key schedule is derived based on the inner
-                // hello transcript and random.
-                Some(ech_state) => (
-                    &ech_state.inner_hello_transcript,
-                    &ech_state.inner_hello_random.0,
-                ),
-                None => (&transcript_buffer, &input.random.0),
-            };
-
-            tls13::derive_early_traffic_secret(
-                &*config.key_log,
-                cx,
-                resuming_suite.common.hash_provider,
-                &schedule,
-                &mut input.sent_tls13_fake_ccs,
-                transcript_buffer,
-                random,
-            );
-            schedule
-        });
-
-    let next = ExpectServerHello {
-        input,
-        transcript_buffer,
-        early_data_key_schedule,
-        key_shares,
-        suite,
-        ech_state,
-    };
-
-    Ok(if retryreq.is_none() {
-        Box::new(ExpectServerHelloOrHelloRetryRequest {
-            next,
-            extra_exts: extra_exts.into_owned(),
-        })
-    } else {
-        Box::new(next)
-    })
+    Ok(chp_payload)
 }
 
 /// Prepares `exts` and `cx` with TLS 1.3 session resumption.
@@ -656,20 +731,13 @@ impl ExpectServerHelloOrHelloRetryRequest {
         Box::new(self.next)
     }
 
-    fn handle_hello_retry_request(
-        mut self,
+    /// Refuses a `HelloRetryRequest` that does not fit our `ClientHello`, and returns the
+    /// cipher suite that it selects.
+    fn check_hello_retry_request(
+        &self,
         cx: &mut ClientContext<'_>,
-        m: &Message<'_>,
-    ) -> NextStateOrError<'static> {
-        let hrr = require_handshake_msg!(
-            m,
-            HandshakeType::HelloRetryRequest,
-            HandshakePayload::HelloRetryRequest
-        )?;
-        trace!("Got HRR {hrr:?}");
-
-        cx.common.check_aligned_handshake()?;
-
+        hrr: &HelloRetryRequest,
+    ) -> Result<SupportedCipherSuite, Error> {
         // A retry request is illegal if it contains no cookie and asks for
         // retry of a group we already sent.
         let config = &self.next.input.config;
@@ -763,6 +831,26 @@ impl ExpectServerHelloOrHelloRetryRequest {
                 )
             });
         }
+
+        Ok(cs)
+    }
+
+    fn handle_hello_retry_request(
+        mut self,
+        cx: &mut ClientContext<'_>,
+        m: &Message<'_>,
+    ) -> NextStateOrError<'static> {
+        let hrr = require_handshake_msg!(
+            m,
+            HandshakeType::HelloRetryRequest,
+            HandshakePayload::HelloRetryRequest
+        )?;
+        trace!("Got HRR {hrr:?}");
+
+        cx.common.check_aligned_handshake()?;
+
+        let cs = self.check_hello_retry_request(cx, hrr)?;
+        let config = &self.next.input.config;
 
         // HRR selects the ciphersuite.
         cx.common.suite = Some(cs);

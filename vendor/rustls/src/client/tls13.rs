@@ -100,56 +100,13 @@ pub(super) fn handle_server_hello(
     };
     cx.common.kx_state = KxState::Start(group);
 
-    let key_schedule_pre_handshake = if let (Some(selected_psk), Some(early_key_schedule)) =
-        (server_hello.preshared_key, early_data_key_schedule)
-    {
-        match &resuming_session {
-            Some(resuming) => {
-                let Some(resuming_suite) = suite.can_resume_from(resuming.suite()) else {
-                    return Err({
-                        cx.common.send_fatal_alert(
-                            AlertDescription::IllegalParameter,
-                            PeerMisbehaved::ResumptionOfferedWithIncompatibleCipherSuite,
-                        )
-                    });
-                };
-
-                // If the server varies the suite here, we will have encrypted early data with
-                // the wrong suite.
-                if cx.data.early_data.is_enabled() && resuming_suite != suite {
-                    return Err({
-                        cx.common.send_fatal_alert(
-                            AlertDescription::IllegalParameter,
-                            PeerMisbehaved::EarlyDataOfferedWithVariedCipherSuite,
-                        )
-                    });
-                }
-
-                if selected_psk != 0 {
-                    return Err({
-                        cx.common.send_fatal_alert(
-                            AlertDescription::IllegalParameter,
-                            PeerMisbehaved::SelectedInvalidPsk,
-                        )
-                    });
-                }
-
-                debug!("Resuming using PSK");
-                // The key schedule has been initialized and set in fill_in_psk_binder()
-            }
-            _ => {
-                return Err(PeerMisbehaved::SelectedUnofferedPsk.into());
-            }
-        }
-        KeySchedulePreHandshake::from(early_key_schedule)
-    } else {
-        debug!("Not resuming");
-        // Discard the early data key schedule.
-        cx.data.early_data.rejected();
-        cx.common.early_traffic = false;
-        resuming_session.take();
-        KeySchedulePreHandshake::new(suite)
-    };
+    let key_schedule_pre_handshake = start_key_schedule(
+        cx,
+        server_hello.preshared_key,
+        early_data_key_schedule,
+        &mut resuming_session,
+        suite,
+    )?;
 
     cx.common.kx_state.complete();
     let shared_secret = our_key_share
@@ -226,6 +183,64 @@ pub(super) fn handle_server_hello(
         kx_group: their_key_share.group,
         hello,
     }))
+}
+
+/// Starts the key schedule from the PSK that the server selected, or without one.
+///
+/// Drops `resuming_session` if the server does not resume it.
+fn start_key_schedule(
+    cx: &mut ClientContext<'_>,
+    selected_psk: Option<u16>,
+    early_data_key_schedule: Option<KeyScheduleEarly>,
+    resuming_session: &mut Option<persist::Tls13ClientSessionValue>,
+    suite: &'static Tls13CipherSuite,
+) -> Result<KeySchedulePreHandshake, Error> {
+    let (Some(selected_psk), Some(early_key_schedule)) = (selected_psk, early_data_key_schedule)
+    else {
+        debug!("Not resuming");
+        // Discard the early data key schedule.
+        cx.data.early_data.rejected();
+        cx.common.early_traffic = false;
+        resuming_session.take();
+        return Ok(KeySchedulePreHandshake::new(suite));
+    };
+
+    let Some(resuming) = resuming_session else {
+        return Err(PeerMisbehaved::SelectedUnofferedPsk.into());
+    };
+
+    let Some(resuming_suite) = suite.can_resume_from(resuming.suite()) else {
+        return Err({
+            cx.common.send_fatal_alert(
+                AlertDescription::IllegalParameter,
+                PeerMisbehaved::ResumptionOfferedWithIncompatibleCipherSuite,
+            )
+        });
+    };
+
+    // If the server varies the suite here, we will have encrypted early data with
+    // the wrong suite.
+    if cx.data.early_data.is_enabled() && resuming_suite != suite {
+        return Err({
+            cx.common.send_fatal_alert(
+                AlertDescription::IllegalParameter,
+                PeerMisbehaved::EarlyDataOfferedWithVariedCipherSuite,
+            )
+        });
+    }
+
+    if selected_psk != 0 {
+        return Err({
+            cx.common.send_fatal_alert(
+                AlertDescription::IllegalParameter,
+                PeerMisbehaved::SelectedInvalidPsk,
+            )
+        });
+    }
+
+    debug!("Resuming using PSK");
+    // The key schedule has been initialized and set in fill_in_psk_binder()
+    Ok(KeySchedulePreHandshake::from(early_key_schedule))
 }
 
 /// The key exchanges started for the key shares of a `ClientHello`.
@@ -535,23 +550,14 @@ struct ExpectEncryptedExtensions {
     hello: ClientHelloDetails,
 }
 
-impl State<ClientConnectionData> for ExpectEncryptedExtensions {
-    fn handle<'m>(
-        mut self: Box<Self>,
+impl ExpectEncryptedExtensions {
+    /// Checks and applies the extensions of the server, and returns its ECH retry configs if
+    /// it rejected our offer.
+    fn process_extensions(
+        &self,
         cx: &mut ClientContext<'_>,
-        m: Message<'m>,
-    ) -> hs::NextStateOrError<'m>
-    where
-        Self: 'm,
-    {
-        let exts = require_handshake_msg!(
-            m,
-            HandshakeType::EncryptedExtensions,
-            HandshakePayload::EncryptedExtensions
-        )?;
-        debug!("TLS1.3 encrypted extensions: {exts:?}");
-        self.transcript.add_message(&m);
-
+        exts: &ServerExtensions<'_>,
+    ) -> Result<Option<Vec<EchConfigPayload>>, Error> {
         validate_encrypted_extensions(cx.common, &self.hello, exts)?;
         hs::process_alpn_protocol(
             cx.common,
@@ -612,6 +618,29 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
                 }
             }
         }
+
+        Ok(ech_retry_configs)
+    }
+}
+
+impl State<ClientConnectionData> for ExpectEncryptedExtensions {
+    fn handle<'m>(
+        mut self: Box<Self>,
+        cx: &mut ClientContext<'_>,
+        m: Message<'m>,
+    ) -> hs::NextStateOrError<'m>
+    where
+        Self: 'm,
+    {
+        let exts = require_handshake_msg!(
+            m,
+            HandshakeType::EncryptedExtensions,
+            HandshakePayload::EncryptedExtensions
+        )?;
+        debug!("TLS1.3 encrypted extensions: {exts:?}");
+        self.transcript.add_message(&m);
+
+        let ech_retry_configs = self.process_extensions(cx, exts)?;
 
         if let Some(resuming_session) = self.resuming_session {
             let was_early_traffic = cx.common.early_traffic;
