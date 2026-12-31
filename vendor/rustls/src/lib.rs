@@ -280,46 +280,11 @@ pub mod internal {
     }
 }
 
-/// Unbuffered connection API
-///
-/// This is an alternative to the [`crate::ConnectionCommon`] API that does not internally buffer
-/// TLS nor plaintext data. Instead those buffers are managed by the API user so they have
-/// control over when and how to allocate, resize and dispose of them.
-///
-/// This API is lower level than the `ConnectionCommon` API and is built around a state machine
-/// interface where the API user must handle each state to advance and complete the
-/// handshake process.
-///
-/// Like the `ConnectionCommon` API, no IO happens internally so all IO must be handled by the API
-/// user. Unlike the `ConnectionCommon` API, this API does not make use of the [`std::io::Read`] and
-/// [`std::io::Write`] traits so it's usable in no-std context.
-///
-/// The entry points into this API are [`crate::client::UnbufferedClientConnection::new`],
-/// [`crate::server::UnbufferedServerConnection::new`] and
-/// [`unbuffered::UnbufferedConnectionCommon::process_tls_records`]. The state machine API is
-/// documented in [`unbuffered::ConnectionState`].
-///
-/// # Examples
-///
-/// [`unbuffered-client`] and [`unbuffered-server`] are examples that fully exercise the API in
-/// std, non-async context.
-///
-/// [`unbuffered-client`]: https://github.com/rustls/rustls/blob/main/examples/src/bin/unbuffered-client.rs
-/// [`unbuffered-server`]: https://github.com/rustls/rustls/blob/main/examples/src/bin/unbuffered-server.rs
-pub mod unbuffered {
-    pub use crate::conn::UnbufferedConnectionCommon;
-    pub use crate::conn::unbuffered::{
-        AppDataRecord, ConnectionState, EncodeError, EncodeTlsData, EncryptError,
-        InsufficientSizeError, ReadEarlyData, ReadTraffic, TransmitTlsData, UnbufferedStatus,
-        WriteTraffic,
-    };
-}
-
 // The public interface is:
 pub use crate::builder::{ConfigBuilder, ConfigSide, WantsVerifier, WantsVersions};
 pub use crate::common_state::{CommonState, HandshakeKind, IoState, Side};
 pub use crate::conn::{Connection, Reader, Writer};
-pub use crate::conn::{ConnectionCommon, SideData, kernel};
+pub use crate::conn::{ConnectionCommon, SideData};
 pub use crate::enums::{
     AlertDescription, CertificateCompressionAlgorithm, CipherSuite, ContentType, HandshakeType,
     ProtocolVersion, SignatureAlgorithm, SignatureScheme,
@@ -335,7 +300,7 @@ pub use crate::msgs::enums::NamedGroup;
 pub use crate::msgs::handshake::{DistinguishedName, TrustAnchorId};
 pub use crate::stream::{Stream, StreamOwned};
 pub use crate::suites::{
-    CipherSuiteCommon, ConnectionTrafficSecrets, ExtractedSecrets, SupportedCipherSuite,
+    CipherSuiteCommon, SupportedCipherSuite,
 };
 pub use crate::ticketer::TicketRotator;
 pub use crate::tls13::Tls13CipherSuite;
@@ -357,9 +322,9 @@ pub mod client {
 
     pub use builder::WantsClientCert;
     pub use client_conn::{
-        ClientConfig, ClientConnectionData, ClientSessionStore, EarlyDataError, KeyShareSelection,
+        ClientConfig, ClientConnectionData, ClientSessionStore, KeyShareSelection,
         KeyShareSelector, PostQuantumAndClassical, ResolvesClientCert, Resumption,
-        ServerTrustAnchors, TicketRequest, UnbufferedClientConnection,
+        ServerTrustAnchors, TicketRequest,
     };
     pub use client_conn::{ClientConnection, WriteEarlyData};
     pub use ech::{EchConfig, EchGreaseConfig, EchMode, EchStatus};
@@ -400,7 +365,7 @@ pub mod server {
     pub use handy::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage};
     pub use server_conn::{
         Accepted, ClientHello, ProducesTickets, ResolvedServerCert, ResolvesServerCert,
-        ServerConfig, ServerConnectionData, StoresServerSessions, UnbufferedServerConnection,
+        ServerConfig, ServerConnectionData, StoresServerSessions,
     };
     pub use server_conn::{AcceptedAlert, Acceptor, ReadEarlyData, ServerConnection};
 

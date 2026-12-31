@@ -5,7 +5,7 @@ use aws_lc_rs::{aead, hkdf, hmac};
 use crate::crypto;
 use crate::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, Iv, MessageDecrypter, MessageEncrypter, Nonce,
-    Tls13AeadAlgorithm, UnsupportedOperationError, make_tls13_aad,
+    Tls13AeadAlgorithm, make_tls13_aad,
 };
 use crate::crypto::tls13::{Hkdf, HkdfExpander, OkmBlock, OutputLengthError};
 use crate::enums::{CipherSuite, ContentType, ProtocolVersion};
@@ -13,7 +13,7 @@ use crate::error::Error;
 use crate::msgs::message::{
     InboundPlainMessage, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload,
 };
-use crate::suites::{CipherSuiteCommon, ConnectionTrafficSecrets, SupportedCipherSuite};
+use crate::suites::{CipherSuiteCommon, SupportedCipherSuite};
 use crate::tls13::Tls13CipherSuite;
 
 /// The TLS1.3 ciphersuite TLS_CHACHA20_POLY1305_SHA256
@@ -104,14 +104,6 @@ impl Tls13AeadAlgorithm for Chacha20Poly1305Aead {
         self.0.key_len()
     }
 
-    fn extract_keys(
-        &self,
-        key: AeadKey,
-        iv: Iv,
-    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
-        Ok(ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv })
-    }
-
     fn fips(&self) -> bool {
         false // not FIPS approved
     }
@@ -132,14 +124,6 @@ impl Tls13AeadAlgorithm for Aes256GcmAead {
         self.0.key_len()
     }
 
-    fn extract_keys(
-        &self,
-        key: AeadKey,
-        iv: Iv,
-    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
-        Ok(ConnectionTrafficSecrets::Aes256Gcm { key, iv })
-    }
-
     fn fips(&self) -> bool {
         super::fips()
     }
@@ -158,14 +142,6 @@ impl Tls13AeadAlgorithm for Aes128GcmAead {
 
     fn key_len(&self) -> usize {
         self.0.key_len()
-    }
-
-    fn extract_keys(
-        &self,
-        key: AeadKey,
-        iv: Iv,
-    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
-        Ok(ConnectionTrafficSecrets::Aes128Gcm { key, iv })
     }
 
     fn fips(&self) -> bool {

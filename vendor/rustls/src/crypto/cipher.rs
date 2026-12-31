@@ -1,4 +1,3 @@
-use core::fmt;
 
 use zeroize::Zeroize;
 
@@ -9,7 +8,6 @@ pub use crate::msgs::message::{
     BorrowedPayload, InboundOpaqueMessage, InboundPlainMessage, OutboundChunks,
     OutboundOpaqueMessage, OutboundPlainMessage, PlainMessage, PrefixedPayload,
 };
-use crate::suites::ConnectionTrafficSecrets;
 
 /// Factory trait for building `MessageEncrypter` and `MessageDecrypter` for a TLS1.3 cipher suite.
 pub trait Tls13AeadAlgorithm: Send + Sync {
@@ -22,39 +20,11 @@ pub trait Tls13AeadAlgorithm: Send + Sync {
     /// The length of key in bytes required by `encrypter()` and `decrypter()`.
     fn key_len(&self) -> usize;
 
-    /// Convert the key material from `key`/`iv`, into a `ConnectionTrafficSecrets` item.
-    ///
-    /// May return [`UnsupportedOperationError`] if the AEAD algorithm is not a supported
-    /// variant of `ConnectionTrafficSecrets`.
-    fn extract_keys(
-        &self,
-        key: AeadKey,
-        iv: Iv,
-    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError>;
-
     /// Return `true` if this is backed by a FIPS-approved implementation.
     fn fips(&self) -> bool {
         false
     }
 }
-
-/// An error indicating that the AEAD algorithm does not support the requested operation.
-#[derive(Debug, Eq, PartialEq, Clone, Copy)]
-pub struct UnsupportedOperationError;
-
-impl From<UnsupportedOperationError> for Error {
-    fn from(value: UnsupportedOperationError) -> Self {
-        Self::General(value.to_string())
-    }
-}
-
-impl fmt::Display for UnsupportedOperationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "operation not supported")
-    }
-}
-
-impl std::error::Error for UnsupportedOperationError {}
 
 /// Objects with this trait can decrypt TLS messages.
 pub trait MessageDecrypter: Send + Sync {

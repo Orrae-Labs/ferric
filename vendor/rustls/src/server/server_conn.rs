@@ -1,7 +1,6 @@
 use core::fmt;
 use core::fmt::{Debug, Formatter};
 use core::marker::PhantomData;
-use core::ops::{Deref, DerefMut};
 use std::io;
 
 use pki_types::{DnsName, UnixTime};
@@ -11,20 +10,18 @@ use crate::WantsVerifier;
 use crate::builder::ConfigBuilder;
 use crate::common_state::State;
 use crate::common_state::{CommonState, Side};
-use crate::conn::{ConnectionCommon, ConnectionCore, UnbufferedConnectionCommon};
+use crate::conn::{ConnectionCommon, ConnectionCore};
 #[cfg(doc)]
 use crate::crypto;
 use crate::crypto::CryptoProvider;
 use crate::enums::{CertificateType, CipherSuite, SignatureScheme};
 use crate::error::Error;
-use crate::kernel::KernelConnection;
 use log::trace;
 use crate::msgs::base::Payload;
 use crate::msgs::handshake::{
     ClientHelloPayload, ProtocolName, ServerExtensionsInput, TrustAnchorId,
 };
 use crate::msgs::message::Message;
-use crate::suites::ExtractedSecrets;
 use std::sync::Arc;
 use crate::time_provider::DefaultTimeProvider;
 use crate::time_provider::TimeProvider;
@@ -383,10 +380,6 @@ pub struct ServerConfig {
     /// does nothing.
     pub key_log: Arc<dyn KeyLog>,
 
-    /// Allows traffic secrets to be extracted after the handshake,
-    /// e.g. for kTLS setup.
-    pub enable_secret_extraction: bool,
-
     /// Amount of early data to accept for sessions created by
     /// this config.  Specify 0 to disable early data.  The
     /// default is 0.
@@ -614,8 +607,7 @@ mod connection {
     use crate::conn::{ConnectionCommon, ConnectionCore};
     use crate::error::Error;
     use crate::server::hs;
-    use crate::suites::ExtractedSecrets;
-    use std::sync::Arc;
+        use std::sync::Arc;
     use crate::vecbuf::ChunkVecBuffer;
 
     /// Allows reading of early data in resumed TLS1.3 connections.
@@ -741,12 +733,6 @@ mod connection {
         /// configuration that NIST recommends, as well as ECH HPKE suites if applicable.
         pub fn fips(&self) -> bool {
             self.inner.core.common_state.fips
-        }
-
-        /// Extract secrets, so they can be used when configuring kTLS, for example.
-        /// Should be used with care as it exposes secret key material.
-        pub fn dangerous_extract_secrets(self) -> Result<ExtractedSecrets, Error> {
-            self.inner.dangerous_extract_secrets()
         }
     }
 
@@ -945,74 +931,6 @@ mod connection {
 
 pub use connection::{AcceptedAlert, Acceptor, ReadEarlyData, ServerConnection};
 
-/// Unbuffered version of `ServerConnection`
-///
-/// See the [`crate::unbuffered`] module docs for more details
-pub struct UnbufferedServerConnection {
-    inner: UnbufferedConnectionCommon<ServerConnectionData>,
-}
-
-impl UnbufferedServerConnection {
-    /// Make a new ServerConnection. `config` controls how we behave in the TLS protocol.
-    pub fn new(config: Arc<ServerConfig>) -> Result<Self, Error> {
-        Ok(Self {
-            inner: UnbufferedConnectionCommon::from(ConnectionCore::for_server(
-                config,
-                ServerExtensionsInput::default(),
-            )?),
-        })
-    }
-
-    /// Extract secrets, so they can be used when configuring kTLS, for example.
-    /// Should be used with care as it exposes secret key material.
-    #[deprecated = "dangerous_extract_secrets() does not support session tickets or \
-                    key updates, use dangerous_into_kernel_connection() instead"]
-    pub fn dangerous_extract_secrets(self) -> Result<ExtractedSecrets, Error> {
-        self.inner.dangerous_extract_secrets()
-    }
-
-    /// Extract secrets and an [`KernelConnection`] object.
-    ///
-    /// This allows you use rustls to manage keys and then manage encryption and
-    /// decryption yourself (e.g. for kTLS).
-    ///
-    /// Should be used with care as it exposes secret key material.
-    ///
-    /// See the [`crate::kernel`] documentations for details on prerequisites
-    /// for calling this method.
-    pub fn dangerous_into_kernel_connection(
-        self,
-    ) -> Result<(ExtractedSecrets, KernelConnection<ServerConnectionData>), Error> {
-        self.inner
-            .core
-            .dangerous_into_kernel_connection()
-    }
-}
-
-impl Deref for UnbufferedServerConnection {
-    type Target = UnbufferedConnectionCommon<ServerConnectionData>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl DerefMut for UnbufferedServerConnection {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
-}
-
-impl UnbufferedConnectionCommon<ServerConnectionData> {
-    pub(crate) fn pop_early_data(&mut self) -> Option<Vec<u8>> {
-        self.core.data.early_data.pop()
-    }
-
-    pub(crate) fn peek_early_data(&self) -> Option<&[u8]> {
-        self.core.data.early_data.peek()
-    }
-}
-
 /// Represents a `ClientHello` message received through the [`Acceptor`].
 ///
 /// Contains the state required to resume the connection through [`Accepted::into_connection()`].
@@ -1065,8 +983,6 @@ impl Accepted {
             // is with the fragment size configured in the `ServerConfig`.
             return Err((err, AcceptedAlert::empty()));
         }
-
-        self.connection.enable_secret_extraction = config.enable_secret_extraction;
 
         let state = hs::ExpectClientHello::new(config, ServerExtensionsInput::default());
         let mut cx = hs::ServerContext::from(&mut self.connection);
@@ -1150,20 +1066,6 @@ impl EarlyDataState {
         matches!(self, Self::Rejected)
     }
 
-    fn peek(&self) -> Option<&[u8]> {
-        match self {
-            Self::Accepted { received, .. } => received.peek(),
-            _ => None,
-        }
-    }
-
-    fn pop(&mut self) -> Option<Vec<u8>> {
-        match self {
-            Self::Accepted { received, .. } => received.pop(),
-            _ => None,
-        }
-    }
-
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Accepted { received, .. } => received.read(buf),
@@ -1209,7 +1111,6 @@ impl ConnectionCore<ServerConnectionData> {
     ) -> Result<Self, Error> {
         let mut common = CommonState::new(Side::Server);
         common.set_max_fragment_size(config.max_fragment_size)?;
-        common.enable_secret_extraction = config.enable_secret_extraction;
         common.fips = config.fips();
         Ok(Self::new(
             Box::new(hs::ExpectClientHello::new(config, extra_exts)),

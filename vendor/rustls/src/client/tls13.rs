@@ -9,10 +9,9 @@ use crate::client::common::{ClientAuthDetails, ClientHelloDetails, ServerCertDet
 use crate::client::ech::{self, EchState, EchStatus};
 use crate::client::{ClientConfig, ClientSessionStore, hs};
 use crate::common_state::{
-    CommonState, HandshakeFlight, HandshakeKind, KxState, Protocol, Side, State,
+    CommonState, HandshakeFlight, HandshakeKind, KxState, Protocol, State,
 };
 use crate::conn::ConnectionRandoms;
-use crate::conn::kernel::{Direction, KernelContext, KernelState};
 use crate::crypto::hash::Hash;
 use crate::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
 use crate::enums::{
@@ -34,7 +33,6 @@ use crate::msgs::handshake::{
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist::{self, Retrieved};
 use crate::sign::{CertifiedKey, Signer};
-use crate::suites::PartiallyExtractedSecrets;
 use std::sync::Arc;
 use crate::tls13::key_schedule::{
     KeyScheduleEarly, KeyScheduleHandshake, KeySchedulePreHandshake, KeyScheduleResumption,
@@ -44,7 +42,7 @@ use crate::tls13::{
     Tls13CipherSuite, construct_client_verify_message, construct_server_verify_message,
 };
 use crate::verify::{self, DigitallySignedStruct};
-use crate::{ConnectionTrafficSecrets, KeyLog, compress, crypto};
+use crate::{KeyLog, compress, crypto};
 
 // Extensions we expect in plaintext in the ServerHello.
 static ALLOWED_PLAINTEXT_EXTS: &[ExtensionType] = &[
@@ -1580,24 +1578,29 @@ struct ExpectTraffic {
 }
 
 impl ExpectTraffic {
-    fn handle_new_ticket_impl(
+    fn handle_new_ticket_tls13(
         &mut self,
-        cx: &mut KernelContext<'_>,
+        cx: &mut ClientContext<'_>,
         nst: &NewSessionTicketPayloadTls13,
     ) -> Result<(), Error> {
+        cx.common.tls13_tickets_received = cx
+            .common
+            .tls13_tickets_received
+            .saturating_add(1);
+
         let secret = self
             .resumption
             .derive_ticket_psk(&nst.nonce.0);
 
         let now = self.config.current_time()?;
 
-        #[allow(unused_mut)]
         let mut value = persist::Tls13ClientSessionValue::new(
             self.suite,
             nst.ticket.clone(),
             secret.as_ref(),
-            cx.peer_certificates
-                .cloned()
+            cx.common
+                .peer_certificates
+                .clone()
                 .unwrap_or_default(),
             &self.config.verifier,
             &self.config.client_auth_cert_resolver,
@@ -1609,7 +1612,7 @@ impl ExpectTraffic {
                 .unwrap_or_default(),
         );
 
-        if cx.is_quic() {
+        if cx.common.is_quic() {
             // RFC 9001 section 4.6.1: the only valid `max_early_data_size` is 0xffffffff.
             if let Some(sz) = nst.extensions.max_early_data_size {
                 if sz != 0xffff_ffff {
@@ -1617,7 +1620,7 @@ impl ExpectTraffic {
                 }
             }
 
-            if let Some(quic_params) = &cx.quic.params {
+            if let Some(quic_params) = &cx.common.quic.params {
                 value.set_quic_params(quic_params);
             }
         }
@@ -1625,23 +1628,6 @@ impl ExpectTraffic {
         self.session_storage
             .insert_tls13_ticket(self.server_name.clone(), value);
         Ok(())
-    }
-
-    fn handle_new_ticket_tls13(
-        &mut self,
-        cx: &mut ClientContext<'_>,
-        nst: &NewSessionTicketPayloadTls13,
-    ) -> Result<(), Error> {
-        let mut kcx = KernelContext {
-            peer_certificates: cx.common.peer_certificates.as_ref(),
-            protocol: cx.common.protocol,
-            quic: &cx.common.quic,
-        };
-        cx.common.tls13_tickets_received = cx
-            .common
-            .tls13_tickets_received
-            .saturating_add(1);
-        self.handle_new_ticket_impl(&mut kcx, nst)
     }
 
     fn handle_key_update(
@@ -1719,35 +1705,8 @@ impl State<ClientConnectionData> for ExpectTraffic {
             .export_keying_material(output, label, context)
     }
 
-    fn extract_secrets(&self) -> Result<PartiallyExtractedSecrets, Error> {
-        self.key_schedule
-            .extract_secrets(Side::Client)
-    }
-
-    fn into_external_state(self: Box<Self>) -> Result<Box<dyn KernelState + 'static>, Error> {
-        Ok(self)
-    }
-
     fn into_owned(self: Box<Self>) -> hs::NextState<'static> {
         self
-    }
-}
-
-impl KernelState for ExpectTraffic {
-    fn update_secrets(&mut self, dir: Direction) -> Result<ConnectionTrafficSecrets, Error> {
-        self.key_schedule
-            .refresh_traffic_secret(match dir {
-                Direction::Transmit => Side::Client,
-                Direction::Receive => Side::Server,
-            })
-    }
-
-    fn handle_new_session_ticket(
-        &mut self,
-        cx: &mut KernelContext<'_>,
-        message: &NewSessionTicketPayloadTls13,
-    ) -> Result<(), Error> {
-        self.handle_new_ticket_impl(cx, message)
     }
 }
 
@@ -1782,27 +1741,7 @@ impl State<ClientConnectionData> for ExpectQuicTraffic {
             .export_keying_material(output, label, context)
     }
 
-    fn into_external_state(self: Box<Self>) -> Result<Box<dyn KernelState + 'static>, Error> {
-        Ok(self)
-    }
-
     fn into_owned(self: Box<Self>) -> hs::NextState<'static> {
         self
-    }
-}
-
-impl KernelState for ExpectQuicTraffic {
-    fn update_secrets(&mut self, _: Direction) -> Result<ConnectionTrafficSecrets, Error> {
-        Err(Error::General(
-            "KeyUpdate is not supported for QUIC connections".into(),
-        ))
-    }
-
-    fn handle_new_session_ticket(
-        &mut self,
-        cx: &mut KernelContext<'_>,
-        nst: &NewSessionTicketPayloadTls13,
-    ) -> Result<(), Error> {
-        self.0.handle_new_ticket_impl(cx, nst)
     }
 }

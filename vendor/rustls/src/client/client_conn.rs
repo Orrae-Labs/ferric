@@ -1,5 +1,4 @@
 use core::marker::PhantomData;
-use core::ops::{Deref, DerefMut};
 use core::{fmt, mem};
 
 use pki_types::{ServerName, UnixTime};
@@ -10,20 +9,18 @@ use crate::WantsVerifier;
 use crate::builder::ConfigBuilder;
 use crate::client::{EchMode, EchStatus};
 use crate::common_state::{CommonState, Protocol, Side};
-use crate::conn::{ConnectionCore, UnbufferedConnectionCommon};
+use crate::conn::ConnectionCore;
 use crate::crypto::{CryptoProvider, SupportedKxGroup};
 use crate::enums::{CipherSuite, SignatureScheme};
 use crate::error::Error;
-use crate::kernel::KernelConnection;
 use log::trace;
 use crate::msgs::enums::NamedGroup;
 use crate::msgs::handshake::{ClientExtensionsInput, TrustAnchorId};
 use crate::msgs::persist;
-use crate::suites::{ExtractedSecrets, SupportedCipherSuite};
+use crate::suites::SupportedCipherSuite;
 use std::sync::Arc;
 use crate::time_provider::DefaultTimeProvider;
 use crate::time_provider::TimeProvider;
-use crate::unbuffered::{EncryptError, TransmitTlsData};
 #[cfg(doc)]
 use crate::{DistinguishedName, crypto};
 use crate::{KeyLog, WantsVersions, compress, quic, sign, verify, versions};
@@ -195,10 +192,6 @@ pub struct ClientConfig {
     /// How to output key material for debugging.  The default
     /// does nothing.
     pub key_log: Arc<dyn KeyLog>,
-
-    /// Allows traffic secrets to be extracted after the handshake,
-    /// e.g. for kTLS setup.
-    pub enable_secret_extraction: bool,
 
     /// Whether to send data on the first flight ("early data") in
     /// TLS 1.3 handshakes.
@@ -681,7 +674,6 @@ mod connection {
     use crate::common_state::Protocol;
     use crate::conn::{ConnectionCommon, ConnectionCore};
     use crate::error::Error;
-    use crate::suites::ExtractedSecrets;
     use std::sync::Arc;
 
     /// Stub that implements io::Write and dispatches to `write_early_data`.
@@ -803,12 +795,6 @@ mod connection {
             self.inner.core.is_early_data_accepted()
         }
 
-        /// Extract secrets, so they can be used when configuring kTLS, for example.
-        /// Should be used with care as it exposes secret key material.
-        pub fn dangerous_extract_secrets(self) -> Result<ExtractedSecrets, Error> {
-            self.inner.dangerous_extract_secrets()
-        }
-
         /// Return the connection's Encrypted Client Hello (ECH) status.
         pub fn ech_status(&self) -> EchStatus {
             self.inner.core.data.ech_status
@@ -898,7 +884,6 @@ impl ConnectionCore<ClientConnectionData> {
         let mut common_state = CommonState::new(Side::Client);
         common_state.set_max_fragment_size(config.max_fragment_size)?;
         common_state.protocol = proto;
-        common_state.enable_secret_extraction = config.enable_secret_extraction;
         common_state.fips = config.fips();
         let mut data = ClientConnectionData::new();
 
@@ -918,176 +903,6 @@ impl ConnectionCore<ClientConnectionData> {
         self.data.early_data.is_accepted()
     }
 }
-
-/// Unbuffered version of `ClientConnection`
-///
-/// See the [`crate::unbuffered`] module docs for more details
-pub struct UnbufferedClientConnection {
-    inner: UnbufferedConnectionCommon<ClientConnectionData>,
-}
-
-impl UnbufferedClientConnection {
-    /// Make a new ClientConnection. `config` controls how we behave in the TLS protocol, `name` is
-    /// the name of the server we want to talk to.
-    pub fn new(config: Arc<ClientConfig>, name: ServerName<'static>) -> Result<Self, Error> {
-        Self::new_with_extensions(
-            config.clone(),
-            name,
-            ClientExtensionsInput::from_alpn(config.alpn_protocols.clone()),
-        )
-    }
-
-    /// Make a new UnbufferedClientConnection with custom ALPN protocols.
-    pub fn new_with_alpn(
-        config: Arc<ClientConfig>,
-        name: ServerName<'static>,
-        alpn_protocols: Vec<Vec<u8>>,
-    ) -> Result<Self, Error> {
-        Self::new_with_extensions(
-            config,
-            name,
-            ClientExtensionsInput::from_alpn(alpn_protocols),
-        )
-    }
-
-    fn new_with_extensions(
-        config: Arc<ClientConfig>,
-        name: ServerName<'static>,
-        extensions: ClientExtensionsInput<'static>,
-    ) -> Result<Self, Error> {
-        Ok(Self {
-            inner: UnbufferedConnectionCommon::from(ConnectionCore::for_client(
-                config,
-                name,
-                extensions,
-                Protocol::Tcp,
-            )?),
-        })
-    }
-
-    /// Extract secrets, so they can be used when configuring kTLS, for example.
-    /// Should be used with care as it exposes secret key material.
-    #[deprecated = "dangerous_extract_secrets() does not support session tickets or \
-                    key updates, use dangerous_into_kernel_connection() instead"]
-    pub fn dangerous_extract_secrets(self) -> Result<ExtractedSecrets, Error> {
-        self.inner.dangerous_extract_secrets()
-    }
-
-    /// Extract secrets and a [`KernelConnection`] object.
-    ///
-    /// This allows you use rustls to manage keys and then manage encryption and
-    /// decryption yourself (e.g. for kTLS).
-    ///
-    /// Should be used with care as it exposes secret key material.
-    ///
-    /// See the [`crate::kernel`] documentations for details on prerequisites
-    /// for calling this method.
-    pub fn dangerous_into_kernel_connection(
-        self,
-    ) -> Result<(ExtractedSecrets, KernelConnection<ClientConnectionData>), Error> {
-        self.inner
-            .core
-            .dangerous_into_kernel_connection()
-    }
-
-    /// Returns the number of TLS1.3 tickets that have been received.
-    pub fn tls13_tickets_received(&self) -> u32 {
-        self.inner.tls13_tickets_received
-    }
-}
-
-impl Deref for UnbufferedClientConnection {
-    type Target = UnbufferedConnectionCommon<ClientConnectionData>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl DerefMut for UnbufferedClientConnection {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
-}
-
-impl TransmitTlsData<'_, ClientConnectionData> {
-    /// returns an adapter that allows encrypting early (RTT-0) data before transmitting the
-    /// already encoded TLS data
-    ///
-    /// IF allowed by the protocol
-    pub fn may_encrypt_early_data(&mut self) -> Option<MayEncryptEarlyData<'_>> {
-        if self
-            .conn
-            .core
-            .data
-            .early_data
-            .is_enabled()
-        {
-            Some(MayEncryptEarlyData { conn: self.conn })
-        } else {
-            None
-        }
-    }
-}
-
-/// Allows encrypting early (RTT-0) data
-pub struct MayEncryptEarlyData<'c> {
-    conn: &'c mut UnbufferedConnectionCommon<ClientConnectionData>,
-}
-
-impl MayEncryptEarlyData<'_> {
-    /// Encrypts `application_data` into the `outgoing_tls` buffer
-    ///
-    /// returns the number of bytes that were written into `outgoing_tls`, or an error if
-    /// the provided buffer was too small. In the error case, `outgoing_tls` is not modified
-    pub fn encrypt(
-        &mut self,
-        early_data: &[u8],
-        outgoing_tls: &mut [u8],
-    ) -> Result<usize, EarlyDataError> {
-        let Some(allowed) = self
-            .conn
-            .core
-            .data
-            .early_data
-            .check_write_opt(early_data.len())
-        else {
-            return Err(EarlyDataError::ExceededAllowedEarlyData);
-        };
-
-        self.conn
-            .core
-            .common_state
-            .write_plaintext(early_data[..allowed].into(), outgoing_tls)
-            .map_err(|e| e.into())
-    }
-}
-
-/// Errors that may arise when encrypting early (RTT-0) data
-#[derive(Debug)]
-pub enum EarlyDataError {
-    /// Cannot encrypt more early data due to imposed limits
-    ExceededAllowedEarlyData,
-    /// Encryption error
-    Encrypt(EncryptError),
-}
-
-impl From<EncryptError> for EarlyDataError {
-    fn from(v: EncryptError) -> Self {
-        Self::Encrypt(v)
-    }
-}
-
-impl fmt::Display for EarlyDataError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ExceededAllowedEarlyData => f.write_str("cannot send any more early data"),
-            Self::Encrypt(e) => fmt::Display::fmt(e, f),
-        }
-    }
-}
-
-impl std::error::Error for EarlyDataError {}
 
 /// The answer of a server to the trust anchors that the client requested.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

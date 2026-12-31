@@ -7,10 +7,9 @@ use super::hs::{self, HandshakeHashOrBuffer, ServerContext};
 use super::server_conn::ServerConnectionData;
 use crate::check::{inappropriate_handshake_message, inappropriate_message};
 use crate::common_state::{
-    CommonState, HandshakeFlight, HandshakeKind, Protocol, Side, State,
+    CommonState, HandshakeFlight, HandshakeKind, Protocol, State,
 };
 use crate::conn::ConnectionRandoms;
-use crate::conn::kernel::{Direction, KernelContext, KernelState};
 use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
@@ -24,7 +23,6 @@ use crate::msgs::handshake::{
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist;
 use crate::server::ServerConfig;
-use crate::suites::PartiallyExtractedSecrets;
 use std::sync::Arc;
 use crate::tls13::key_schedule::{
     KeyScheduleResumption, KeyScheduleTraffic, KeyScheduleTrafficWithClientFinishedPending,
@@ -32,7 +30,7 @@ use crate::tls13::key_schedule::{
 use crate::tls13::{
     Tls13CipherSuite, construct_client_verify_message, construct_server_verify_message,
 };
-use crate::{ConnectionTrafficSecrets, compress, rand, verify};
+use crate::{compress, rand, verify};
 
 mod client_hello {
     use super::*;
@@ -1494,42 +1492,13 @@ impl State<ServerConnectionData> for ExpectTraffic {
             .export_keying_material(output, label, context)
     }
 
-    fn extract_secrets(&self) -> Result<PartiallyExtractedSecrets, Error> {
-        self.key_schedule
-            .extract_secrets(Side::Server)
-    }
-
     fn send_key_update_request(&mut self, common: &mut CommonState) -> Result<(), Error> {
         self.key_schedule
             .request_key_update_and_update_encrypter(common)
     }
 
-    fn into_external_state(self: Box<Self>) -> Result<Box<dyn KernelState + 'static>, Error> {
-        Ok(self)
-    }
-
     fn into_owned(self: Box<Self>) -> hs::NextState<'static> {
         self
-    }
-}
-
-impl KernelState for ExpectTraffic {
-    fn update_secrets(&mut self, dir: Direction) -> Result<ConnectionTrafficSecrets, Error> {
-        self.key_schedule
-            .refresh_traffic_secret(match dir {
-                Direction::Transmit => Side::Server,
-                Direction::Receive => Side::Client,
-            })
-    }
-
-    fn handle_new_session_ticket(
-        &mut self,
-        _cx: &mut KernelContext<'_>,
-        _message: &NewSessionTicketPayloadTls13,
-    ) -> Result<(), Error> {
-        unreachable!(
-            "server connections should never have handle_new_session_ticket called on them"
-        )
     }
 }
 
@@ -1563,21 +1532,5 @@ impl State<ServerConnectionData> for ExpectQuicTraffic {
 
     fn into_owned(self: Box<Self>) -> hs::NextState<'static> {
         self
-    }
-}
-
-impl KernelState for ExpectQuicTraffic {
-    fn update_secrets(&mut self, _: Direction) -> Result<ConnectionTrafficSecrets, Error> {
-        Err(Error::General(
-            "QUIC connections do not support key updates".into(),
-        ))
-    }
-
-    fn handle_new_session_ticket(
-        &mut self,
-        _cx: &mut KernelContext<'_>,
-        _message: &NewSessionTicketPayloadTls13,
-    ) -> Result<(), Error> {
-        unreachable!("handle_new_session_ticket should not be called for server-side connections")
     }
 }

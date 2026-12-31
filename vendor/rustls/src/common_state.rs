@@ -1,7 +1,6 @@
 
 use pki_types::CertificateDer;
 
-use crate::conn::kernel::KernelState;
 use crate::crypto::SupportedKxGroup;
 use crate::enums::{AlertDescription, ContentType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage, PeerMisbehaved};
@@ -18,8 +17,7 @@ use crate::msgs::message::{
     PlainMessage,
 };
 use crate::record_layer::PreEncryptAction;
-use crate::suites::{PartiallyExtractedSecrets, SupportedCipherSuite};
-use crate::unbuffered::{EncryptError, InsufficientSizeError};
+use crate::suites::SupportedCipherSuite;
 use crate::vecbuf::ChunkVecBuffer;
 use crate::{quic, record_layer};
 
@@ -54,7 +52,6 @@ pub struct CommonState {
     /// Protocol whose key schedule should be used.
     pub(crate) protocol: Protocol,
     pub(crate) quic: quic::Quic,
-    pub(crate) enable_secret_extraction: bool,
     temper_counters: TemperCounters,
     pub(crate) refresh_traffic_keys_pending: bool,
     pub(crate) fips: bool,
@@ -87,7 +84,6 @@ impl CommonState {
             queued_key_update_message: None,
             protocol: Protocol::Tcp,
             quic: quic::Quic::default(),
-            enable_secret_extraction: false,
             temper_counters: TemperCounters::default(),
             refresh_traffic_keys_pending: false,
             fips: false,
@@ -210,90 +206,6 @@ impl CommonState {
             }
             Err(e) => Err(e),
         }
-    }
-
-    /// Ask for a TLS 1.3 key update before encrypting `payload`, if one of its records would
-    /// take the last sequence number allowed by the current keys.
-    ///
-    /// The key update then takes that sequence number instead.
-    pub(crate) fn request_key_update_for(&mut self, payload: OutboundChunks<'_>) {
-        let records = self
-            .message_fragmenter
-            .fragment_payload(
-                ContentType::ApplicationData,
-                ProtocolVersion::TLSv1_2,
-                payload,
-            )
-            .len();
-
-        if records > 0
-            && self.negotiated_version == Some(ProtocolVersion::TLSv1_3)
-            && self.record_layer.write_seq() > 0
-            && self
-                .record_layer
-                .pre_encrypt_action(records as u64)
-                != PreEncryptAction::Nothing
-        {
-            // driven by caller, as we don't have the `State` here
-            self.refresh_traffic_keys_pending = true;
-        }
-    }
-
-    pub(crate) fn write_plaintext(
-        &mut self,
-        payload: OutboundChunks<'_>,
-        outgoing_tls: &mut [u8],
-    ) -> Result<usize, EncryptError> {
-        if payload.is_empty() {
-            return Ok(0);
-        }
-
-        let fragments = self
-            .message_fragmenter
-            .fragment_payload(
-                ContentType::ApplicationData,
-                ProtocolVersion::TLSv1_2,
-                payload.clone(),
-            );
-
-        for f in 0..fragments.len() {
-            match self
-                .record_layer
-                .pre_encrypt_action(f as u64)
-            {
-                PreEncryptAction::Nothing => {}
-                PreEncryptAction::RefreshOrClose => match self.negotiated_version {
-                    Some(ProtocolVersion::TLSv1_3) => {
-                        // driven by caller, as we don't have the `State` here
-                        self.refresh_traffic_keys_pending = true;
-                    }
-                    _ => {
-                        error!(
-                            "traffic keys exhausted, closing connection to prevent security failure"
-                        );
-                        self.send_close_notify();
-                        return Err(EncryptError::EncryptExhausted);
-                    }
-                },
-                PreEncryptAction::Refuse => {
-                    return Err(EncryptError::EncryptExhausted);
-                }
-            }
-        }
-
-        self.perhaps_write_key_update();
-
-        self.check_required_size(outgoing_tls, fragments)?;
-
-        let fragments = self
-            .message_fragmenter
-            .fragment_payload(
-                ContentType::ApplicationData,
-                ProtocolVersion::TLSv1_2,
-                payload,
-            );
-
-        Ok(self.write_fragments(outgoing_tls, fragments))
     }
 
     // Changing the keys must not span any fragmented handshake
@@ -629,67 +541,9 @@ impl CommonState {
         self.send_warning_alert_no_log(AlertDescription::CloseNotify);
     }
 
-    pub(crate) fn eager_send_close_notify(
-        &mut self,
-        outgoing_tls: &mut [u8],
-    ) -> Result<usize, EncryptError> {
-        self.send_close_notify();
-        self.check_required_size(outgoing_tls, [].into_iter())?;
-        Ok(self.write_fragments(outgoing_tls, [].into_iter()))
-    }
-
     fn send_warning_alert_no_log(&mut self, desc: AlertDescription) {
         let m = Message::build_alert(AlertLevel::Warning, desc);
         self.send_msg(m, self.record_layer.is_encrypting());
-    }
-
-    fn check_required_size<'a>(
-        &self,
-        outgoing_tls: &mut [u8],
-        fragments: impl Iterator<Item = OutboundPlainMessage<'a>>,
-    ) -> Result<(), EncryptError> {
-        let mut required_size = self.sendable_tls.len();
-
-        for m in fragments {
-            required_size += m.encoded_len(&self.record_layer);
-        }
-
-        if required_size > outgoing_tls.len() {
-            return Err(EncryptError::InsufficientSize(InsufficientSizeError {
-                required_size,
-            }));
-        }
-
-        Ok(())
-    }
-
-    fn write_fragments<'a>(
-        &mut self,
-        outgoing_tls: &mut [u8],
-        fragments: impl Iterator<Item = OutboundPlainMessage<'a>>,
-    ) -> usize {
-        let mut written = 0;
-
-        // Any pre-existing encrypted messages in `sendable_tls` must
-        // be output before encrypting any of the `fragments`.
-        while let Some(message) = self.sendable_tls.pop() {
-            let len = message.len();
-            outgoing_tls[written..written + len].copy_from_slice(&message);
-            written += len;
-        }
-
-        for m in fragments {
-            let em = self
-                .record_layer
-                .encrypt_outgoing(m)
-                .encode();
-
-            let len = em.len();
-            outgoing_tls[written..written + len].copy_from_slice(&em);
-            written += len;
-        }
-
-        written
     }
 
     pub(crate) fn set_max_fragment_size(&mut self, new: Option<usize>) -> Result<(), Error> {
@@ -901,19 +755,11 @@ pub(crate) trait State<Data>: Send + Sync {
         Err(Error::HandshakeNotComplete)
     }
 
-    fn extract_secrets(&self) -> Result<PartiallyExtractedSecrets, Error> {
-        Err(Error::HandshakeNotComplete)
-    }
-
     fn send_key_update_request(&mut self, _common: &mut CommonState) -> Result<(), Error> {
         Err(Error::HandshakeNotComplete)
     }
 
     fn handle_decrypt_error(&self) {}
-
-    fn into_external_state(self: Box<Self>) -> Result<Box<dyn KernelState + 'static>, Error> {
-        Err(Error::HandshakeNotComplete)
-    }
 
     fn into_owned(self: Box<Self>) -> Box<dyn State<Data> + 'static>;
 }

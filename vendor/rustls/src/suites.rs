@@ -1,7 +1,6 @@
 use core::fmt;
 
 use crate::common_state::Protocol;
-use crate::crypto::cipher::{AeadKey, Iv};
 use crate::crypto;
 use crate::enums::CipherSuite;
 use crate::tls13::Tls13CipherSuite;
@@ -121,60 +120,6 @@ impl fmt::Debug for SupportedCipherSuite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.suite().fmt(f)
     }
-}
-
-/// Secrets for transmitting/receiving data over a TLS session.
-///
-/// After performing a handshake with rustls, these secrets can be extracted
-/// to configure kTLS for a socket, and have the kernel take over encryption
-/// and/or decryption.
-pub struct ExtractedSecrets {
-    /// sequence number and secrets for the "tx" (transmit) direction
-    pub tx: (u64, ConnectionTrafficSecrets),
-
-    /// sequence number and secrets for the "rx" (receive) direction
-    pub rx: (u64, ConnectionTrafficSecrets),
-}
-
-/// [ExtractedSecrets] minus the sequence numbers
-pub(crate) struct PartiallyExtractedSecrets {
-    /// secrets for the "tx" (transmit) direction
-    pub(crate) tx: ConnectionTrafficSecrets,
-
-    /// secrets for the "rx" (receive) direction
-    pub(crate) rx: ConnectionTrafficSecrets,
-}
-
-/// Secrets used to encrypt/decrypt data in a TLS session.
-///
-/// These can be used to configure kTLS for a socket in one direction.
-/// The only other piece of information needed is the sequence number,
-/// which is in [ExtractedSecrets].
-#[non_exhaustive]
-pub enum ConnectionTrafficSecrets {
-    /// Secrets for the AES_128_GCM AEAD algorithm
-    Aes128Gcm {
-        /// AEAD Key
-        key: AeadKey,
-        /// Initialization vector
-        iv: Iv,
-    },
-
-    /// Secrets for the AES_256_GCM AEAD algorithm
-    Aes256Gcm {
-        /// AEAD Key
-        key: AeadKey,
-        /// Initialization vector
-        iv: Iv,
-    },
-
-    /// Secrets for the CHACHA20_POLY1305 AEAD algorithm
-    Chacha20Poly1305 {
-        /// AEAD Key
-        key: AeadKey,
-        /// Initialization vector
-        iv: Iv,
-    },
 }
 
 #[cfg(test)]

@@ -3,8 +3,6 @@ use core::mem;
 use core::ops::{Deref, DerefMut, Range};
 use std::io;
 
-use kernel::KernelConnection;
-
 use crate::common_state::{CommonState, Context, DEFAULT_BUFFER_LIMIT, IoState, State};
 use crate::enums::{AlertDescription, ContentType, ProtocolVersion};
 use crate::error::{Error, PeerMisbehaved};
@@ -15,12 +13,7 @@ use crate::msgs::deframer::handshake::HandshakeDeframer;
 use crate::msgs::handshake::Random;
 use crate::msgs::message::{InboundPlainMessage, Message, MessagePayload};
 use crate::record_layer::Decrypted;
-use crate::suites::ExtractedSecrets;
 use crate::vecbuf::ChunkVecBuffer;
-
-// pub so that it can be re-exported from the crate root
-pub mod kernel;
-pub(crate) mod unbuffered;
 
 mod connection {
     use core::fmt::Debug;
@@ -31,7 +24,6 @@ mod connection {
     use crate::common_state::{CommonState, IoState};
     use crate::error::Error;
     use crate::msgs::message::OutboundChunks;
-    use crate::suites::ExtractedSecrets;
     use crate::vecbuf::ChunkVecBuffer;
 
     /// A client or server connection.
@@ -113,15 +105,6 @@ mod connection {
             match self {
                 Self::Client(conn) => conn.complete_io(io),
                 Self::Server(conn) => conn.complete_io(io),
-            }
-        }
-
-        /// Extract secrets, so they can be used when configuring kTLS, for example.
-        /// Should be used with care as it exposes secret key material.
-        pub fn dangerous_extract_secrets(self) -> Result<ExtractedSecrets, Error> {
-            match self {
-                Self::Client(client) => client.dangerous_extract_secrets(),
-                Self::Server(server) => server.dangerous_extract_secrets(),
             }
         }
 
@@ -453,12 +436,6 @@ impl<Data> ConnectionCommon<Data> {
     ) -> Result<T, Error> {
         self.core
             .export_keying_material(output, label, context)
-    }
-
-    /// Extract secrets, so they can be used when configuring kTLS, for example.
-    /// Should be used with care as it exposes secret key material.
-    pub fn dangerous_extract_secrets(self) -> Result<ExtractedSecrets, Error> {
-        self.core.dangerous_extract_secrets()
     }
 
     /// Sets a limit on the internal buffers used to buffer
@@ -811,39 +788,6 @@ impl<Data> From<ConnectionCore<Data>> for ConnectionCommon<Data> {
     }
 }
 
-/// Interface shared by unbuffered client and server connections.
-pub struct UnbufferedConnectionCommon<Data> {
-    pub(crate) core: ConnectionCore<Data>,
-    wants_write: bool,
-    emitted_peer_closed_state: bool,
-}
-
-impl<Data> From<ConnectionCore<Data>> for UnbufferedConnectionCommon<Data> {
-    fn from(core: ConnectionCore<Data>) -> Self {
-        Self {
-            core,
-            wants_write: false,
-            emitted_peer_closed_state: false,
-        }
-    }
-}
-
-impl<Data> UnbufferedConnectionCommon<Data> {
-    /// Extract secrets, so they can be used when configuring kTLS, for example.
-    /// Should be used with care as it exposes secret key material.
-    pub fn dangerous_extract_secrets(self) -> Result<ExtractedSecrets, Error> {
-        self.core.dangerous_extract_secrets()
-    }
-}
-
-impl<T> Deref for UnbufferedConnectionCommon<T> {
-    type Target = CommonState;
-
-    fn deref(&self) -> &Self::Target {
-        &self.core.common_state
-    }
-}
-
 pub(crate) struct ConnectionCore<Data> {
     pub(crate) state: Result<Box<dyn State<Data>>, Error>,
     pub(crate) data: Data,
@@ -1176,52 +1120,6 @@ impl<Data> ConnectionCore<Data> {
 
         self.common_state
             .process_main_protocol(msg, state, &mut self.data, sendable_plaintext)
-    }
-
-    pub(crate) fn dangerous_extract_secrets(self) -> Result<ExtractedSecrets, Error> {
-        Ok(self
-            .dangerous_into_kernel_connection()?
-            .0)
-    }
-
-    pub(crate) fn dangerous_into_kernel_connection(
-        self,
-    ) -> Result<(ExtractedSecrets, KernelConnection<Data>), Error> {
-        if !self
-            .common_state
-            .enable_secret_extraction
-        {
-            return Err(Error::General("Secret extraction is disabled".into()));
-        }
-
-        if self.common_state.is_handshaking() {
-            return Err(Error::HandshakeNotComplete);
-        }
-
-        if !self
-            .common_state
-            .sendable_tls
-            .is_empty()
-        {
-            return Err(Error::General(
-                "cannot convert into an KernelConnection while there are still buffered TLS records to send"
-                    .into()
-            ));
-        }
-
-        let state = self.state?;
-
-        let record_layer = &self.common_state.record_layer;
-        let secrets = state.extract_secrets()?;
-        let secrets = ExtractedSecrets {
-            tx: (record_layer.write_seq(), secrets.tx),
-            rx: (record_layer.read_seq(), secrets.rx),
-        };
-
-        let state = state.into_external_state()?;
-        let external = KernelConnection::new(state, self.common_state)?;
-
-        Ok((secrets, external))
     }
 
     pub(crate) fn export_keying_material<T: AsMut<[u8]>>(
