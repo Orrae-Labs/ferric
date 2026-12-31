@@ -208,8 +208,8 @@ impl From<InvalidMessage> for Error {
 impl From<InvalidMessage> for AlertDescription {
     fn from(e: InvalidMessage) -> Self {
         match e {
-            InvalidMessage::PreSharedKeyIsNotFinalExtension => Self::IllegalParameter,
-            InvalidMessage::DuplicateExtension(_) => Self::IllegalParameter,
+            InvalidMessage::PreSharedKeyIsNotFinalExtension
+            | InvalidMessage::DuplicateExtension(_) => Self::IllegalParameter,
             InvalidMessage::UnknownHelloRetryRequestExtension => Self::UnsupportedExtension,
             _ => Self::DecodeError,
         }
@@ -496,8 +496,6 @@ impl PartialEq<Self> for CertificateError {
         };
         #[allow(clippy::match_like_matches_macro)]
         match (self, other) {
-            (BadEncoding, BadEncoding) => true,
-            (Expired, Expired) => true,
             (
                 ExpiredContext {
                     time: left_time,
@@ -508,7 +506,6 @@ impl PartialEq<Self> for CertificateError {
                     not_after: right_not_after,
                 },
             ) => (left_time, left_not_after) == (right_time, right_not_after),
-            (NotValidYet, NotValidYet) => true,
             (
                 NotValidYetContext {
                     time: left_time,
@@ -519,12 +516,7 @@ impl PartialEq<Self> for CertificateError {
                     not_before: right_not_before,
                 },
             ) => (left_time, left_not_before) == (right_time, right_not_before),
-            (Revoked, Revoked) => true,
-            (UnhandledCriticalExtension, UnhandledCriticalExtension) => true,
-            (UnknownIssuer, UnknownIssuer) => true,
-            (BadSignature, BadSignature) => true,
             #[allow(deprecated)]
-            (UnsupportedSignatureAlgorithm, UnsupportedSignatureAlgorithm) => true,
             (
                 UnsupportedSignatureAlgorithmContext {
                     signature_algorithm_id: left_signature_algorithm_id,
@@ -551,7 +543,6 @@ impl PartialEq<Self> for CertificateError {
                 (left_signature_algorithm_id, left_public_key_algorithm_id)
                     == (right_signature_algorithm_id, right_public_key_algorithm_id)
             }
-            (NotValidForName, NotValidForName) => true,
             (
                 NotValidForNameContext {
                     expected: left_expected,
@@ -562,7 +553,6 @@ impl PartialEq<Self> for CertificateError {
                     presented: right_presented,
                 },
             ) => (left_expected, left_presented) == (right_expected, right_presented),
-            (InvalidPurpose, InvalidPurpose) => true,
             (
                 InvalidPurposeContext {
                     required: left_required,
@@ -573,10 +563,20 @@ impl PartialEq<Self> for CertificateError {
                     presented: right_presented,
                 },
             ) => (left_required, left_presented) == (right_required, right_presented),
-            (InvalidOcspResponse, InvalidOcspResponse) => true,
-            (ApplicationVerificationFailure, ApplicationVerificationFailure) => true,
-            (UnknownRevocationStatus, UnknownRevocationStatus) => true,
-            (ExpiredRevocationList, ExpiredRevocationList) => true,
+            (BadEncoding, BadEncoding)
+            | (Expired, Expired)
+            | (NotValidYet, NotValidYet)
+            | (Revoked, Revoked)
+            | (UnhandledCriticalExtension, UnhandledCriticalExtension)
+            | (UnknownIssuer, UnknownIssuer)
+            | (BadSignature, BadSignature)
+            | (UnsupportedSignatureAlgorithm, UnsupportedSignatureAlgorithm)
+            | (NotValidForName, NotValidForName)
+            | (InvalidPurpose, InvalidPurpose)
+            | (InvalidOcspResponse, InvalidOcspResponse)
+            | (ApplicationVerificationFailure, ApplicationVerificationFailure)
+            | (UnknownRevocationStatus, UnknownRevocationStatus)
+            | (ExpiredRevocationList, ExpiredRevocationList) => true,
             (
                 ExpiredRevocationListContext {
                     time: left_time,
@@ -859,9 +859,7 @@ impl PartialEq<Self> for CertRevocationListError {
         };
         #[allow(clippy::match_like_matches_macro)]
         match (self, other) {
-            (BadSignature, BadSignature) => true,
             #[allow(deprecated)]
-            (UnsupportedSignatureAlgorithm, UnsupportedSignatureAlgorithm) => true,
             (
                 UnsupportedSignatureAlgorithmContext {
                     signature_algorithm_id: left_signature_algorithm_id,
@@ -888,15 +886,17 @@ impl PartialEq<Self> for CertRevocationListError {
                 (left_signature_algorithm_id, left_public_key_algorithm_id)
                     == (right_signature_algorithm_id, right_public_key_algorithm_id)
             }
-            (InvalidCrlNumber, InvalidCrlNumber) => true,
-            (InvalidRevokedCertSerialNumber, InvalidRevokedCertSerialNumber) => true,
-            (IssuerInvalidForCrl, IssuerInvalidForCrl) => true,
-            (ParseError, ParseError) => true,
-            (UnsupportedCrlVersion, UnsupportedCrlVersion) => true,
-            (UnsupportedCriticalExtension, UnsupportedCriticalExtension) => true,
-            (UnsupportedDeltaCrl, UnsupportedDeltaCrl) => true,
-            (UnsupportedIndirectCrl, UnsupportedIndirectCrl) => true,
-            (UnsupportedRevocationReason, UnsupportedRevocationReason) => true,
+            (BadSignature, BadSignature)
+            | (UnsupportedSignatureAlgorithm, UnsupportedSignatureAlgorithm)
+            | (InvalidCrlNumber, InvalidCrlNumber)
+            | (InvalidRevokedCertSerialNumber, InvalidRevokedCertSerialNumber)
+            | (IssuerInvalidForCrl, IssuerInvalidForCrl)
+            | (ParseError, ParseError)
+            | (UnsupportedCrlVersion, UnsupportedCrlVersion)
+            | (UnsupportedCriticalExtension, UnsupportedCriticalExtension)
+            | (UnsupportedDeltaCrl, UnsupportedDeltaCrl)
+            | (UnsupportedIndirectCrl, UnsupportedIndirectCrl)
+            | (UnsupportedRevocationReason, UnsupportedRevocationReason) => true,
             _ => false,
         }
     }

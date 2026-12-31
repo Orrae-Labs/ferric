@@ -207,10 +207,7 @@ impl ExtensionProcessing {
         ) {
             (true, true, _) => Ok((extension_type, CertificateType::RawPublicKey)),
             (false, _, true) => Ok((extension_type, CertificateType::X509)),
-            (false, true, false) => Err(Error::PeerIncompatible(
-                PeerIncompatible::IncorrectCertificateTypeExtension,
-            )),
-            (true, false, _) => Err(Error::PeerIncompatible(
+            (false, true, false) | (true, false, _) => Err(Error::PeerIncompatible(
                 PeerIncompatible::IncorrectCertificateTypeExtension,
             )),
             (false, false, false) => return Ok(()),
@@ -505,14 +502,13 @@ pub(super) fn process_client_hello<'m>(
     // [RFC6066]: https://datatracker.ietf.org/doc/html/rfc6066#section-3
     let sni = match &client_hello.server_name {
         Some(ServerNamePayload::SingleDnsName(dns_name)) => Some(dns_name.to_lowercase_owned()),
-        Some(ServerNamePayload::IpAddress) => None,
+        Some(ServerNamePayload::IpAddress) | None => None,
         Some(ServerNamePayload::Invalid) => {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::IllegalParameter,
                 PeerMisbehaved::ServerNameMustContainOneHostName,
             ));
         }
-        None => None,
     };
 
     // save only the first SNI

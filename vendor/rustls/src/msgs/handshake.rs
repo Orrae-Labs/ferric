@@ -2182,9 +2182,7 @@ impl HandshakePayload<'_> {
             NewSessionTicketTls13(x) => x.encode(bytes),
             EncryptedExtensions(x) => x.encode(bytes),
             KeyUpdate(x) => x.encode(bytes),
-            Finished(x) => x.encode(bytes),
-            MessageHash(x) => x.encode(bytes),
-            Unknown((_, x)) => x.encode(bytes),
+            Finished(x) | MessageHash(x) | Unknown((_, x)) => x.encode(bytes),
         }
     }
 
