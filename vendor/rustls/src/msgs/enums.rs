@@ -485,6 +485,6 @@ pub(crate) mod tests {
     fn get16<T: for<'a> Codec<'a>>(enum_value: &T) -> u16 {
         let enc = enum_value.get_encoding();
         assert_eq!(enc.len(), 2);
-        (u16::from(enc[0]) >> 8) | u16::from(enc[1])
+        (u16::from(enc[0]) << 8) | u16::from(enc[1])
     }
 }
