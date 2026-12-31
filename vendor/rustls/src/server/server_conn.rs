@@ -218,7 +218,7 @@ impl<'a> ClientHello<'a> {
     #[must_use]
     pub fn alpn(&self) -> Option<impl Iterator<Item = &'a [u8]> + use<'a>> {
         self.alpn
-            .map(|protocols| protocols.iter().map(std::convert::AsRef::as_ref))
+            .map(|protocols| protocols.iter().map(AsRef::as_ref))
     }
 
     /// Get cipher suites.

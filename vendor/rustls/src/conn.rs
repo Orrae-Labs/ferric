@@ -340,7 +340,7 @@ https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof"
                 0 => return Ok(0),
                 1 => OutboundChunks::Single(bufs[0].deref()),
                 _ => {
-                    payload_owner = bufs.iter().map(std::ops::Deref::deref).collect();
+                    payload_owner = bufs.iter().map(Deref::deref).collect();
 
                     OutboundChunks::new(&payload_owner)
                 }
@@ -675,9 +675,7 @@ impl<Data> ConnectionCommon<Data> {
                 self.deframer_buffer.filled_mut(),
                 &mut buffer_progress,
             )
-            .map(|opt| {
-                opt.map(|pm| Message::try_from(pm).map(super::msgs::message::Message::into_owned))
-            });
+            .map(|opt| opt.map(|pm| Message::try_from(pm).map(Message::into_owned)));
 
         match res? {
             Some(Ok(msg)) => {
