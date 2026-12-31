@@ -189,13 +189,7 @@ impl CryptoProvider {
 
     /// Returns the default of the process. If there is none yet, aws-lc-rs becomes it.
     pub(crate) fn get_default_or_install() -> &'static Arc<Self> {
-        if let Some(provider) = Self::get_default() {
-            return provider;
-        }
-
-        // Ignore the error resulting from us losing a race, and accept the outcome.
-        let _ = aws_lc_rs::default_provider().install_default();
-        Self::get_default().unwrap()
+        static_default::get_or_install(aws_lc_rs::default_provider)
     }
 
     /// Returns `true` if this `CryptoProvider` is operating in FIPS mode.
@@ -442,7 +436,9 @@ pub trait ActiveKeyExchange: Send + Sync {
         self: Box<Self>,
         _peer_pub_key: &[u8],
     ) -> Result<SharedSecret, Error> {
-        unreachable!("only called if `hybrid_component()` implemented")
+        Err(Error::General(
+            "only called if `hybrid_component()` implemented".into(),
+        ))
     }
 
     /// Return the public key being used.
@@ -552,6 +548,12 @@ mod static_default {
 
     pub(super) fn get_default() -> Option<&'static Arc<CryptoProvider>> {
         PROCESS_DEFAULT_PROVIDER.get()
+    }
+
+    pub(super) fn get_or_install(
+        default_provider: fn() -> CryptoProvider,
+    ) -> &'static Arc<CryptoProvider> {
+        PROCESS_DEFAULT_PROVIDER.get_or_init(|| Arc::new(default_provider()))
     }
 
     static PROCESS_DEFAULT_PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();

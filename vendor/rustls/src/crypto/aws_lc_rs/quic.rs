@@ -18,6 +18,8 @@ impl HeaderProtectionKey {
         packet_number: &mut [u8],
         masked: bool,
     ) -> Result<(), Error> {
+        const LONG_HEADER_FORM: u8 = 0x80;
+
         // This implements "Header Protection Application" almost verbatim.
         // <https://datatracker.ietf.org/doc/html/rfc9001#section-5.4.1>
 
@@ -26,9 +28,7 @@ impl HeaderProtectionKey {
             .new_mask(sample)
             .map_err(|_| Error::General("sample of invalid length".into()))?;
 
-        // The `unwrap()` will not panic because `new_mask` returns a
-        // non-empty result.
-        let (first_mask, pn_mask) = mask.split_first().unwrap();
+        let [first_mask, pn_mask @ ..] = mask;
 
         // It is OK for the `mask` to be longer than `packet_number`,
         // but a valid `packet_number` will never be longer than `mask`.
@@ -39,7 +39,6 @@ impl HeaderProtectionKey {
         // Infallible from this point on. Before this point, `first` and
         // `packet_number` are unchanged.
 
-        const LONG_HEADER_FORM: u8 = 0x80;
         let bits = if *first & LONG_HEADER_FORM == LONG_HEADER_FORM {
             0x0f
         } else {
@@ -54,7 +53,7 @@ impl HeaderProtectionKey {
         let pn_len = (first_plain & 0x03) as usize + 1;
 
         *first ^= first_mask & bits;
-        for (dst, m) in packet_number.iter_mut().zip(pn_mask).take(pn_len) {
+        for (dst, m) in packet_number.iter_mut().zip(&pn_mask).take(pn_len) {
             *dst ^= m;
         }
 
@@ -163,15 +162,13 @@ impl quic::PacketKey for PacketKey {
         header: &[u8],
         payload: &'a mut [u8],
     ) -> Result<&'a [u8], Error> {
-        let payload_len = payload.len();
         let aad = aead::Aad::from(header);
         let nonce = aead::Nonce::assume_unique_for_key(Nonce::new(&self.iv, packet_number).0);
-        self.key
+        let plain = self
+            .key
             .open_in_place(nonce, aad, payload)
             .map_err(|_| Error::DecryptError)?;
-
-        let plain_len = payload_len - self.key.algorithm().tag_len();
-        Ok(&payload[..plain_len])
+        Ok(plain)
     }
 
     fn decrypt_in_place_for_path<'a>(
@@ -181,16 +178,14 @@ impl quic::PacketKey for PacketKey {
         header: &[u8],
         payload: &'a mut [u8],
     ) -> Result<&'a [u8], Error> {
-        let payload_len = payload.len();
         let aad = aead::Aad::from(header);
         let nonce =
             aead::Nonce::assume_unique_for_key(Nonce::for_path(path_id, &self.iv, packet_number).0);
-        self.key
+        let plain = self
+            .key
             .open_in_place(nonce, aad, payload)
             .map_err(|_| Error::DecryptError)?;
-
-        let plain_len = payload_len - self.key.algorithm().tag_len();
-        Ok(&payload[..plain_len])
+        Ok(plain)
     }
 
     /// Tag length for the underlying AEAD algorithm

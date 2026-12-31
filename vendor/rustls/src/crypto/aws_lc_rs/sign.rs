@@ -46,6 +46,7 @@ pub fn any_ecdsa_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Er
     if let Ok(ecdsa_p256) = EcdsaSigningKey::new(
         der,
         SignatureScheme::ECDSA_NISTP256_SHA256,
+        alg_id::ECDSA_P256,
         &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
     ) {
         return Ok(Arc::new(ecdsa_p256));
@@ -54,6 +55,7 @@ pub fn any_ecdsa_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Er
     if let Ok(ecdsa_p384) = EcdsaSigningKey::new(
         der,
         SignatureScheme::ECDSA_NISTP384_SHA384,
+        alg_id::ECDSA_P384,
         &signature::ECDSA_P384_SHA384_ASN1_SIGNING,
     ) {
         return Ok(Arc::new(ecdsa_p384));
@@ -62,6 +64,7 @@ pub fn any_ecdsa_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Er
     if let Ok(ecdsa_p521) = EcdsaSigningKey::new(
         der,
         SignatureScheme::ECDSA_NISTP521_SHA512,
+        alg_id::ECDSA_P521,
         &signature::ECDSA_P521_SHA512_ASN1_SIGNING,
     ) {
         return Ok(Arc::new(ecdsa_p521));
@@ -95,13 +98,14 @@ pub struct RsaSigningKey {
     key: Arc<RsaKeyPair>,
 }
 
-static ALL_RSA_SCHEMES: &[SignatureScheme] = &[
-    SignatureScheme::RSA_PSS_SHA512,
-    SignatureScheme::RSA_PSS_SHA384,
-    SignatureScheme::RSA_PSS_SHA256,
-    SignatureScheme::RSA_PKCS1_SHA512,
-    SignatureScheme::RSA_PKCS1_SHA384,
-    SignatureScheme::RSA_PKCS1_SHA256,
+/// The RSA schemes and their encodings, in order of preference.
+static ALL_RSA_SCHEMES: &[(SignatureScheme, &dyn signature::RsaEncoding)] = &[
+    (SignatureScheme::RSA_PSS_SHA512, &signature::RSA_PSS_SHA512),
+    (SignatureScheme::RSA_PSS_SHA384, &signature::RSA_PSS_SHA384),
+    (SignatureScheme::RSA_PSS_SHA256, &signature::RSA_PSS_SHA256),
+    (SignatureScheme::RSA_PKCS1_SHA512, &signature::RSA_PKCS1_SHA512),
+    (SignatureScheme::RSA_PKCS1_SHA384, &signature::RSA_PKCS1_SHA384),
+    (SignatureScheme::RSA_PKCS1_SHA256, &signature::RSA_PKCS1_SHA256),
 ];
 
 impl RsaSigningKey {
@@ -131,8 +135,14 @@ impl SigningKey for RsaSigningKey {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
         ALL_RSA_SCHEMES
             .iter()
-            .find(|scheme| offered.contains(scheme))
-            .map(|scheme| RsaSigner::new(self.key.clone(), *scheme))
+            .find(|(scheme, _)| offered.contains(scheme))
+            .map(|&(scheme, encoding)| -> Box<dyn Signer> {
+                Box::new(RsaSigner {
+                    key: self.key.clone(),
+                    scheme,
+                    encoding,
+                })
+            })
     }
 
     fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
@@ -159,26 +169,6 @@ struct RsaSigner {
     key: Arc<RsaKeyPair>,
     scheme: SignatureScheme,
     encoding: &'static dyn signature::RsaEncoding,
-}
-
-impl RsaSigner {
-    fn new(key: Arc<RsaKeyPair>, scheme: SignatureScheme) -> Box<dyn Signer> {
-        let encoding: &dyn signature::RsaEncoding = match scheme {
-            SignatureScheme::RSA_PKCS1_SHA256 => &signature::RSA_PKCS1_SHA256,
-            SignatureScheme::RSA_PKCS1_SHA384 => &signature::RSA_PKCS1_SHA384,
-            SignatureScheme::RSA_PKCS1_SHA512 => &signature::RSA_PKCS1_SHA512,
-            SignatureScheme::RSA_PSS_SHA256 => &signature::RSA_PSS_SHA256,
-            SignatureScheme::RSA_PSS_SHA384 => &signature::RSA_PSS_SHA384,
-            SignatureScheme::RSA_PSS_SHA512 => &signature::RSA_PSS_SHA512,
-            _ => unreachable!(),
-        };
-
-        Box::new(Self {
-            key,
-            scheme,
-            encoding,
-        })
-    }
 }
 
 impl Signer for RsaSigner {
@@ -212,6 +202,7 @@ impl Debug for RsaSigner {
 struct EcdsaSigningKey {
     key: Arc<EcdsaKeyPair>,
     scheme: SignatureScheme,
+    alg_id: AlgorithmIdentifier,
 }
 
 impl EcdsaSigningKey {
@@ -221,6 +212,7 @@ impl EcdsaSigningKey {
     fn new(
         der: &PrivateKeyDer<'_>,
         scheme: SignatureScheme,
+        alg_id: AlgorithmIdentifier,
         sigalg: &'static signature::EcdsaSigningAlgorithm,
     ) -> Result<Self, ()> {
         let key_pair = match der {
@@ -237,6 +229,7 @@ impl EcdsaSigningKey {
         Ok(Self {
             key: Arc::new(key_pair),
             scheme,
+            alg_id,
         })
     }
 }
@@ -254,14 +247,7 @@ impl SigningKey for EcdsaSigningKey {
     }
 
     fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
-        let id = match self.scheme {
-            SignatureScheme::ECDSA_NISTP256_SHA256 => alg_id::ECDSA_P256,
-            SignatureScheme::ECDSA_NISTP384_SHA384 => alg_id::ECDSA_P384,
-            SignatureScheme::ECDSA_NISTP521_SHA512 => alg_id::ECDSA_P521,
-            _ => unreachable!(),
-        };
-
-        Some(public_key_to_spki(&id, self.key.public_key()))
+        Some(public_key_to_spki(&self.alg_id, self.key.public_key()))
     }
 
     fn algorithm(&self) -> SignatureAlgorithm {

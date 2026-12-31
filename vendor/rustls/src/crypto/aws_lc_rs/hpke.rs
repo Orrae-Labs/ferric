@@ -747,8 +747,8 @@ impl<const KEY_SIZE: usize> KeySchedule<KEY_SIZE> {
         //   * N-4 bytes of the base nonce (0s in `nonce` to XOR in as-is).
         //   * 4 bytes derived from the sequence number XOR the base nonce.
         let mut nonce = [0; NONCE_LEN];
-        let seq_bytes = self.seq_num.to_be_bytes();
-        nonce[NONCE_LEN - seq_bytes.len()..].copy_from_slice(&seq_bytes);
+        let [.., a, b, c, d] = &mut nonce;
+        [*a, *b, *c, *d] = self.seq_num.to_be_bytes();
 
         for (n, &b) in nonce.iter_mut().zip(&self.base_nonce) {
             *n ^= b;
