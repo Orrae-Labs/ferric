@@ -354,7 +354,7 @@ impl<'a> From<&DnsName<'a>> for ServerNamePayload<'static> {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum HostNamePayload {
+enum HostNamePayload {
     HostName(DnsName<'static>),
     IpAddress(PayloadU16<NonEmpty>),
     Invalid(PayloadU16<NonEmpty>),
@@ -551,7 +551,7 @@ impl Codec<'_> for PresharedKeyOffer {
 }
 
 // --- RFC6066 certificate status request ---
-wrapped_payload!(pub(crate) struct ResponderId, PayloadU16,);
+wrapped_payload!(struct ResponderId, PayloadU16,);
 
 /// RFC6066: `ResponderID responder_id_list<0..2^16-1>;`
 impl TlsListElement for ResponderId {

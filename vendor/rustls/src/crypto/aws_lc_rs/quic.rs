@@ -4,7 +4,7 @@ use crate::crypto::cipher::{AeadKey, Iv, Nonce};
 use crate::error::Error;
 use crate::quic;
 
-pub(crate) struct HeaderProtectionKey(aead::quic::HeaderProtectionKey);
+struct HeaderProtectionKey(aead::quic::HeaderProtectionKey);
 
 impl HeaderProtectionKey {
     pub(crate) fn new(key: AeadKey, alg: &'static aead::quic::Algorithm) -> Self {
@@ -87,7 +87,7 @@ impl quic::HeaderProtectionKey for HeaderProtectionKey {
     }
 }
 
-pub(crate) struct PacketKey {
+struct PacketKey {
     /// Encrypts or decrypts a packet's payload
     key: aead::LessSafeKey,
     /// Computes unique nonces for each packet
@@ -210,7 +210,7 @@ impl quic::PacketKey for PacketKey {
     }
 }
 
-pub(crate) struct KeyBuilder {
+pub(super) struct KeyBuilder {
     pub(crate) packet_alg: &'static aead::Algorithm,
     pub(crate) header_alg: &'static aead::quic::Algorithm,
     pub(crate) confidentiality_limit: u64,

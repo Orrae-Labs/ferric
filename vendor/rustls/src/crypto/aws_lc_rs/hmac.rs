@@ -1,10 +1,10 @@
 use crate::crypto;
 
-pub(crate) static HMAC_SHA256: Hmac = Hmac(&aws_lc_rs::hmac::HMAC_SHA256);
-pub(crate) static HMAC_SHA384: Hmac = Hmac(&aws_lc_rs::hmac::HMAC_SHA384);
-pub(crate) static HMAC_SHA512: Hmac = Hmac(&aws_lc_rs::hmac::HMAC_SHA512);
+pub(in crate::crypto) static HMAC_SHA256: Hmac = Hmac(&aws_lc_rs::hmac::HMAC_SHA256);
+pub(in crate::crypto) static HMAC_SHA384: Hmac = Hmac(&aws_lc_rs::hmac::HMAC_SHA384);
+pub(super) static HMAC_SHA512: Hmac = Hmac(&aws_lc_rs::hmac::HMAC_SHA512);
 
-pub(crate) struct Hmac(&'static aws_lc_rs::hmac::Algorithm);
+pub(in crate::crypto) struct Hmac(&'static aws_lc_rs::hmac::Algorithm);
 
 impl crypto::hmac::Hmac for Hmac {
     fn with_key(&self, key: &[u8]) -> Box<dyn crypto::hmac::Key> {

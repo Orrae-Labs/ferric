@@ -137,7 +137,7 @@ impl Codec<'_> for u8 {
     }
 }
 
-pub(crate) fn put_u16(v: u16, out: &mut [u8]) {
+pub(super) fn put_u16(v: u16, out: &mut [u8]) {
     let out: &mut [u8; 2] = (&mut out[..2]).try_into().unwrap();
     *out = u16::to_be_bytes(v);
 }
@@ -243,7 +243,7 @@ impl<'a, T: Codec<'a> + TlsListElement + Debug> Codec<'a> for Vec<T> {
 ///
 /// All uses _MUST_ exhaust the iterator, as errors may be delayed
 /// until the last element.
-pub(crate) struct TlsListIter<'a, T: Codec<'a> + TlsListElement + Debug> {
+pub(super) struct TlsListIter<'a, T: Codec<'a> + TlsListElement + Debug> {
     sub: Reader<'a>,
     _t: PhantomData<T>,
 }
@@ -329,7 +329,7 @@ impl ListLength {
 }
 
 /// Tracks encoding a length-delimited structure in a single pass.
-pub(crate) struct LengthPrefixedBuffer<'a> {
+pub(super) struct LengthPrefixedBuffer<'a> {
     pub(crate) buf: &'a mut Vec<u8>,
     len_offset: usize,
     size_len: ListLength,

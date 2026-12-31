@@ -19,11 +19,19 @@ pub(crate) mod pq;
 /// Using software keys for authentication.
 pub mod sign;
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) mod hash;
 pub(crate) mod hmac;
 pub(crate) mod kx;
 pub(crate) mod quic;
 pub(crate) mod ticketer;
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "`pub(crate)` is the narrowest scope that reaches the other modules; `pub` would trip `unreachable_pub`"
+)]
 pub(crate) mod tls13;
 
 /// A `CryptoProvider` backed by aws-lc-rs.

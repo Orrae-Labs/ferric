@@ -63,7 +63,7 @@ impl<'b> Delocator<'b> {
 }
 
 /// Reordering the underlying buffer based on ranges.
-pub(crate) struct Coalescer<'b> {
+pub(super) struct Coalescer<'b> {
     slice: &'b mut [u8],
 }
 
