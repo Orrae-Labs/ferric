@@ -1348,7 +1348,7 @@ fn emit_compressed_certificate_tls13(
         return emit_certificate_tls13(flight, Some(certkey), auth_context);
     };
 
-    flight.add(HandshakeMessagePayload(
+    flight.add(&HandshakeMessagePayload(
         HandshakePayload::CompressedCertificate(compressed.compressed_cert_payload()),
     ));
 }
@@ -1362,9 +1362,9 @@ fn emit_certificate_tls13(
     let mut cert_payload = CertificatePayloadTls13::new(certs.iter(), None);
     cert_payload.context = PayloadU8::new(auth_context.unwrap_or_default());
 
-    flight.add(HandshakeMessagePayload(HandshakePayload::CertificateTls13(
-        cert_payload,
-    )));
+    flight.add(&HandshakeMessagePayload(
+        HandshakePayload::CertificateTls13(cert_payload),
+    ));
 }
 
 fn emit_certverify_tls13(
@@ -1377,7 +1377,7 @@ fn emit_certverify_tls13(
     let sig = signer.sign(message.as_ref())?;
     let dss = DigitallySignedStruct::new(scheme, sig);
 
-    flight.add(HandshakeMessagePayload(
+    flight.add(&HandshakeMessagePayload(
         HandshakePayload::CertificateVerify(dss),
     ));
     Ok(())
@@ -1386,7 +1386,7 @@ fn emit_certverify_tls13(
 fn emit_finished_tls13(flight: &mut HandshakeFlight<'_>, verify_data: &crypto::hmac::Tag) {
     let verify_data_payload = Payload::new(verify_data.as_ref());
 
-    flight.add(HandshakeMessagePayload(HandshakePayload::Finished(
+    flight.add(&HandshakeMessagePayload(HandshakePayload::Finished(
         verify_data_payload,
     )));
 }
@@ -1628,7 +1628,7 @@ impl ExpectTraffic {
         // Mustn't be interleaved with other handshake messages.
         common.check_aligned_handshake()?;
 
-        if common.should_update_key(&key_update_request)? {
+        if common.should_update_key(key_update_request)? {
             self.key_schedule.update_encrypter_and_notify(common);
         }
 

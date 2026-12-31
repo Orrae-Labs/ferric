@@ -342,13 +342,13 @@ https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof"
         /// Send or buffer as much of `payload` as possible.
         ///
         /// This updates the TLS 1.3 traffic keys as needed between records.
-        fn send_plaintext(&mut self, payload: OutboundChunks<'_>) -> Result<usize, Error> {
+        fn send_plaintext(&mut self, payload: &OutboundChunks<'_>) -> Result<usize, Error> {
             let mut len = 0;
             loop {
                 len += self
                     .core
                     .common_state
-                    .buffer_plaintext(payload.split_at(len).1, &mut self.sendable_plaintext)?;
+                    .buffer_plaintext(&payload.split_at(len).1, &mut self.sendable_plaintext)?;
                 if !self.core.maybe_refresh_traffic_keys() || len == payload.len() {
                     return Ok(len);
                 }
@@ -359,7 +359,7 @@ https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof"
     impl<T> PlaintextSink for ConnectionCommon<T> {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.check_error()?;
-            self.send_plaintext(buf.into())
+            self.send_plaintext(&buf.into())
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
         }
 
@@ -375,7 +375,7 @@ https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof"
                     OutboundChunks::new(&payload_owner)
                 }
             };
-            self.send_plaintext(payload)
+            self.send_plaintext(&payload)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
         }
 
@@ -940,7 +940,7 @@ impl<Data> ConnectionCore<Data> {
 
     fn take_handshake_message<'b>(
         &mut self,
-        buffer: &'b mut [u8],
+        buffer: &'b [u8],
         buffer_progress: &mut BufferProgress,
     ) -> Option<InboundPlainMessage<'b>> {
         let message = self
@@ -1061,7 +1061,7 @@ impl<Data> ConnectionCore<Data> {
             //
             // is fixed by -Zpolonius
             // https://github.com/rust-lang/rfcs/blob/master/text/2094-nll.md#problem-case-3-conditional-control-flow-across-functions
-            let unborrowed = InboundUnborrowedMessage::unborrow(&locator, message);
+            let unborrowed = InboundUnborrowedMessage::unborrow(&locator, &message);
 
             if unborrowed.typ != ContentType::Handshake {
                 let message = unborrowed.reborrow(&Delocator::new(buffer));
@@ -1208,7 +1208,7 @@ struct InboundUnborrowedMessage {
 }
 
 impl InboundUnborrowedMessage {
-    fn unborrow(locator: &Locator, msg: InboundPlainMessage<'_>) -> Self {
+    fn unborrow(locator: &Locator, msg: &InboundPlainMessage<'_>) -> Self {
         Self {
             typ: msg.typ,
             version: msg.version,

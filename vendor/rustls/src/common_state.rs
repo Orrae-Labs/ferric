@@ -232,8 +232,8 @@ impl CommonState {
 
     /// Fragment `m`, encrypt the fragments, and then queue
     /// the encrypted fragments for sending.
-    pub(crate) fn send_msg_encrypt(&mut self, m: PlainMessage) {
-        let iter = self.message_fragmenter.fragment_message(&m);
+    pub(crate) fn send_msg_encrypt(&mut self, m: &PlainMessage) {
+        let iter = self.message_fragmenter.fragment_message(m);
         for m in iter {
             self.send_single_fragment(m);
         }
@@ -247,7 +247,7 @@ impl CommonState {
     /// number of bytes sent so far.
     fn send_appdata_encrypt(
         &mut self,
-        payload: OutboundChunks<'_>,
+        payload: &OutboundChunks<'_>,
         limit: Limit,
         stop_for_key_update: bool,
     ) -> Result<usize, Error> {
@@ -349,7 +349,7 @@ impl CommonState {
 
     fn send_plain_non_buffering(
         &mut self,
-        payload: OutboundChunks<'_>,
+        payload: &OutboundChunks<'_>,
         limit: Limit,
         stop_for_key_update: bool,
     ) -> Result<usize, Error> {
@@ -394,7 +394,7 @@ impl CommonState {
 
         while let Some(buf) = sendable_plaintext.pop() {
             if self
-                .send_plain_non_buffering(buf.as_slice().into(), Limit::No, false)
+                .send_plain_non_buffering(&buf.as_slice().into(), Limit::No, false)
                 .is_err()
             {
                 break;
@@ -436,7 +436,7 @@ impl CommonState {
             }
         }
         if must_encrypt {
-            self.send_msg_encrypt(m.into());
+            self.send_msg_encrypt(&m.into());
         } else {
             let msg = &m.into();
             let iter = self.message_fragmenter.fragment_message(msg);
@@ -581,7 +581,7 @@ impl CommonState {
 
     pub(crate) fn should_update_key(
         &mut self,
-        key_update_request: &KeyUpdateRequest,
+        key_update_request: KeyUpdateRequest,
     ) -> Result<bool, Error> {
         self.temper_counters.received_key_update_request()?;
 
@@ -617,7 +617,7 @@ impl CommonState {
     /// updated first, this function will not accept all the data.
     pub(crate) fn buffer_plaintext(
         &mut self,
-        payload: OutboundChunks<'_>,
+        payload: &OutboundChunks<'_>,
         sendable_plaintext: &mut ChunkVecBuffer,
     ) -> Result<usize, Error> {
         self.perhaps_write_key_update();
@@ -633,7 +633,7 @@ impl CommonState {
             return Ok(0);
         }
 
-        self.send_appdata_encrypt(data.into(), Limit::Yes, false)
+        self.send_appdata_encrypt(&data.into(), Limit::Yes, false)
     }
 
     /// Encrypt and send some plaintext `data`.  `limit` controls
@@ -643,7 +643,7 @@ impl CommonState {
     /// be less than `data.len()` if buffer limits were exceeded.
     fn send_plain(
         &mut self,
-        payload: OutboundChunks<'_>,
+        payload: &OutboundChunks<'_>,
         limit: Limit,
         sendable_plaintext: &mut ChunkVecBuffer,
     ) -> Result<usize, Error> {
@@ -772,7 +772,7 @@ pub enum Side {
 }
 
 impl Side {
-    pub(crate) const fn peer(&self) -> Self {
+    pub(crate) const fn peer(self) -> Self {
         match self {
             Self::Client => Self::Server,
             Self::Server => Self::Client,
@@ -786,6 +786,7 @@ pub(crate) enum Protocol {
     Quic,
 }
 
+#[derive(Clone, Copy)]
 enum Limit {
     Yes,
     No,
@@ -884,7 +885,7 @@ impl<'a> HandshakeFlight<'a> {
         }
     }
 
-    pub(crate) fn add(&mut self, hs: HandshakeMessagePayload<'_>) {
+    pub(crate) fn add(&mut self, hs: &HandshakeMessagePayload<'_>) {
         let start_len = self.body.len();
         hs.encode(&mut self.body);
         self.transcript.add(&self.body[start_len..]);

@@ -29,7 +29,7 @@ pub(super) type ServerContext<'a> = crate::common_state::Context<'a, ServerConne
 
 pub(super) fn can_resume(
     suite: SupportedCipherSuite,
-    sni: &Option<DnsName<'_>>,
+    sni: Option<&DnsName<'_>>,
     resumedata: &persist::ServerSessionValue,
 ) -> bool {
     // The RFCs underspecify what happens if we try to resume to
@@ -42,7 +42,7 @@ pub(super) fn can_resume(
     //
     // RFC 8446: "The server MUST ensure that it selects
     // a compatible PSK (if any) and cipher suite."
-    resumedata.cipher_suite == suite.suite() && &resumedata.sni == sni
+    resumedata.cipher_suite == suite.suite() && resumedata.sni.as_ref() == sni
 }
 
 #[derive(Default)]
@@ -384,7 +384,7 @@ impl ExpectClientHello {
             send_tickets: self.send_tickets,
             extra_exts: self.extra_exts,
         }
-        .handle_client_hello(cx, certkey, m, client_hello, skxg, sig_schemes)
+        .handle_client_hello(cx, &certkey, m, client_hello, skxg, sig_schemes)
     }
 
     fn choose_suite_and_kx_group(

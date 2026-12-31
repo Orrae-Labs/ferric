@@ -110,7 +110,7 @@ mod client_hello {
         }
 
         fn attempt_tls13_ticket_decryption(
-            &mut self,
+            &self,
             ticket: &[u8],
         ) -> Option<persist::ServerSessionValue> {
             if self.config.ticketer.enabled() {
@@ -129,7 +129,7 @@ mod client_hello {
         pub(in crate::server) fn handle_client_hello(
             mut self,
             cx: &mut ServerContext<'_>,
-            server_key: ActiveCertifiedKey<'_>,
+            server_key: &ActiveCertifiedKey<'_>,
             chm: &Message<'_>,
             client_hello: &ClientHelloPayload,
             selected_kxg: &'static dyn SupportedKxGroup,
@@ -275,7 +275,7 @@ mod client_hello {
                             resumedata.set_freshness(psk_id.obfuscated_ticket_age, now)
                         })
                         .filter(|resumedata| {
-                            hs::can_resume(self.suite.into(), &cx.data.sni, resumedata)
+                            hs::can_resume(self.suite.into(), cx.data.sni.as_ref(), resumedata)
                         });
 
                     let Some(resume) = maybe_resume_data else {
@@ -705,7 +705,7 @@ mod client_hello {
         let ee = HandshakeMessagePayload(HandshakePayload::EncryptedExtensions(ep.extensions));
 
         trace!("sending encrypted extensions {ee:?}");
-        flight.add(ee);
+        flight.add(&ee);
         Ok(early_data)
     }
 
@@ -735,7 +735,7 @@ mod client_hello {
         let creq = HandshakeMessagePayload(HandshakePayload::CertificateRequestTls13(cr));
 
         trace!("Sending CertificateRequest {creq:?}");
-        flight.add(creq);
+        flight.add(&creq);
         Ok(true)
     }
 
@@ -746,7 +746,7 @@ mod client_hello {
         let cert = HandshakeMessagePayload(HandshakePayload::CertificateTls13(payload));
 
         trace!("sending certificate {cert:?}");
-        flight.add(cert);
+        flight.add(&cert);
     }
 
     fn emit_compressed_certificate_tls13(
@@ -767,7 +767,7 @@ mod client_hello {
         ));
 
         trace!("sending compressed certificate {c:?}");
-        flight.add(c);
+        flight.add(&c);
     }
 
     fn emit_certificate_verify_tls13(
@@ -793,7 +793,7 @@ mod client_hello {
         let cv = HandshakeMessagePayload(HandshakePayload::CertificateVerify(cv));
 
         trace!("sending certificate-verify {cv:?}");
-        flight.add(cv);
+        flight.add(&cv);
         Ok(())
     }
 
@@ -811,7 +811,7 @@ mod client_hello {
         let fin = HandshakeMessagePayload(HandshakePayload::Finished(verify_data_payload));
 
         trace!("sending finished {fin:?}");
-        flight.add(fin);
+        flight.add(&fin);
         let hash_at_server_fin = flight.transcript.current_hash();
         flight.finish(cx.common);
 
@@ -1300,7 +1300,7 @@ impl ExpectFinished {
 
         let t = HandshakeMessagePayload(HandshakePayload::NewSessionTicketTls13(payload));
         trace!("sending new ticket {t:?} (stateless: {stateless})");
-        flight.add(t);
+        flight.add(&t);
 
         Ok(())
     }
@@ -1377,7 +1377,7 @@ impl ExpectTraffic {
     fn handle_key_update(
         &mut self,
         common: &mut CommonState,
-        key_update_request: &KeyUpdateRequest,
+        key_update_request: KeyUpdateRequest,
     ) -> Result<(), Error> {
         if common.protocol == Protocol::Quic {
             return Err(common.send_fatal_alert(
@@ -1412,7 +1412,7 @@ impl State<ServerConnectionData> for ExpectTraffic {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::KeyUpdate(key_update)),
                 ..
-            } => self.handle_key_update(cx.common, &key_update)?,
+            } => self.handle_key_update(cx.common, key_update)?,
             payload => {
                 return Err(inappropriate_handshake_message(
                     &payload,
