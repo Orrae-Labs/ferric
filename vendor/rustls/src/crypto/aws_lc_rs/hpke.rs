@@ -766,17 +766,12 @@ impl<const KEY_SIZE: usize> KeySchedule<KEY_SIZE> {
         //     raise MessageLimitReachedError
         //   self.seq += 1
 
-        // Determine the maximum sequence number using the AEAD nonce's length in bits.
-        // Do this as an u128 to prevent overflowing.
-        let max_seq_num = (1u128 << (NONCE_LEN * 8)) - 1;
-
-        // Promote the u32 sequence number to an u128 and compare against the maximum allowed
-        // sequence number.
-        if u128::from(self.seq_num) >= max_seq_num {
-            return Err(aws_lc_rs::error::Unspecified);
-        }
-
-        self.seq_num += 1;
+        // The counter has 32 bits, so the limit is lower than that of the RFC. A wrapped
+        // counter would use nonces again.
+        self.seq_num = self
+            .seq_num
+            .checked_add(1)
+            .ok_or(aws_lc_rs::error::Unspecified)?;
         Ok(())
     }
 }
@@ -936,6 +931,19 @@ static RING_HKDF_HMAC_SHA512: &HkdfUsingHmac<'static> = &HkdfUsingHmac(&HMAC_SHA
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn sequence_numbers_do_not_wrap() {
+        let mut schedule = KeySchedule {
+            aead: &aead::AES_128_GCM,
+            key: AeadKey([0; AES_128_KEY_LEN]),
+            base_nonce: [0; NONCE_LEN],
+            seq_num: u32::MAX - 1,
+        };
+        schedule.increment_seq_num().unwrap();
+        assert!(schedule.increment_seq_num().is_err());
+        assert_eq!(schedule.seq_num, u32::MAX);
+    }
 
     #[test]
     fn smoke_test() {
