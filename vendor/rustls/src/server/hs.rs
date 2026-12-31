@@ -401,6 +401,7 @@ impl State<ServerConnectionData> for ExpectClientHello {
     where
         Self: 'm,
     {
+        let m = decrypt_client_hello(m, cx)?;
         let (client_hello, sig_schemes) =
             process_client_hello(&m, self.previous_hello.is_some(), cx)?;
         self.with_certified_key(sig_schemes, client_hello, &m, cx)
@@ -408,6 +409,18 @@ impl State<ServerConnectionData> for ExpectClientHello {
 
     fn into_owned(self: Box<Self>) -> NextState<'static> {
         self
+    }
+}
+
+/// Replaces a `ClientHello` that offers Encrypted Client Hello with the encrypted one, if the
+/// offer is accepted.
+pub(super) fn decrypt_client_hello<'m>(
+    m: Message<'m>,
+    cx: &mut ServerContext<'_>,
+) -> Result<Message<'m>, Error> {
+    match cx.data.ech.receive_client_hello(&m) {
+        Ok(inner) => Ok(inner.unwrap_or(m)),
+        Err((alert, err)) => Err(cx.common.send_fatal_alert(alert, err)),
     }
 }
 

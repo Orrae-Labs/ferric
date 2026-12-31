@@ -37,10 +37,11 @@ mod client_hello {
         ExpectAndSkipRejectedEarlyData, ExpectCertificate,
         ExpectCertificateOrCompressedCertificate, ExpectEarlyData, ExpectFinished,
     };
+    use crate::client::EchStatus;
     use crate::common_state::{CommonState, HandshakeFlight, HandshakeKind};
     use crate::compress::CertCompressor;
     use crate::conn::ConnectionRandoms;
-    use crate::crypto::SupportedKxGroup;
+    use crate::crypto::{SecureRandom, SupportedKxGroup};
     use crate::enums::SignatureScheme;
     use crate::enums::{AlertDescription, ProtocolVersion};
     use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
@@ -66,6 +67,7 @@ mod client_hello {
     use crate::tls13::key_schedule::KeyScheduleTrafficWithClientFinishedPending;
     use crate::tls13::key_schedule::{
         KeyScheduleEarly, KeyScheduleHandshake, KeySchedulePreHandshake,
+        server_ech_confirmation_secret, server_ech_hrr_confirmation_secret,
     };
     use crate::tls13::{Tls13CipherSuite, construct_server_verify_message};
     use crate::verify::DigitallySignedStruct;
@@ -347,10 +349,11 @@ mod client_hello {
             emit_hello_retry_request(
                 &mut self.transcript,
                 self.suite,
-                client_hello.session_id,
-                cx.common,
+                client_hello,
+                cx,
                 group,
-            );
+                self.config.provider.secure_random,
+            )?;
             emit_fake_ccs(cx.common);
 
             let skip_early_data = max_early_data_size(self.config.max_early_data_size);
@@ -607,17 +610,21 @@ mod client_hello {
             ..Default::default()
         });
 
+        let mut sh = ServerHelloPayload {
+            legacy_version: ProtocolVersion::TLSv1_2,
+            random: Random::from(randoms.server),
+            session_id: *session_id,
+            cipher_suite: suite.common.suite,
+            compression_method: Compression::Null,
+            extensions,
+        };
+        if cx.data.ech_status() == EchStatus::Accepted {
+            confirm_ech(&mut sh, transcript, &randoms.client, suite);
+        }
         let sh = Message {
             version: ProtocolVersion::TLSv1_2,
             payload: MessagePayload::handshake(HandshakeMessagePayload(
-                HandshakePayload::ServerHello(ServerHelloPayload {
-                    legacy_version: ProtocolVersion::TLSv1_2,
-                    random: Random::from(randoms.server),
-                    session_id: *session_id,
-                    cipher_suite: suite.common.suite,
-                    compression_method: Compression::Null,
-                    extensions,
-                }),
+                HandshakePayload::ServerHello(sh),
             )),
         };
 
@@ -658,6 +665,32 @@ mod client_hello {
         Ok(key_schedule)
     }
 
+    /// Tells the client that ECH was accepted. RFC 9849 section 7.2.
+    fn confirm_ech(
+        server_hello: &mut ServerHelloPayload,
+        transcript: &HandshakeHash,
+        client_random: &[u8; 32],
+        suite: &'static Tls13CipherSuite,
+    ) {
+        set_confirmation(&mut server_hello.random, [0; 8]);
+        let without_confirmation =
+            HandshakeMessagePayload(HandshakePayload::ServerHello(server_hello.clone()))
+                .get_encoding();
+        let confirmation = server_ech_confirmation_secret(
+            suite.hkdf_provider,
+            client_random,
+            &transcript.hash_given(&without_confirmation),
+        );
+        set_confirmation(&mut server_hello.random, confirmation);
+    }
+
+    /// Replaces the last 8 bytes of `random`.
+    fn set_confirmation(random: &mut Random, confirmation: [u8; 8]) {
+        for (byte, new) in random.0.iter_mut().skip(32 - 8).zip(confirmation) {
+            *byte = new;
+        }
+    }
+
     fn emit_fake_ccs(common: &mut CommonState) {
         if common.is_quic() {
             return;
@@ -672,13 +705,16 @@ mod client_hello {
     fn emit_hello_retry_request(
         transcript: &mut HandshakeHash,
         suite: &'static Tls13CipherSuite,
-        session_id: SessionId,
-        common: &mut CommonState,
+        client_hello: &ClientHelloPayload,
+        cx: &mut ServerContext<'_>,
         group: NamedGroup,
-    ) {
-        let req = HelloRetryRequest {
+        secure_random: &'static dyn SecureRandom,
+    ) -> Result<(), Error> {
+        transcript.rollup_for_hrr();
+
+        let mut req = HelloRetryRequest {
             legacy_version: ProtocolVersion::TLSv1_2,
-            session_id,
+            session_id: client_hello.session_id,
             cipher_suite: suite.common.suite,
             extensions: HelloRetryRequestExtensions {
                 key_share: Some(group),
@@ -686,6 +722,28 @@ mod client_hello {
                 ..Default::default()
             },
         };
+
+        // RFC 9849 sections 7.2.1 and 7.1: a confirmation, or something that looks like one.
+        let ech_payload = match cx.data.ech_status() {
+            EchStatus::Accepted => {
+                req.extensions.encrypted_client_hello = Some(Payload::new(vec![0; 8]));
+                let without_confirmation =
+                    HandshakeMessagePayload(HandshakePayload::HelloRetryRequest(req.clone()))
+                        .get_encoding();
+                Some(server_ech_hrr_confirmation_secret(
+                    suite.hkdf_provider,
+                    &client_hello.random.0,
+                    &transcript.hash_given(&without_confirmation),
+                ))
+            }
+            EchStatus::Rejected => {
+                let mut random = [0; 8];
+                secure_random.fill(&mut random)?;
+                Some(random)
+            }
+            EchStatus::NotOffered | EchStatus::Grease | EchStatus::Offered => None,
+        };
+        req.extensions.encrypted_client_hello = ech_payload.map(Payload::new);
 
         let m = Message {
             version: ProtocolVersion::TLSv1_2,
@@ -695,10 +753,10 @@ mod client_hello {
         };
 
         trace!("Requesting retry {m:?}");
-        transcript.rollup_for_hrr();
         transcript.add_message(&m);
-        common.send_msg(m, false);
-        common.handshake_kind = Some(HandshakeKind::FullWithHelloRetryRequest);
+        cx.common.send_msg(m, false);
+        cx.common.handshake_kind = Some(HandshakeKind::FullWithHelloRetryRequest);
+        Ok(())
     }
 
     fn decide_if_early_data_allowed(
@@ -798,6 +856,8 @@ mod client_hello {
         if hello.trust_anchors.is_some() && !available_trust_anchors.is_empty() {
             ep.extensions.available_trust_anchors = Some(available_trust_anchors.to_vec());
         }
+
+        ep.extensions.encrypted_client_hello_ack = cx.data.ech.encrypted_extension(hello);
 
         let early_data = decide_if_early_data_allowed(cx, hello, resuming, suite, config);
         if early_data == EarlyDataDecision::Accepted {

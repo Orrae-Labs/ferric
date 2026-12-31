@@ -2660,7 +2660,7 @@ impl Codec<'_> for EncryptedClientHello {
                 Ok(Self::Outer(EncryptedClientHelloOuter::read(r)?))
             }
             EchClientHelloType::ClientHelloInner => Ok(Self::Inner),
-            EchClientHelloType::Unknown(_) => Err(InvalidMessage::InvalidContentType),
+            EchClientHelloType::Unknown(_) => Err(InvalidMessage::InvalidEchClientHelloType),
         }
     }
 }

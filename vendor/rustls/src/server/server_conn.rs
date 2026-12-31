@@ -7,8 +7,10 @@ use std::sync::Arc;
 use log::trace;
 use pki_types::{DnsName, UnixTime};
 
+use super::ech::{EchState, ProvidesEchKeys};
 use super::hs;
 use crate::builder::ConfigBuilder;
+use crate::client::EchStatus;
 use crate::common_state::State;
 use crate::common_state::{CommonState, Side};
 use crate::conn::{ConnectionCommon, ConnectionCore};
@@ -464,6 +466,12 @@ pub struct ServerConfig {
     ///
     /// [RFC8779]: https://datatracker.ietf.org/doc/rfc8879/
     pub cert_decompressors: Vec<&'static dyn compress::CertDecompressor>,
+
+    /// The keys for Encrypted Client Hello, or `None` to not support it.
+    ///
+    /// They are not used for a connection that an [`Acceptor`] accepted, which needs the keys
+    /// before there is a `ServerConfig`. See [`Acceptor::with_ech_keys`].
+    pub ech_keys: Option<Arc<dyn ProvidesEchKeys>>,
 }
 
 impl ServerConfig {
@@ -569,9 +577,11 @@ mod connection {
         Accepted, Accepting, EarlyDataState, ServerConfig, ServerConnectionData,
         ServerExtensionsInput,
     };
+    use crate::client::EchStatus;
     use crate::common_state::{CommonState, Context, Side};
     use crate::conn::{ConnectionCommon, ConnectionCore};
     use crate::error::Error;
+    use crate::server::ech::{EchKeys, EchState};
     use crate::server::hs;
     use crate::vecbuf::ChunkVecBuffer;
     use std::sync::Arc;
@@ -640,6 +650,14 @@ mod connection {
         #[must_use]
         pub fn server_name(&self) -> Option<&str> {
             self.inner.core.get_sni_str()
+        }
+
+        /// Whether the client offered Encrypted Client Hello, and whether that was accepted.
+        ///
+        /// A rejected offer can also be GREASE, which looks the same.
+        #[must_use]
+        pub const fn ech_status(&self) -> EchStatus {
+            self.inner.core.data.ech_status()
         }
 
         /// Application-controlled portion of the resumption ticket supplied by the client, if any.
@@ -794,20 +812,35 @@ mod connection {
     impl Default for Acceptor {
         /// Return an empty Acceptor, ready to receive bytes from a new client connection.
         fn default() -> Self {
+            Self::new(EchState::default())
+        }
+    }
+
+    impl Acceptor {
+        /// Return an empty `Acceptor` that also accepts Encrypted Client Hello, with `keys`.
+        ///
+        /// If the client uses it, [`Accepted::client_hello()`] is the decrypted one.
+        #[must_use]
+        pub fn with_ech_keys(keys: Arc<EchKeys>) -> Self {
+            Self::new(EchState::from(Some(keys)))
+        }
+
+        fn new(ech: EchState) -> Self {
             Self {
                 inner: Some(
                     ConnectionCore::new(
                         Box::new(Accepting),
-                        ServerConnectionData::default(),
+                        ServerConnectionData {
+                            ech,
+                            ..Default::default()
+                        },
                         CommonState::new(Side::Server),
                     )
                     .into(),
                 ),
             }
         }
-    }
 
-    impl Acceptor {
         /// Read TLS content from `rd`.
         ///
         /// # Errors
@@ -858,6 +891,10 @@ mod connection {
             };
 
             let mut cx = Context::from(&mut connection);
+            let message = match hs::decrypt_client_hello(message, &mut cx) {
+                Ok(message) => message,
+                Err(err) => return Err((err, AcceptedAlert::from(connection))),
+            };
             let sig_schemes = match hs::process_client_hello(&message, false, &mut cx) {
                 Ok((_, sig_schemes)) => sig_schemes,
                 Err(err) => {
@@ -953,6 +990,14 @@ impl Accepted {
 
         trace!("Accepted::client_hello(): {ch:#?}");
         ch
+    }
+
+    /// Whether the client offered Encrypted Client Hello, and whether that was accepted.
+    ///
+    /// A rejected offer can also be GREASE, which looks the same.
+    #[must_use]
+    pub const fn ech_status(&self) -> EchStatus {
+        self.connection.core.data.ech_status()
     }
 
     /// Convert the [`Accepted`] into a [`ServerConnection`].
@@ -1110,9 +1155,13 @@ impl ConnectionCore<ServerConnectionData> {
         let mut common = CommonState::new(Side::Server);
         common.set_max_fragment_size(config.max_fragment_size)?;
         common.fips = config.fips();
+        let data = ServerConnectionData {
+            ech: EchState::from(config.ech_keys.as_ref().and_then(|keys| keys.ech_keys())),
+            ..Default::default()
+        };
         Ok(Self::new(
             Box::new(hs::ExpectClientHello::new(config, extra_exts)),
-            ServerConnectionData::default(),
+            data,
             common,
         ))
     }
@@ -1137,11 +1186,16 @@ pub struct ServerConnectionData {
     pub(super) received_resumption_data: Option<Vec<u8>>,
     pub(super) resumption_data: Vec<u8>,
     pub(super) early_data: EarlyDataState,
+    pub(super) ech: EchState,
 }
 
 impl ServerConnectionData {
     pub(super) fn get_sni_str(&self) -> Option<&str> {
         self.sni.as_ref().map(AsRef::as_ref)
+    }
+
+    pub(crate) const fn ech_status(&self) -> EchStatus {
+        self.ech.status()
     }
 }
 

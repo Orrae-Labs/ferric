@@ -155,6 +155,8 @@ pub enum InvalidMessage {
     InvalidCertificateStatusType,
     /// Context was incorrectly attached to a certificate request during a handshake.
     InvalidCertRequest,
+    /// The type of an `encrypted_client_hello` extension is neither outer nor inner.
+    InvalidEchClientHelloType,
     /// A message was zero-length when its record kind forbids it.
     InvalidEmptyPayload,
     /// A peer sent an unexpected key update request.
@@ -209,7 +211,8 @@ impl From<InvalidMessage> for AlertDescription {
     fn from(e: InvalidMessage) -> Self {
         match e {
             InvalidMessage::PreSharedKeyIsNotFinalExtension
-            | InvalidMessage::DuplicateExtension(_) => Self::IllegalParameter,
+            | InvalidMessage::DuplicateExtension(_)
+            | InvalidMessage::InvalidEchClientHelloType => Self::IllegalParameter,
             InvalidMessage::UnknownHelloRetryRequestExtension => Self::UnsupportedExtension,
             InvalidMessage::CertificatePayloadTooLarge
             | InvalidMessage::HandshakePayloadTooLarge
@@ -257,6 +260,7 @@ pub enum PeerMisbehaved {
     EarlyDataExtensionWithoutResumption,
     EarlyDataOfferedWithVariedCipherSuite,
     EchAcceptanceVariedAfterRetry,
+    EchOfferVariedAfterRetry,
     HandshakeHashVariedAfterRetry,
     IllegalHelloRetryRequestWithEmptyCookie,
     IllegalHelloRetryRequestWithNoChanges,
@@ -270,12 +274,14 @@ pub enum PeerMisbehaved {
     IllegalTlsInnerPlaintext,
     IncorrectBinder,
     InvalidCertCompression,
+    InvalidEchInnerHello,
     InvalidMaxEarlyDataSize,
     InvalidKeyShare,
     KeyEpochWithPendingFragment,
     KeyUpdateReceivedInQuicConnection,
     MessageInterleavedWithHandshakeMessage,
     MissingBinderInPskExtension,
+    MissingEchAfterRetry,
     MissingKeyShare,
     MissingPskModesExtension,
     MissingQuicTransportParameters,
@@ -301,7 +307,9 @@ pub enum PeerMisbehaved {
     TooManyKeyUpdateRequests,
     TooManyWarningAlertsReceived,
     TooMuchEarlyDataReceived,
+    UndecryptableEchAfterRetry,
     UnexpectedCleartextExtension,
+    UnexpectedInnerEchExtension,
     UnsolicitedCertExtension,
     UnsolicitedEncryptedExtension,
     UnsolicitedServerHelloExtension,
@@ -923,6 +931,8 @@ pub enum EncryptedClientHelloError {
     InvalidConfigList,
     /// No compatible ECH configuration.
     NoCompatibleConfig,
+    /// The provided ECH configuration list has no configuration for the provided private key.
+    NoConfigForKey,
     /// The client configuration has server name indication (SNI) disabled.
     SniRequired,
 }

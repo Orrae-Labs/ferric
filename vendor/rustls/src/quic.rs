@@ -20,7 +20,7 @@ mod connection {
     use pki_types::ServerName;
 
     use super::{DirectionalKeys, KeyChange, Space, Version};
-    use crate::client::{ClientConfig, ClientConnectionData};
+    use crate::client::{ClientConfig, ClientConnectionData, EchStatus};
     use crate::common_state::{CommonState, DEFAULT_BUFFER_LIMIT, Protocol};
     use crate::conn::{ConnectionCore, SideData};
     use crate::enums::{AlertDescription, ContentType, ProtocolVersion};
@@ -316,6 +316,14 @@ mod connection {
         #[must_use]
         pub fn server_name(&self) -> Option<&str> {
             self.inner.core.get_sni_str()
+        }
+
+        /// Whether the client offered Encrypted Client Hello, and whether that was accepted.
+        ///
+        /// A rejected offer can also be GREASE, which looks the same.
+        #[must_use]
+        pub const fn ech_status(&self) -> EchStatus {
+            self.inner.core.data.ech_status()
         }
     }
 

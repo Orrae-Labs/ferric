@@ -387,6 +387,7 @@ pub use client::ClientConnection;
 pub mod server {
     pub(crate) mod builder;
     mod common;
+    mod ech;
     pub(crate) mod handy;
     mod hs;
     mod server_conn;
@@ -395,6 +396,7 @@ pub mod server {
     mod tls13;
 
     pub use builder::WantsServerCert;
+    pub use ech::{EchKey, EchKeys, ProvidesEchKeys};
     pub use handy::ResolvesServerCertUsingSni;
     pub use handy::ServerSessionMemoryCache;
     pub use handy::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage};
