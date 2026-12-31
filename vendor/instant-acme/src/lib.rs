@@ -19,7 +19,7 @@ mod account;
 pub use account::{
     Account, AccountBuilder, AccountCredentials, AuthorizationHandle, Authorizations,
     CertificateFormat, ChallengeHandle, ExternalAccountKey, Identifiers, IssuedCertificate,
-    KeyAuthorization, OptionalAlternate, Order, OrderState, RetryPolicy,
+    KeyAuthorization, OptionalAlternate, Order, OrderState,
 };
 mod types;
 pub use types::{

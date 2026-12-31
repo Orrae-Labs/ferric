@@ -1,12 +1,12 @@
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 use std::{fmt, slice};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 
 use super::AccountInner;
 use super::jose::Empty;
@@ -113,18 +113,19 @@ impl Order {
         })
     }
 
-    /// Polls the order until it is `ready` or `invalid`, and returns that status.
+    /// Polls the order until it is `ready` or `invalid`, and returns that status. It waits
+    /// 250 ms before the first request and doubles the delay after each, or waits as long as the
+    /// server says, and gives up after 30 seconds.
     ///
     /// # Errors
     ///
-    /// Returns an error when a request fails, the order has an error, or the time of `retries`
-    /// is over.
-    pub async fn poll_ready(&mut self, retries: &RetryPolicy) -> Result<OrderStatus, Error> {
-        let mut retrying = retries.state();
+    /// Returns an error when a request fails, the order has an error, or the time is over.
+    pub async fn poll_ready(&mut self) -> Result<OrderStatus, Error> {
+        let mut schedule = PollSchedule::new();
         self.retry_after = None;
         loop {
-            if let ControlFlow::Break(error) = retrying.wait(self.retry_after.take()).await {
-                return Err(error);
+            if schedule.wait(self.retry_after.take()).await.is_break() {
+                return Err(Error::Timeout);
             }
 
             let state = self.refresh().await?;
@@ -138,22 +139,22 @@ impl Order {
         }
     }
 
-    /// Polls the order until it is `valid`, and fetches its certificate.
+    /// Polls the order until it is `valid`, like [`Order::poll_ready()`], and fetches its
+    /// certificate.
     ///
     /// # Errors
     ///
     /// Returns an error when a request fails, the order has an error or is `invalid`, or the time
-    /// of `retries` is over.
+    /// is over.
     pub async fn poll_certificate(
         &mut self,
-        retries: &RetryPolicy,
         format: CertificateFormat,
     ) -> Result<IssuedCertificate, Error> {
-        let mut retrying = retries.state();
+        let mut schedule = PollSchedule::new();
         self.retry_after = None;
         loop {
-            if let ControlFlow::Break(error) = retrying.wait(self.retry_after.take()).await {
-                return Err(error);
+            if schedule.wait(self.retry_after.take()).await.is_break() {
+                return Err(Error::Timeout);
             }
 
             let state = self.refresh().await?;
@@ -459,64 +460,42 @@ impl fmt::Debug for KeyAuthorization {
     }
 }
 
-/// How long to poll an order: it waits 250 ms before the first request, doubles the delay after
-/// each, and stops after 30 seconds.
-#[derive(Debug, Clone, Copy)]
-pub struct RetryPolicy {
+/// When to ask for the state of an order again.
+struct PollSchedule {
     delay: Duration,
-    backoff: u32,
-    timeout: Duration,
-}
-
-impl RetryPolicy {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            delay: Duration::from_millis(250),
-            backoff: 2,
-            timeout: Duration::from_secs(30),
-        }
-    }
-
-    fn state(self) -> RetryState {
-        RetryState {
-            delay: self.delay,
-            backoff: self.backoff,
-            deadline: Instant::now() + self.timeout,
-        }
-    }
-}
-
-impl Default for RetryPolicy {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-struct RetryState {
-    delay: Duration,
-    backoff: u32,
     deadline: Instant,
 }
 
-impl RetryState {
-    async fn wait(&mut self, after: Option<SystemTime>) -> ControlFlow<Error> {
-        if let Some(delay) = after.and_then(|after| after.duration_since(SystemTime::now()).ok()) {
-            let next = Instant::now() + delay;
-            if next > self.deadline {
-                return ControlFlow::Break(Error::Timeout);
+impl PollSchedule {
+    fn new() -> Self {
+        Self {
+            delay: Duration::from_millis(250),
+            deadline: Instant::now() + Duration::from_secs(30),
+        }
+    }
+
+    /// Waits for the next request, or breaks when there is no time for one. `retry_after` is what
+    /// the server said.
+    async fn wait(&mut self, retry_after: Option<SystemTime>) -> ControlFlow<()> {
+        let now = Instant::now();
+        let remaining = self.deadline.saturating_duration_since(now);
+        if let Some(delay) =
+            retry_after.and_then(|time| time.duration_since(SystemTime::now()).ok())
+        {
+            if delay > remaining {
+                return ControlFlow::Break(());
             }
             sleep(delay).await;
             return ControlFlow::Continue(());
         }
 
-        sleep(self.delay).await;
-        self.delay = self.delay.saturating_mul(self.backoff);
-        if Instant::now() + self.delay > self.deadline {
-            ControlFlow::Break(Error::Timeout)
-        } else {
-            ControlFlow::Continue(())
+        if remaining.is_zero() {
+            return ControlFlow::Break(());
         }
+        // The last request is at the deadline.
+        sleep(self.delay.min(remaining)).await;
+        self.delay = self.delay.saturating_mul(2);
+        ControlFlow::Continue(())
     }
 }
 
@@ -636,5 +615,26 @@ mod tests {
         let cert_id = order.replaces.unwrap();
         let serialized = serde_json::to_string(&cert_id).unwrap();
         assert_eq!(serialized, r#""aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE""#);
+    }
+
+    // Requirement: an order is polled for 30 seconds, after delays that double.
+    #[tokio::test(start_paused = true)]
+    async fn polls_until_the_timeout() {
+        let start = Instant::now();
+        let mut schedule = PollSchedule::new();
+        let mut requests = Vec::new();
+        while schedule.wait(None).await.is_continue() {
+            requests.push(start.elapsed().as_millis());
+        }
+        assert_eq!(requests, [250, 750, 1750, 3750, 7750, 15750, 30000]);
+    }
+
+    // Requirement: a server that asks for more time than is left ends the polling at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_retry_after_ends_the_polling() {
+        let start = Instant::now();
+        let later = SystemTime::now() + Duration::from_mins(1);
+        assert!(PollSchedule::new().wait(Some(later)).await.is_break());
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 }

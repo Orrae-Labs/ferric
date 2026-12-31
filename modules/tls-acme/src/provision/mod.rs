@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use instant_acme::{
     AuthorizationStatus, CertificateFormat, CertificateIdentifier, Identifier, NewOrder,
-    OrderStatus, RetryPolicy,
+    OrderStatus,
 };
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
@@ -1076,7 +1076,7 @@ async fn wait_until_order_ready(
     let domains = log.domains;
     let provider_name = log.provider_name;
     let event_sink = log.event_sink;
-    let order_status = match order.poll_ready(&RetryPolicy::default()).await {
+    let order_status = match order.poll_ready().await {
         Ok(status) => status,
         Err(e) => {
             log.step_failed(
@@ -1181,10 +1181,7 @@ async fn finalize_order(
     } else {
         CertificateFormat::Chain
     };
-    match order
-        .poll_certificate(&RetryPolicy::default(), format)
-        .await
-    {
+    match order.poll_certificate(format).await {
         Ok(issued) => Ok(CertificateCacheData {
             certificate_chain_pem: issued.chain,
             private_key_pem,

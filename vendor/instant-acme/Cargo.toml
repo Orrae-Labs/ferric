@@ -39,6 +39,7 @@ rcgen = { version = "0.14.2", default-features = false, features = [
     "aws_lc_rs",
     "crypto",
 ] }
+tokio = { version = "1.22", features = ["macros", "rt", "test-util"] }
 
 [lints]
 workspace = true

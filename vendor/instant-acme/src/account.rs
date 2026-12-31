@@ -25,7 +25,7 @@ use jose::{Empty, JoseJson, Jwk, KeyOrKeyId, Signer, SigningAlgorithm};
 mod order;
 pub use order::{
     AuthorizationHandle, Authorizations, CertificateFormat, ChallengeHandle, Identifiers,
-    IssuedCertificate, KeyAuthorization, OptionalAlternate, Order, OrderState, RetryPolicy,
+    IssuedCertificate, KeyAuthorization, OptionalAlternate, Order, OrderState,
 };
 
 const JOSE_JSON: &str = "application/jose+json";
