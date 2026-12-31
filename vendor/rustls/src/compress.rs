@@ -457,8 +457,11 @@ impl CompressionCacheEntry {
     }
 }
 
-#[cfg(all(test, any(feature = "brotli", feature = "zlib")))]
+#[cfg(test)]
+#[cfg(any(feature = "brotli", feature = "zlib"))]
 mod tests {
+    #[cfg(all(feature = "brotli", feature = "zlib"))]
+    use core::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
 
@@ -552,8 +555,6 @@ mod tests {
     #[test]
     #[cfg(all(feature = "brotli", feature = "zlib"))]
     fn test_cache_evicts_lru() {
-        use core::sync::atomic::{AtomicBool, Ordering};
-
         use pki_types::CertificateDer;
 
         let cache = CompressionCache::default();
@@ -567,135 +568,79 @@ mod tests {
 
         // insert zlib (1), (2), (3), (4)
 
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), true),
-                &cert1,
-            )
-            .unwrap();
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), true),
-                &cert2,
-            )
-            .unwrap();
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), true),
-                &cert3,
-            )
-            .unwrap();
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), true),
-                &cert4,
-            )
-            .unwrap();
+        probe(&cache, ZLIB_COMPRESSOR, &cert1, true);
+        probe(&cache, ZLIB_COMPRESSOR, &cert2, true);
+        probe(&cache, ZLIB_COMPRESSOR, &cert3, true);
+        probe(&cache, ZLIB_COMPRESSOR, &cert4, true);
 
         // -- now full
 
         // insert brotli (1) evicts zlib (1)
-        cache
-            .compression_for(
-                &RequireCompress(BROTLI_COMPRESSOR, AtomicBool::default(), true),
-                &cert4,
-            )
-            .unwrap();
+        probe(&cache, BROTLI_COMPRESSOR, &cert4, true);
 
         // now zlib (2), (3), (4) and brotli (4) exist
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), false),
-                &cert2,
-            )
-            .unwrap();
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), false),
-                &cert3,
-            )
-            .unwrap();
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), false),
-                &cert4,
-            )
-            .unwrap();
-        cache
-            .compression_for(
-                &RequireCompress(BROTLI_COMPRESSOR, AtomicBool::default(), false),
-                &cert4,
-            )
-            .unwrap();
+        probe(&cache, ZLIB_COMPRESSOR, &cert2, false);
+        probe(&cache, ZLIB_COMPRESSOR, &cert3, false);
+        probe(&cache, ZLIB_COMPRESSOR, &cert4, false);
+        probe(&cache, BROTLI_COMPRESSOR, &cert4, false);
 
         // insert zlib (1) requires re-compression & evicts zlib (2)
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), true),
-                &cert1,
-            )
-            .unwrap();
+        probe(&cache, ZLIB_COMPRESSOR, &cert1, true);
 
         // now zlib (1), (3), (4) and brotli (4) exist
         // query zlib (4), (3), (1) to demonstrate LRU tracks usage rather than insertion
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), false),
-                &cert4,
-            )
-            .unwrap();
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), false),
-                &cert3,
-            )
-            .unwrap();
-        cache
-            .compression_for(
-                &RequireCompress(ZLIB_COMPRESSOR, AtomicBool::default(), false),
-                &cert1,
-            )
-            .unwrap();
+        probe(&cache, ZLIB_COMPRESSOR, &cert4, false);
+        probe(&cache, ZLIB_COMPRESSOR, &cert3, false);
+        probe(&cache, ZLIB_COMPRESSOR, &cert1, false);
 
         // now brotli (4), zlib (4), (3), (1)
         // insert brotli (1) evicting brotli (4)
-        cache
-            .compression_for(
-                &RequireCompress(BROTLI_COMPRESSOR, AtomicBool::default(), true),
-                &cert1,
-            )
-            .unwrap();
+        probe(&cache, BROTLI_COMPRESSOR, &cert1, true);
 
         // verify brotli (4) disappeared
+        probe(&cache, BROTLI_COMPRESSOR, &cert4, true);
+    }
+
+    /// Look `cert` up and check whether that needed a new compression.
+    #[cfg(all(feature = "brotli", feature = "zlib"))]
+    fn probe(
+        cache: &CompressionCache,
+        compressor: &'static dyn CertCompressor,
+        cert: &CertificatePayloadTls13<'_>,
+        compresses: bool,
+    ) {
         cache
             .compression_for(
-                &RequireCompress(BROTLI_COMPRESSOR, AtomicBool::default(), true),
-                &cert4,
+                &RequireCompress(compressor, AtomicBool::default(), compresses),
+                cert,
             )
             .unwrap();
+    }
 
-        #[derive(Debug)]
-        struct RequireCompress(&'static dyn CertCompressor, AtomicBool, bool);
+    #[cfg(all(feature = "brotli", feature = "zlib"))]
+    #[derive(Debug)]
+    struct RequireCompress(&'static dyn CertCompressor, AtomicBool, bool);
 
-        impl CertCompressor for RequireCompress {
-            fn compress(
-                &self,
-                input: Vec<u8>,
-                level: CompressionLevel,
-            ) -> Result<Vec<u8>, CompressionFailed> {
-                self.1.store(true, Ordering::SeqCst);
-                self.0.compress(input, level)
-            }
-
-            fn algorithm(&self) -> CertificateCompressionAlgorithm {
-                self.0.algorithm()
-            }
+    #[cfg(all(feature = "brotli", feature = "zlib"))]
+    impl CertCompressor for RequireCompress {
+        fn compress(
+            &self,
+            input: Vec<u8>,
+            level: CompressionLevel,
+        ) -> Result<Vec<u8>, CompressionFailed> {
+            self.1.store(true, Ordering::SeqCst);
+            self.0.compress(input, level)
         }
 
-        impl Drop for RequireCompress {
-            fn drop(&mut self) {
-                assert_eq!(self.1.load(Ordering::SeqCst), self.2);
-            }
+        fn algorithm(&self) -> CertificateCompressionAlgorithm {
+            self.0.algorithm()
+        }
+    }
+
+    #[cfg(all(feature = "brotli", feature = "zlib"))]
+    impl Drop for RequireCompress {
+        fn drop(&mut self) {
+            assert_eq!(self.1.load(Ordering::SeqCst), self.2);
         }
     }
 }

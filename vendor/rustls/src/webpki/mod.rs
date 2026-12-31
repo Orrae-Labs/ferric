@@ -91,8 +91,6 @@ fn pki_error(error: webpki::Error) -> Error {
         CrlExpired { time, next_update } => {
             CertificateError::ExpiredRevocationListContext { time, next_update }.into()
         }
-        IssuerNotCrlSigner => CertRevocationListError::IssuerInvalidForCrl.into(),
-
         InvalidSignatureForPublicKey => CertificateError::BadSignature.into(),
         // `webpki` still has these variants without context, so map them to the
         // rustls variants with empty context.
@@ -125,30 +123,12 @@ fn pki_error(error: webpki::Error) -> Error {
             .into()
         }
 
-        InvalidCrlSignatureForPublicKey => CertRevocationListError::BadSignature.into(),
-        #[expect(deprecated, reason = "the `webpki` dependency can still return it")]
-        UnsupportedCrlSignatureAlgorithm => {
-            CertRevocationListError::UnsupportedSignatureAlgorithmContext {
-                signature_algorithm_id: Vec::new(),
-                supported_algorithms: Vec::new(),
-            }
-            .into()
-        }
-        #[expect(deprecated, reason = "the `webpki` dependency can still return it")]
-        UnsupportedCrlSignatureAlgorithmForPublicKey => {
-            CertRevocationListError::UnsupportedSignatureAlgorithmForPublicKeyContext {
-                signature_algorithm_id: Vec::new(),
-                public_key_algorithm_id: Vec::new(),
-            }
-            .into()
-        }
-        UnsupportedCrlSignatureAlgorithmContext(cx) => {
-            CertRevocationListError::UnsupportedSignatureAlgorithmContext {
-                signature_algorithm_id: cx.signature_algorithm_id,
-                supported_algorithms: cx.supported_algorithms,
-            }
-            .into()
-        }
+        #[expect(deprecated, reason = "the `webpki` dependency can still return these")]
+        e @ (InvalidCrlSignatureForPublicKey
+        | UnsupportedCrlSignatureAlgorithm
+        | UnsupportedCrlSignatureAlgorithmForPublicKey
+        | UnsupportedCrlSignatureAlgorithmContext(_)
+        | IssuerNotCrlSigner) => crl_error(e).into(),
         UnsupportedCrlSignatureAlgorithmForPublicKeyContext(cx) => {
             CertRevocationListError::UnsupportedSignatureAlgorithmForPublicKeyContext {
                 signature_algorithm_id: cx.signature_algorithm_id,

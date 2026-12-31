@@ -1112,6 +1112,11 @@ mod tests {
                 not_before: UnixTime::since_unix_epoch(Duration::from_secs(12345)),
             }
         );
+    }
+
+    #[test]
+    fn certificate_error_equality_after_expiry() {
+        use super::CertificateError::*;
         assert_eq!(Revoked, Revoked);
         assert_eq!(UnhandledCriticalExtension, UnhandledCriticalExtension);
         assert_eq!(UnknownIssuer, UnknownIssuer);
