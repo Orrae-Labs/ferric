@@ -227,7 +227,6 @@ mod tests {
                 start: start.into(),
                 end: end.into(),
             },
-            explanation_url: None,
         }
     }
 

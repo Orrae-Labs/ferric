@@ -1,28 +1,24 @@
-use std::borrow::Cow;
 use std::ops::{ControlFlow, Deref};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use std::{fmt, slice};
 
-use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
-#[cfg(feature = "rcgen")]
-use rcgen::{CertificateParams, DistinguishedName, KeyPair, PKCS_ECDSA_P384_SHA384};
-use serde::Serialize;
+use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use tokio::time::sleep;
 
 use crate::account::AccountInner;
 use crate::types::{
-    Authorization, AuthorizationState, AuthorizationStatus, AuthorizedIdentifier, Challenge,
-    ChallengeType, DeviceAttestation, Empty, FinalizeRequest, OrderState, OrderStatus, Problem,
+    Authorization, AuthorizationState, AuthorizedIdentifier, Challenge, ChallengeType, Empty,
+    FinalizeRequest, OrderState, OrderStatus, Problem,
 };
-use crate::{ChallengeStatus, Error, Key, crypto, link, nonce_from_response, retry_after};
+use crate::{crypto, link, nonce_from_response, retry_after, Error, Key};
 
 /// An ACME order as described in RFC 8555 (section 7.1.3)
 ///
 /// An order is created from an [`Account`][crate::Account] by calling
 /// [`Account::new_order()`][crate::Account::new_order()]. The `Order` type represents the stable
-/// identity of an order, while the [`Order::state()`] method gives you access to the current
-/// state of the order according to the server.
+/// identity of an order, while [`Order::refresh()`] gives you the current state of
+/// the order according to the server.
 ///
 /// <https://datatracker.ietf.org/doc/html/rfc8555#section-7.1.3>
 pub struct Order {
@@ -53,41 +49,10 @@ impl Order {
         }
     }
 
-    /// Generate a Certificate Signing Request for the order's identifiers and request finalization
-    ///
-    /// Uses the rcgen crate to generate a Certificate Signing Request (CSR) converting the order's
-    /// identifiers to Subject Alternative Names, then calls [`Order::finalize_csr()`] with it.
-    /// Returns the generated ECDSA P-384 private key, serialized as PEM.
-    ///
-    /// After this succeeds, call [`Order::certificate()`] to retrieve the certificate chain once
-    /// the order is in the appropriate state.
-    #[cfg(feature = "rcgen")]
-    pub async fn finalize(&mut self) -> Result<String, Error> {
-        let mut names = Vec::with_capacity(self.state.authorizations.len());
-        let mut identifiers = self.identifiers();
-        while let Some(result) = identifiers.next().await {
-            names.push(result?.to_string());
-        }
-
-        let mut params = CertificateParams::new(names).map_err(Error::from_rcgen)?;
-        params.distinguished_name = DistinguishedName::new();
-        let private_key =
-            KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384).map_err(Error::from_rcgen)?;
-        let csr = params
-            .serialize_request(&private_key)
-            .map_err(Error::from_rcgen)?;
-
-        self.finalize_csr(csr.der()).await?;
-        Ok(private_key.serialize_pem())
-    }
-
     /// Request a certificate from the given Certificate Signing Request (CSR)
     ///
-    /// `csr_der` contains the CSR representation serialized in DER encoding. If you don't need
-    /// custom certificate parameters, [`Order::finalize()`] can generate the CSR for you.
-    ///
-    /// After this succeeds, call [`Order::certificate()`] to retrieve the certificate chain once
-    /// the order is in the appropriate state.
+    /// `csr_der` contains the CSR representation serialized in DER encoding. After this succeeds,
+    /// call [`Order::poll_certificate()`] to retrieve the certificate chain.
     pub async fn finalize_csr(&mut self, csr_der: &[u8]) -> Result<(), Error> {
         let rsp = self
             .account
@@ -99,7 +64,7 @@ impl Order {
             .await?;
 
         self.nonce = nonce_from_response(&rsp);
-        self.state = Problem::check::<OrderState>(rsp).await?;
+        self.state = Problem::check::<OrderState>(rsp)?;
         Ok(())
     }
 
@@ -110,7 +75,7 @@ impl Order {
     /// return `Ok(None)`. If the order is in `valid` state, this will attempt to retrieve
     /// the certificate from the server and return it. If the order contains
     /// an error or ends up in any state other than `valid` or `processing`, return an error.
-    pub async fn certificate(
+    async fn certificate(
         &mut self,
         format: CertificateFormat,
     ) -> Result<Option<IssuedCertificate>, Error> {
@@ -120,7 +85,7 @@ impl Order {
                 .post(None::<&Empty>, self.nonce.take(), &self.url)
                 .await?;
             self.nonce = nonce_from_response(&rsp);
-            self.state = Problem::check::<OrderState>(rsp).await?;
+            self.state = Problem::check::<OrderState>(rsp)?;
         }
 
         if let Some(error) = &self.state.error {
@@ -141,8 +106,8 @@ impl Order {
             .await?;
 
         self.nonce = nonce_from_response(&rsp);
-        let optional_alternate = link::find(&rsp.parts.headers, OPTIONAL_ALTERNATE, cert_url);
-        let body = Problem::from_response(rsp).await?;
+        let optional_alternate = link::find(&rsp.headers(), OPTIONAL_ALTERNATE, cert_url);
+        let body = Problem::from_response(rsp)?;
         Ok(Some(IssuedCertificate {
             chain: String::from_utf8(body.to_vec())
                 .map_err(|_| "unable to decode certificate as UTF-8")?,
@@ -225,25 +190,8 @@ impl Order {
 
         self.nonce = nonce_from_response(&rsp);
         self.retry_after = retry_after(&rsp);
-        self.state = Problem::check::<OrderState>(rsp).await?;
+        self.state = Problem::check::<OrderState>(rsp)?;
         Ok(&self.state)
-    }
-
-    /// Extract the URL and last known state from the `Order`
-    pub fn into_parts(self) -> (String, OrderState) {
-        (self.url, self.state)
-    }
-
-    /// Get the last known state of the order
-    ///
-    /// Call `refresh()` to get the latest state from the server.
-    pub fn state(&mut self) -> &OrderState {
-        &self.state
-    }
-
-    /// Get the URL of the order
-    pub fn url(&self) -> &str {
-        &self.url
     }
 }
 
@@ -274,7 +222,7 @@ impl CertificateFormat {
     }
 }
 
-/// A certificate from [`Order::certificate()`]
+/// A certificate from [`Order::poll_certificate()`]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssuedCertificate {
     /// The PEM encoded certificate chain
@@ -311,14 +259,13 @@ pub struct Authorizations<'a> {
 impl Authorizations<'_> {
     /// Yield the next [`AuthorizationHandle`], fetching its state if we don't have it yet
     pub async fn next(&mut self) -> Option<Result<AuthorizationHandle<'_>, Error>> {
-        let (url, state) = match self.inner.next().await? {
-            Ok((url, state)) => (url, state),
+        let state = match self.inner.next().await? {
+            Ok((_, state)) => state,
             Err(err) => return Some(Err(err)),
         };
 
         Some(Ok(AuthorizationHandle {
             state,
-            url,
             nonce: self.inner.nonce,
             account: self.inner.account,
         }))
@@ -387,70 +334,11 @@ impl<'a> AuthStream<'a> {
 /// <https://datatracker.ietf.org/doc/html/rfc8555#section-7.1.3>
 pub struct AuthorizationHandle<'a> {
     state: &'a mut AuthorizationState,
-    url: &'a str,
     nonce: &'a mut Option<String>,
     account: &'a AccountInner,
 }
 
 impl<'a> AuthorizationHandle<'a> {
-    /// Refresh the current state of the authorization
-    pub async fn refresh(&mut self) -> Result<&AuthorizationState, Error> {
-        let rsp = self
-            .account
-            .post(None::<&Empty>, self.nonce.take(), self.url)
-            .await?;
-
-        *self.nonce = nonce_from_response(&rsp);
-        *self.state = Problem::check::<AuthorizationState>(rsp).await?;
-        Ok(self.state)
-    }
-
-    /// Deactivate a pending or valid authorization
-    ///
-    /// Returns the updated [`AuthorizationState`] if the deactivation was successful.
-    /// If the authorization was not pending or valid, an error is returned.
-    ///
-    /// Once deactivated the authorization and associated challenges can not be updated
-    /// further.
-    ///
-    /// This is useful when you want to cancel a pending authorization attempt you wish
-    /// to abandon, or if you wish to revoke valid authorization for an identifier to
-    /// force future uses of the identifier by the same ACME account to require
-    /// re-verification with fresh authorizations/challenges.
-    pub async fn deactivate(&mut self) -> Result<&AuthorizationState, Error> {
-        if !matches!(
-            self.state.status,
-            AuthorizationStatus::Pending | AuthorizationStatus::Valid
-        ) {
-            return Err(Error::Other("authorization not pending or valid".into()));
-        }
-
-        #[derive(Serialize)]
-        struct DeactivateRequest {
-            status: AuthorizationStatus,
-        }
-
-        let rsp = self
-            .account
-            .post(
-                Some(&DeactivateRequest {
-                    status: AuthorizationStatus::Deactivated,
-                }),
-                self.nonce.take(),
-                self.url,
-            )
-            .await?;
-
-        *self.nonce = nonce_from_response(&rsp);
-        *self.state = Problem::check::<AuthorizationState>(rsp).await?;
-        match self.state.status {
-            AuthorizationStatus::Deactivated => Ok(self.state),
-            _ => Err(Error::Other(
-                "authorization was not deactivated by ACME server".into(),
-            )),
-        }
-    }
-
     /// Get a [`ChallengeHandle`] for the given `type`
     ///
     /// Yields an object to interact with the challenge for the given type, if available.
@@ -462,11 +350,6 @@ impl<'a> AuthorizationHandle<'a> {
             nonce: self.nonce,
             account: self.account,
         })
-    }
-
-    /// Get the URL of the authorization
-    pub fn url(&self) -> &str {
-        self.url
     }
 }
 
@@ -488,7 +371,7 @@ impl Deref for AuthorizationHandle<'_> {
 ///
 /// After the challenges have been set to ready, call [`Order::poll_ready()`] to wait until the
 /// order is ready to be finalized (or to learn if it becomes invalid). Once it is ready, call
-/// [`Order::finalize()`] to get the certificate.
+/// [`Order::finalize_csr()`].
 ///
 /// Dereferences to the underlying [`Challenge`] for easy access to the challenge's state.
 pub struct ChallengeHandle<'a> {
@@ -507,55 +390,10 @@ impl ChallengeHandle<'_> {
             .await?;
 
         *self.nonce = nonce_from_response(&rsp);
-        let response = Problem::check::<Challenge>(rsp).await?;
+        let response = Problem::check::<Challenge>(rsp)?;
         match response.error {
             Some(details) => Err(Error::Api(details)),
             None => Ok(()),
-        }
-    }
-
-    /// Notify the server that the challenge is ready by sending a device attestation
-    ///
-    /// This function is for the ACME challenge device-attest-01. It should not be used
-    /// with other challenge types.
-    /// See <https://datatracker.ietf.org/doc/draft-acme-device-attest/> for details.
-    ///
-    /// `payload` is the device attestation object as defined in link. Provide the attestation
-    /// object as a raw blob. Base64 encoding of the attestation object `payload.att_obj`
-    /// is done by this function.
-    ///
-    /// The function yields the challenge status from the ACME server that validated the
-    /// attestation challenge.
-    ///
-    /// Note: Device attestation support is experimental.
-    pub async fn send_device_attestation(
-        &mut self,
-        payload: &DeviceAttestation<'_>,
-    ) -> Result<ChallengeStatus, Error> {
-        if self.challenge.r#type != ChallengeType::DeviceAttest01 {
-            return Err(Error::Str("challenge type should be device-attest-01"));
-        }
-
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct DeviceAttestationBase64<'a> {
-            att_obj: Cow<'a, str>,
-        }
-
-        let payload = DeviceAttestationBase64 {
-            att_obj: Cow::Owned(BASE64_URL_SAFE_NO_PAD.encode(&payload.att_obj)),
-        };
-
-        let rsp = self
-            .account
-            .post(Some(&payload), self.nonce.take(), &self.challenge.url)
-            .await?;
-
-        *self.nonce = nonce_from_response(&rsp);
-        let response = Problem::check::<Challenge>(rsp).await?;
-        match response.error {
-            Some(details) => Err(Error::Api(details)),
-            None => Ok(response.status),
         }
     }
 
@@ -645,31 +483,6 @@ impl RetryPolicy {
             backoff: 2.0,
             timeout: Duration::from_secs(30),
         }
-    }
-
-    /// Set the initial delay
-    ///
-    /// This is the delay before the first retry attempt. The delay will be multiplied by the
-    /// backoff factor after each attempt.
-    pub const fn initial_delay(mut self, delay: Duration) -> Self {
-        self.delay = delay;
-        self
-    }
-
-    /// Set the backoff factor
-    ///
-    /// The delay will be multiplied by this factor after each retry attempt.
-    pub const fn backoff(mut self, backoff: f32) -> Self {
-        self.backoff = backoff;
-        self
-    }
-
-    /// Set the timeout for retries
-    ///
-    /// After this duration has passed, no more retries will be attempted.
-    pub const fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
-        self
     }
 
     fn state(&self) -> RetryState {

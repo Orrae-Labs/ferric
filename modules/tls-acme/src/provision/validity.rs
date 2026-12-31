@@ -6,7 +6,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
 use crate::cache::{CertificateCacheData, get_account_cache_key, get_certificate_cache_key};
 use crate::config::AcmeConfig;
-use crate::provision::account::HttpsClientForAcme;
+use crate::provision::account::https_client;
 
 use super::install_certified_key;
 
@@ -251,8 +251,8 @@ pub(crate) async fn accounts(
                     None
                 });
             if let Some(credentials) = credentials
-                && let Ok(account) = instant_acme::Account::builder_with_http(Box::new(
-                    HttpsClientForAcme::new(config.rustls_client_config.clone()),
+                && let Ok(account) = instant_acme::Account::builder(https_client(
+                    config.rustls_client_config.clone(),
                 ))
                 .from_credentials(credentials)
                 .await

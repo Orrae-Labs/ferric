@@ -1,7 +1,7 @@
 //! `Link` header fields (RFC 8288).
 
-use http::HeaderMap;
 use http::header::LINK;
+use http::HeaderMap;
 use url::Url;
 
 /// The target of the first link in `headers` with the relation type `relation`. A relative target

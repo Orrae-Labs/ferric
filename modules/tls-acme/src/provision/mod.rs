@@ -35,9 +35,7 @@ use crate::config::AcmeConfig;
 use crate::errors::acme_error_to_string;
 use crate::{emit_log, emit_metric};
 
-use self::account::{
-    AccountRequest, HttpsClientForAcme, cached_credentials_unless, create_new_account,
-};
+use self::account::{AccountRequest, cached_credentials_unless, create_new_account, https_client};
 use self::cert_install::install_certified_key;
 use self::challenge::{cleanup_challenge_data, wait_for_dns_propagation};
 use self::csr::generate_csr;
@@ -331,9 +329,7 @@ async fn provision_with_providers(
         let account_cache_key = get_account_cache_key(&contact, &directory);
         let certificate_cache_key = get_certificate_cache_key(config);
 
-        let account_builder = instant_acme::Account::builder_with_http(Box::new(
-            HttpsClientForAcme::new(client_config),
-        ));
+        let account_builder = instant_acme::Account::builder(https_client(client_config));
 
         // Orders run concurrently; only one may create a missing account.
         let account_guard = ACCOUNT_LOCKS.lock(&account_cache_key).await;
@@ -693,8 +689,6 @@ fn may_be_about_predecessor(error: &instant_acme::Error) -> bool {
         instant_acme::Error::Crypto
         | instant_acme::Error::KeyRejected
         | instant_acme::Error::Http(_)
-        | instant_acme::Error::Hyper(_)
-        | instant_acme::Error::InvalidUri(_)
         | instant_acme::Error::Json(_)
         | instant_acme::Error::Timeout(_)
         | instant_acme::Error::Str(_)
@@ -722,9 +716,8 @@ async fn create_order(
             // Concurrent orders on this account all get here: the first one
             // recreates it, and the others use its replacement.
             let _account_guard = ACCOUNT_LOCKS.lock(account_cache_key).await;
-            let account_builder = instant_acme::Account::builder_with_http(Box::new(
-                HttpsClientForAcme::new(config.rustls_client_config.clone()),
-            ));
+            let account_builder =
+                instant_acme::Account::builder(https_client(config.rustls_client_config.clone()));
             let new_account = if let Some(credentials) =
                 cached_credentials_unless(config, account_cache_key, acme_account.id(), event_sink)
                     .await?
@@ -839,7 +832,7 @@ async fn complete_authorizations(
             .challenge(config.challenge_type.into())
             .ok_or_else(|| unsupported_challenge_type(config, log))?;
 
-        let identifier = authorized_identifier(&challenge, log)?;
+        let identifier = authorized_identifier(&challenge);
         let key_authorization = challenge.key_authorization();
 
         log.challenge_event(
@@ -899,7 +892,7 @@ async fn publish_dns_records(
         let challenge = authorization
             .challenge(config.challenge_type.into())
             .ok_or_else(|| unsupported_challenge_type(config, log))?;
-        let identifier = authorized_identifier(&challenge, log)?;
+        let identifier = authorized_identifier(&challenge);
         records
             .entry(format!("_acme-challenge.{identifier}"))
             .or_default()
@@ -986,51 +979,11 @@ fn unsupported_challenge_type(config: &AcmeConfig, log: &OrderLog<'_>) -> anyhow
     anyhow::anyhow!("The ACME server doesn't support the requested challenge type")
 }
 
-/// Returns the DNS name or IP address the challenge is for.
-///
-/// # Errors
-///
-/// Returns an error (after logging it) for identifier types other than DNS
-/// names and IP addresses.
-fn authorized_identifier(
-    challenge: &instant_acme::ChallengeHandle<'_>,
-    log: &OrderLog<'_>,
-) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let domains = log.domains;
-    let provider_name = log.provider_name;
-    match &challenge.identifier().identifier {
-        Identifier::Dns(name) => Ok(name.clone()),
-        Identifier::Ip(ip) => Ok(ip.to_string()),
-        Identifier::PermanentIdentifier(_) | Identifier::HardwareModule(_) | _ => {
-            emit_log(
-                log.event_sink,
-                ferric_observability::LogLevel::Error,
-                "ACME identifier type unsupported",
-                &format!(
-                    "Unsupported ACME identifier type for {domains}, provider: {provider_name}: {:?}",
-                    challenge.identifier().identifier
-                ),
-                "ferric-tls-acme",
-                vec![
-                    (
-                        "ferric.acme.domains",
-                        ferric_observability::LogAttributeValue::String(domains.to_string()),
-                    ),
-                    (
-                        "ferric.acme.identifier_type",
-                        ferric_observability::LogAttributeValue::String(format!(
-                            "{:?}",
-                            challenge.identifier().identifier
-                        )),
-                    ),
-                    (
-                        "ferric.acme.provider",
-                        ferric_observability::LogAttributeValue::StaticStr(provider_name),
-                    ),
-                ],
-            );
-            Err(anyhow::anyhow!("Unsupported ACME identifier type").into())
-        }
+/// The DNS name or IP address that the challenge is for, without a wildcard label.
+fn authorized_identifier(challenge: &instant_acme::ChallengeHandle<'_>) -> String {
+    match challenge.identifier().identifier {
+        Identifier::Dns(name) => name.clone(),
+        Identifier::Ip(ip) => ip.to_string(),
     }
 }
 

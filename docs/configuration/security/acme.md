@@ -450,7 +450,6 @@ In OTLP log records, the `summary` field acts as the log body and Ferric emits `
 | ACME order creation failed          | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
 | ACME authorization failed           | ERROR | `ferric.acme.domains` (string), `ferric.acme.auth_status` (string), `ferric.acme.provider` (string)                                 |
 | ACME challenge type unsupported     | ERROR | `ferric.acme.domains` (string), `ferric.acme.challenge_type` (string), `ferric.acme.provider` (string)                              |
-| ACME identifier type unsupported    | ERROR | `ferric.acme.domains` (string), `ferric.acme.identifier_type` (string), `ferric.acme.provider` (string)                             |
 | ACME challenge ready failed         | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
 | ACME order readiness failed       | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |
 | ACME CSR generation failed          | ERROR | `ferric.acme.domains` (string), `error.message` (string), `ferric.acme.provider` (string)                                           |

@@ -1,24 +1,17 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fmt::{self, Write};
 use std::net::IpAddr;
 use std::time::Instant;
 
-use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
+use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use rustls_pki_types::{CertificateDer, Der, PrivatePkcs8KeyDer};
+use http::Response;
+use rustls_pki_types::{Der, PrivatePkcs8KeyDer};
 use serde::de::{self, DeserializeOwned};
-use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-#[cfg(feature = "time")]
 use time::OffsetDateTime;
-#[cfg(feature = "x509-parser")]
-use x509_parser::extensions::ParsedExtension;
-#[cfg(feature = "x509-parser")]
-use x509_parser::parse_x509_certificate;
 
-use crate::BytesResponse;
 use crate::crypto::{self, KeyPair};
 
 /// Error type for instant-acme
@@ -39,13 +32,6 @@ pub enum Error {
     /// HTTP failure
     #[error("HTTP request failure: {0}")]
     Http(#[from] http::Error),
-    /// Hyper request failure
-    #[cfg(feature = "hyper-rustls")]
-    #[error("HTTP request failure: {0}")]
-    Hyper(#[from] hyper::Error),
-    /// Invalid ACME server URL
-    #[error("invalid URI: {0}")]
-    InvalidUri(#[from] http::uri::InvalidUri),
     /// Failed to (de)serialize a JSON object
     #[error("failed to (de)serialize JSON: {0}")]
     Json(#[from] serde_json::Error),
@@ -65,12 +51,7 @@ pub enum Error {
     Str(&'static str),
 }
 
-impl Error {
-    #[cfg(feature = "rcgen")]
-    pub(crate) fn from_rcgen(err: rcgen::Error) -> Self {
-        Self::Other(Box::new(err))
-    }
-}
+impl Error {}
 
 impl From<&'static str> for Error {
     fn from(s: &'static str) -> Self {
@@ -81,7 +62,7 @@ impl From<&'static str> for Error {
 /// ACME account credentials
 ///
 /// This opaque type contains the account ID, the private key data and the
-/// server URLs from the relevant ACME server. This can be used to serialize
+/// directory URL of the relevant ACME server. This can be used to serialize
 /// the account credentials to a file or secret manager and restore the
 /// account from persistent storage.
 #[must_use]
@@ -91,26 +72,17 @@ pub struct AccountCredentials {
     /// Stored in DER, serialized as base64
     #[serde(with = "pkcs8_serde")]
     pub(crate) key_pkcs8: PrivatePkcs8KeyDer<'static>,
-    pub(crate) directory: Option<String>,
-    /// We never serialize `urls` by default, but we support deserializing them
-    /// in order to support serialized data from older versions of the library.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) urls: Option<Directory>,
+    pub(crate) directory: String,
 }
 
-impl AccountCredentials {
-    /// The account's private key
-    pub fn private_key(&self) -> &PrivatePkcs8KeyDer<'_> {
-        &self.key_pkcs8
-    }
-}
+impl AccountCredentials {}
 
 mod pkcs8_serde {
     use std::fmt;
 
-    use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
+    use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
     use rustls_pki_types::PrivatePkcs8KeyDer;
-    use serde::{Deserializer, Serializer, de};
+    use serde::{de, Deserializer, Serializer};
 
     pub(crate) fn serialize<S: Serializer>(
         key_pkcs8: &PrivatePkcs8KeyDer<'_>,
@@ -164,13 +136,13 @@ pub struct Problem {
 }
 
 impl Problem {
-    pub(crate) async fn check<T: DeserializeOwned>(rsp: BytesResponse) -> Result<T, Error> {
-        Ok(serde_json::from_slice(&Self::from_response(rsp).await?)?)
+    pub(crate) fn check<T: DeserializeOwned>(rsp: Response<Bytes>) -> Result<T, Error> {
+        Ok(serde_json::from_slice(&Self::from_response(rsp)?)?)
     }
 
-    pub(crate) async fn from_response(rsp: BytesResponse) -> Result<Bytes, Error> {
-        let status = rsp.parts.status;
-        let body = rsp.body().await.map_err(Error::Other)?;
+    pub(crate) fn from_response(rsp: Response<Bytes>) -> Result<Bytes, Error> {
+        let status = rsp.status();
+        let body = rsp.into_body();
         match status.is_informational() || status.is_success() || status.is_redirection() {
             true => Ok(body),
             false => Err(serde_json::from_slice::<Self>(&body)?.into()),
@@ -323,8 +295,6 @@ pub struct Challenge {
     /// Unknown `ChallengeType` instances may omit this field, leaving it empty.
     #[serde(default)]
     pub token: String,
-    /// Current status
-    pub status: ChallengeStatus,
     /// Potential error state
     pub error: Option<Problem>,
 }
@@ -360,9 +330,6 @@ pub struct OrderState {
     #[serde(deserialize_with = "deserialize_static_certificate_identifier")]
     #[serde(default)]
     pub replaces: Option<CertificateIdentifier<'static>>,
-    /// The profile to be used for the order
-    #[serde(default)]
-    pub profile: Option<String>,
 }
 
 /// A wrapper for [`AuthorizationState`] as held in the [`OrderState`]
@@ -448,57 +415,6 @@ impl<'a> NewOrder<'a> {
         self.profile = Some(profile);
         self
     }
-
-    /// Identifiers to be included in the order
-    pub fn identifiers(&self) -> &[Identifier] {
-        self.identifiers
-    }
-}
-
-/// Payload for a certificate revocation request
-/// Defined in <https://datatracker.ietf.org/doc/html/rfc8555#section-7.6>
-#[derive(Debug)]
-pub struct RevocationRequest<'a> {
-    /// The certificate to revoke
-    pub certificate: &'a CertificateDer<'a>,
-    /// Reason for revocation
-    pub reason: Option<RevocationReason>,
-}
-
-impl Serialize for RevocationRequest<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let base64 = BASE64_URL_SAFE_NO_PAD.encode(self.certificate);
-        let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry("certificate", &base64)?;
-        if let Some(reason) = &self.reason {
-            map.serialize_entry("reason", reason)?;
-        }
-        map.end()
-    }
-}
-
-/// The reason for a certificate revocation
-/// Defined in <https://datatracker.ietf.org/doc/html/rfc5280#section-5.3.1>
-#[allow(missing_docs)]
-#[derive(Debug, Clone)]
-#[repr(u8)]
-pub enum RevocationReason {
-    Unspecified = 0,
-    KeyCompromise = 1,
-    CaCompromise = 2,
-    AffiliationChanged = 3,
-    Superseded = 4,
-    CessationOfOperation = 5,
-    CertificateHold = 6,
-    RemoveFromCrl = 8,
-    PrivilegeWithdrawn = 9,
-    AaCompromise = 10,
-}
-
-impl Serialize for RevocationReason {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u8(self.clone() as u8)
-    }
 }
 
 #[derive(Serialize)]
@@ -520,45 +436,18 @@ pub struct NewAccount<'a> {
     pub contact: &'a [&'a str],
     /// Whether you agree to the terms of service
     pub terms_of_service_agreed: bool,
-    /// Set to `true` in order to retrieve an existing account
-    ///
-    /// Setting this to `false` has not been tested.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub only_return_existing: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Directory {
     pub(crate) new_nonce: String,
     pub(crate) new_account: String,
     pub(crate) new_order: String,
-    // The fields below were added later and old `AccountCredentials` may not have it.
-    // Newer deserialized account credentials grab a fresh set of `Directory` on
-    // deserialization, so they should be fine. Newer fields should be optional, too.
-    pub(crate) new_authz: Option<String>,
-    pub(crate) revoke_cert: Option<String>,
-    pub(crate) key_change: Option<String>,
     // Endpoint for the ACME renewal information (ARI) extension
     //
     // <https://www.rfc-editor.org/rfc/rfc9773.html>
     pub(crate) renewal_info: Option<String>,
-    #[serde(default)]
-    pub(crate) meta: Meta,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub(crate) struct Meta {
-    #[serde(default)]
-    pub(crate) profiles: HashMap<String, String>,
-}
-
-/// Profile meta information from the server directory
-#[allow(missing_docs)]
-#[derive(Clone, Copy, Debug)]
-pub struct ProfileMeta<'a> {
-    pub name: &'a str,
-    pub description: &'a str,
 }
 
 #[derive(Serialize)]
@@ -641,7 +530,6 @@ pub enum AuthorizationStatus {
 /// Represent an identifier in an ACME [Order](crate::Order)
 #[allow(missing_docs)]
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
-#[non_exhaustive]
 #[serde(tag = "type", content = "value", rename_all = "kebab-case")]
 pub enum Identifier {
     Dns(String),
@@ -650,16 +538,6 @@ pub enum Identifier {
     ///
     /// Note that not all ACME servers will accept an order with an IP address identifier.
     Ip(IpAddr),
-
-    /// Permanent Identifier
-    ///
-    /// Note that this identifier is only used for attestation.
-    PermanentIdentifier(String),
-
-    /// Hardware Module identifier
-    ///
-    /// Note that this identifier is only used for attestation.
-    HardwareModule(String),
 }
 
 impl Identifier {
@@ -694,10 +572,6 @@ impl fmt::Display for AuthorizedIdentifier<'_> {
             (true, Identifier::Dns(dns)) => f.write_fmt(format_args!("*.{dns}")),
             (false, Identifier::Dns(dns)) => f.write_str(dns),
             (_, Identifier::Ip(addr)) => write!(f, "{addr}"),
-            (_, Identifier::PermanentIdentifier(permanent_identifier)) => {
-                f.write_str(permanent_identifier)
-            }
-            (_, Identifier::HardwareModule(hardware_module)) => f.write_str(hardware_module),
         }
     }
 }
@@ -713,22 +587,8 @@ pub enum ChallengeType {
     Dns01,
     #[serde(rename = "tls-alpn-01")]
     TlsAlpn01,
-    /// Note: Device attestation support is experimental
-    #[serde(rename = "device-attest-01")]
-    DeviceAttest01,
     #[serde(untagged)]
     Unknown(String),
-}
-
-/// Status of an ACME [Challenge]
-#[allow(missing_docs)]
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub enum ChallengeStatus {
-    Pending,
-    Processing,
-    Valid,
-    Invalid,
 }
 
 /// Status of an [Order](crate::Order)
@@ -741,40 +601,6 @@ pub enum OrderStatus {
     Processing,
     Valid,
     Invalid,
-}
-
-/// Helper type to reference Let's Encrypt server URLs
-#[allow(missing_docs)]
-#[derive(Clone, Copy, Debug)]
-pub enum LetsEncrypt {
-    Production,
-    Staging,
-}
-
-impl LetsEncrypt {
-    /// Get the directory URL for the given Let's Encrypt server
-    pub const fn url(&self) -> &'static str {
-        match self {
-            Self::Production => "https://acme-v02.api.letsencrypt.org/directory",
-            Self::Staging => "https://acme-staging-v02.api.letsencrypt.org/directory",
-        }
-    }
-}
-
-/// ZeroSSL ACME only supports production at the moment
-#[allow(missing_docs)]
-#[derive(Clone, Copy, Debug)]
-pub enum ZeroSsl {
-    Production,
-}
-
-impl ZeroSsl {
-    /// Get the directory URL for the given ZeroSSL server
-    pub const fn url(&self) -> &'static str {
-        match self {
-            Self::Production => "https://acme.zerossl.com/v2/DV90",
-        }
-    }
 }
 
 /// A unique certificate identifier for the ACME renewal information (ARI) extension
@@ -857,37 +683,6 @@ impl Serialize for CertificateIdentifier<'_> {
     }
 }
 
-#[cfg(feature = "x509-parser")]
-impl<'a> TryFrom<&'a CertificateDer<'_>> for CertificateIdentifier<'_> {
-    type Error = String;
-
-    fn try_from(cert: &'a CertificateDer<'_>) -> Result<Self, Self::Error> {
-        let (_, parsed_cert) = parse_x509_certificate(cert.as_ref())
-            .map_err(|e| format!("failed to parse certificate: {e}"))?;
-
-        let Some(authority_key_identifier) =
-            parsed_cert
-                .iter_extensions()
-                .find_map(|ext| match ext.parsed_extension() {
-                    ParsedExtension::AuthorityKeyIdentifier(aki_ext) => aki_ext
-                        .key_identifier
-                        .as_ref()
-                        .map(|aki| Der::from_slice(aki.0)),
-                    _ => None,
-                })
-        else {
-            return Err(
-                "certificate does not contain an Authority Key Identifier (AKI) extension".into(),
-            );
-        };
-
-        Ok(Self::new(
-            authority_key_identifier,
-            Der::from_slice(parsed_cert.tbs_certificate.raw_serial()),
-        ))
-    }
-}
-
 impl fmt::Display for CertificateIdentifier<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.authority_key_identifier)?;
@@ -901,13 +696,9 @@ impl fmt::Display for CertificateIdentifier<'_> {
 /// See <https://www.rfc-editor.org/rfc/rfc9773.html#section-4.2>
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg(feature = "time")]
 pub struct RenewalInfo {
     /// The suggested renewal window for a certificate
     pub suggested_window: SuggestedWindow,
-    /// A URL to a page explaining why the suggested renewal window has its current value
-    #[serde(rename = "explanationURL")]
-    pub explanation_url: Option<String>,
 }
 
 /// A suggested renewal window for a certificate
@@ -915,7 +706,6 @@ pub struct RenewalInfo {
 /// See <https://www.rfc-editor.org/rfc/rfc9773.html#section-4.2>
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg(feature = "time")]
 pub struct SuggestedWindow {
     /// The start [`OffsetDateTime`] of the suggested renewal window
     #[serde(with = "time::serde::rfc3339")]
@@ -944,32 +734,18 @@ pub(crate) enum SigningAlgorithm {
     Hs256,
 }
 
-/// Attestation payload used for device-attest-01
-///
-/// See <https://datatracker.ietf.org/doc/draft-acme-device-attest/> for details.
-pub struct DeviceAttestation<'a> {
-    /// CBOR encoded attestation payload
-    pub att_obj: Cow<'a, [u8]>,
-}
-
 #[derive(Debug, Serialize)]
 pub(crate) struct Empty {}
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "x509-parser")]
-    use rcgen::{
-        BasicConstraints, CertificateParams, DistinguishedName, IsCa, Issuer, KeyIdMethod, KeyPair,
-        SerialNumber,
-    };
-
     use super::*;
 
     // Requirement: some servers refuse members that a key does not need.
     #[test]
     fn a_jwk_has_only_the_required_members() {
         let key = rcgen::KeyPair::generate().unwrap().serialize_der();
-        let key = crypto::p256_key_pair_from_pkcs8(&key, &crypto::SystemRandom::new()).unwrap();
+        let key = crypto::p256_key_pair_from_pkcs8(&key).unwrap();
         let jwk = serde_json::to_value(Jwk::new(&key)).unwrap();
         let members: Vec<_> = jwk.as_object().unwrap().keys().collect();
         assert_eq!(members, ["crv", "kty", "x", "y"]);
@@ -1049,7 +825,6 @@ mod tests {
         let obj = serde_json::from_str::<Challenge>(CHALLENGE).unwrap();
         assert_eq!(obj.r#type, ChallengeType::Dns01);
         assert_eq!(obj.url, "https://example.com/acme/chall/Rg5dV14Gh1Q");
-        assert_eq!(obj.status, ChallengeStatus::Pending);
         assert_eq!(obj.token, "evaGxfADs6pSRb2LAv9IZf17Dt3juxGJ-PCt92wr-oA");
     }
 
@@ -1185,38 +960,8 @@ mod tests {
         assert_eq!(serialized, r#""aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE""#);
     }
 
-    #[cfg(feature = "x509-parser")]
-    #[test]
-    fn encoded_certificate_identifier_from_cert() {
-        // Generate a CA key_pair and self-signed cert with a specific subject key identifier.
-        let ca_key_id = vec![0xC0, 0xFF, 0xEE];
-        let ca_key = KeyPair::generate().unwrap();
-        let mut ca_params = CertificateParams::default();
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca_params.key_identifier_method = KeyIdMethod::PreSpecified(ca_key_id);
-        let ca = Issuer::new(ca_params, ca_key);
-
-        // Generate an end entity certificate issued by the CA, with a specific serial number
-        // and an AKI extension.
-        let ee_key = KeyPair::generate().unwrap();
-        let ee_serial = [0xCA, 0xFE];
-        let mut ee_params = CertificateParams::new(["example.com".to_owned()]).unwrap();
-        ee_params.distinguished_name = DistinguishedName::new();
-        ee_params.serial_number = Some(SerialNumber::from_slice(ee_serial.as_slice()));
-        ee_params.use_authority_key_identifier_extension = true;
-        let ee_cert = ee_params.signed_by(&ee_key, &ca).unwrap();
-
-        // Extract the AKI and serial number from the EE certificate and create an encoded
-        // certificate identifier.
-        let encoded = CertificateIdentifier::try_from(ee_cert.der()).unwrap();
-
-        // We should arrive at the expected encoded certificate identifier.
-        assert_eq!(format!("{encoded}"), "wP_u.AMr-");
-    }
-
     // https://www.rfc-editor.org/rfc/rfc9773.html#section-4.2
     #[test]
-    #[cfg(feature = "time")]
     fn renewal_info() {
         const INFO: &str = r#"{
           "suggestedWindow": {
@@ -1228,10 +973,6 @@ mod tests {
         "#;
 
         let info = serde_json::from_str::<RenewalInfo>(INFO).unwrap();
-        assert_eq!(
-            info.explanation_url.unwrap(),
-            "https://acme.example.com/docs/ari"
-        );
         let window = info.suggested_window;
         assert_eq!(window.start.day(), 2);
         assert_eq!(window.end.day(), 3);
