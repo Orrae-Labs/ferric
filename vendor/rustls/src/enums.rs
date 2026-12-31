@@ -612,7 +612,7 @@ enum_builder! {
 }
 
 enum_builder! {
-    /// The `CertificateType` enum sent in the cert_type extensions.
+    /// The `CertificateType` enum sent in the `cert_type` extensions.
     /// Values in this enum are taken from the various RFCs covering TLS, and are listed by IANA.
     ///
     /// [RFC 6091 Section 5]: <https://datatracker.ietf.org/doc/html/rfc6091#section-5>

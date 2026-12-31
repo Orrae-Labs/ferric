@@ -47,6 +47,7 @@ impl ServerCertVerifierBuilder {
     /// Verify the revocation state of presented client certificates against the provided
     /// certificate revocation lists (CRLs). Calling `with_crls` multiple times appends the
     /// given CRLs to the existing collection.
+    #[must_use]
     pub fn with_crls(
         mut self,
         crls: impl IntoIterator<Item = CertificateRevocationListDer<'static>>,
@@ -271,7 +272,7 @@ impl ServerCertVerifier for WebPkiServerVerifier {
         )?;
 
         if !ocsp_response.is_empty() {
-            trace!("Unvalidated OCSP response: {:?}", ocsp_response.to_vec());
+            trace!("Unvalidated OCSP response: {ocsp_response:?}");
         }
 
         verify_server_name(&cert, server_name)?;
@@ -320,9 +321,9 @@ mod tests {
 
     fn load_roots(roots_der: &[&[u8]]) -> Arc<RootCertStore> {
         let mut roots = RootCertStore::empty();
-        roots_der
-            .iter()
-            .for_each(|der| roots.add(CertificateDer::from(der.to_vec())).unwrap());
+        for der in roots_der {
+            roots.add(CertificateDer::from(der.to_vec())).unwrap();
+        }
         roots.into()
     }
 

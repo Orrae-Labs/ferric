@@ -75,6 +75,7 @@ impl ClientCertVerifierBuilder {
     ///
     /// See [`ClientCertVerifier::root_hint_subjects`] for more information on
     /// circumstances where you may want to override the default hint subjects.
+    #[must_use]
     pub fn add_root_hint_subjects(
         mut self,
         subjects: impl IntoIterator<Item = DistinguishedName>,
@@ -96,6 +97,7 @@ impl ClientCertVerifierBuilder {
     /// configured CRLs, it will be treated as an error. Calling
     /// [`allow_unknown_revocation_status`][Self::allow_unknown_revocation_status] will change
     /// this behavior to allow unknown revocation status.
+    #[must_use]
     pub fn with_crls(
         mut self,
         crls: impl IntoIterator<Item = CertificateRevocationListDer<'static>>,
@@ -455,9 +457,9 @@ mod tests {
 
     fn load_roots(roots_der: &[&[u8]]) -> Arc<RootCertStore> {
         let mut roots = RootCertStore::empty();
-        roots_der
-            .iter()
-            .for_each(|der| roots.add(CertificateDer::from(der.to_vec())).unwrap());
+        for der in roots_der {
+            roots.add(CertificateDer::from(der.to_vec())).unwrap();
+        }
         roots.into()
     }
 
@@ -653,8 +655,8 @@ mod tests {
         ];
 
         for err in all {
-            let _ = format!("{err:?}");
-            let _ = format!("{err}");
+            assert_ne!(format!("{err:?}"), "");
+            assert_ne!(format!("{err}"), "");
         }
     }
 }

@@ -135,7 +135,10 @@ mod feat_zlib_rs {
         DeflateConfig, Inflate, InflateFlush, ReturnCode, Status, compress_bound, compress_slice,
     };
 
-    use super::*;
+    use super::{
+        CertCompressor, CertDecompressor, CertificateCompressionAlgorithm, CompressionFailed,
+        CompressionLevel, DecompressionFailed,
+    };
 
     /// A certificate decompressor for the Zlib algorithm using the `zlib-rs` crate.
     pub const ZLIB_DECOMPRESSOR: &dyn CertDecompressor = &ZlibRsDecompressor;
@@ -209,7 +212,10 @@ mod feat_brotli {
 
     use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc};
 
-    use super::*;
+    use super::{
+        CertCompressor, CertDecompressor, CertificateCompressionAlgorithm, CompressionFailed,
+        CompressionLevel, DecompressionFailed,
+    };
 
     /// A certificate decompressor for the brotli algorithm using the `brotli` crate.
     pub const BROTLI_DECOMPRESSOR: &dyn CertDecompressor = &BrotliDecompressor;

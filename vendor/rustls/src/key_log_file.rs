@@ -34,6 +34,10 @@ impl KeyLogFileInner {
         #[cfg(unix)]
         options.mode(0o600);
 
+        #[expect(
+            clippy::unnecessary_debug_formatting,
+            reason = "quotes and escapes make an odd path visible in the log"
+        )]
         let file = match options.open(path) {
             Ok(f) => Some(f),
             Err(e) => {
@@ -67,6 +71,10 @@ impl KeyLogFileInner {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "`buf` may hold key data and is left out"
+)]
 impl Debug for KeyLogFileInner {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("KeyLogFileInner")
@@ -159,13 +167,11 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let _ = fs::remove_file(&path);
-
         let inner = KeyLogFileInner::new(Some(path.as_os_str()));
         assert!(inner.file.is_some(), "key log file should open");
 
         let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
-        let _ = fs::remove_file(&path);
+        fs::remove_file(&path).expect("remove key log file");
 
         assert_eq!(
             mode, 0o600,

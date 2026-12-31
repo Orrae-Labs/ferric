@@ -99,8 +99,7 @@ impl WebPkiSupportedAlgorithms {
     ) -> Result<&[&'static dyn SignatureVerificationAlgorithm], Error> {
         self.mapping
             .iter()
-            .filter_map(|item| if item.0 == scheme { Some(item.1) } else { None })
-            .next()
+            .find_map(|item| (item.0 == scheme).then_some(item.1))
             .ok_or_else(|| PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into())
     }
 
@@ -179,7 +178,6 @@ pub fn verify_tls12_signature(
         match cert.verify_signature(*alg, message, dss.signature()) {
             Err(err @ webpki::Error::UnsupportedSignatureAlgorithmForPublicKeyContext(_)) => {
                 error = Some(err);
-                continue;
             }
             Err(e) => return Err(pki_error(e)),
             Ok(()) => return Ok(HandshakeSignatureValid::assertion()),
