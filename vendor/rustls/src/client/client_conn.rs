@@ -484,12 +484,12 @@ impl KeyShareSelection {
     }
 
     /// Returns whether `index` is selected.
-    pub(crate) const fn contains(&self, index: usize) -> bool {
+    pub(crate) const fn contains(self, index: usize) -> bool {
         index < Self::CAPACITY && self.0 & (1 << index) != 0
     }
 
     /// Returns the number of selected positions.
-    pub(crate) const fn len(&self) -> usize {
+    pub(crate) const fn len(self) -> usize {
         self.0.count_ones() as usize
     }
 
@@ -752,7 +752,8 @@ mod connection {
         /// The configuration has an invalid `max_fragment_size`, or the `ClientHello` cannot
         /// be built, for example because randomness or a key exchange is not available.
         pub fn new(config: Arc<ClientConfig>, name: ServerName<'static>) -> Result<Self, Error> {
-            Self::new_with_alpn(config.clone(), name, config.alpn_protocols.clone())
+            let alpn_protocols = config.alpn_protocols.clone();
+            Self::new_with_alpn(config, name, alpn_protocols)
         }
 
         /// Make a new `ClientConnection` with custom ALPN protocols.

@@ -100,6 +100,10 @@ impl EchConfig {
     /// acceptable extensions and one of `hpke_suites`.
     ///
     /// [`ech-client.rs`]: https://github.com/rustls/rustls/blob/main/examples/src/bin/ech-client.rs
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API that takes the bytes by value"
+    )]
     pub fn new(
         ech_config_list: EchConfigListBytes<'_>,
         hpke_suites: &[&'static dyn Hpke],
@@ -109,19 +113,11 @@ impl EchConfig {
                 Error::InvalidEncryptedClientHello(EncryptedClientHelloError::InvalidConfigList)
             })?;
 
-        // Note: we name the index var _i because if the log feature is disabled
-        //       it is unused.
-        for (_i, config) in ech_configs.iter().enumerate() {
+        for (i, config) in ech_configs.iter().enumerate() {
             let contents = match config {
                 EchConfigPayload::V18(contents) => contents,
-                EchConfigPayload::Unknown {
-                    version: _version, ..
-                } => {
-                    warn!(
-                        "ECH config {} has unsupported version {:?}",
-                        _i + 1,
-                        _version
-                    );
+                EchConfigPayload::Unknown { version, .. } => {
+                    warn!("ECH config {} has unsupported version {version:?}", i + 1);
                     continue; // Unsupported version.
                 }
             };
@@ -164,7 +160,7 @@ impl EchConfig {
     ) -> Result<EchState, Error> {
         EchState::new(
             self,
-            server_name.clone(),
+            server_name,
             config.provider.secure_random,
             config.enable_sni,
         )
@@ -248,7 +244,7 @@ impl EchGreaseConfig {
 
         // Construct an inner hello using the outer hello - this allows us to know the size of
         // dummy payload we should use for the GREASE extension.
-        let encoded_inner_hello = grease_state.encode_inner_hello(outer_hello, None, &None);
+        let encoded_inner_hello = grease_state.encode_inner_hello(outer_hello, None, None);
 
         // Generate a payload of random data equivalent in length to a real inner hello.
         let payload_len = encoded_inner_hello.len()
@@ -380,7 +376,7 @@ impl EchState {
         &mut self,
         mut outer_hello: ClientHelloPayload,
         retry_req: Option<&HelloRetryRequest>,
-        resuming: &Option<Retrieved<&persist::Tls13ClientSessionValue>>,
+        resuming: Option<&Retrieved<&persist::Tls13ClientSessionValue>>,
     ) -> Result<ClientHelloPayload, Error> {
         trace!(
             "Preparing ECH offer {}",
@@ -409,15 +405,6 @@ impl EchState {
             self.enc.0.clone()
         };
 
-        fn outer_hello_ext(ctx: &EchState, enc: Vec<u8>, payload: Vec<u8>) -> EncryptedClientHello {
-            EncryptedClientHello::Outer(EncryptedClientHelloOuter {
-                cipher_suite: ctx.cipher_suite,
-                config_id: ctx.config_id,
-                enc: PayloadU16::new(enc),
-                payload: PayloadU16::new(payload),
-            })
-        }
-
         // The outer handshake is not permitted to resume a session. If we're resuming in the
         // inner handshake we remove the PSK extension from the outer hello, replacing it
         // with a GREASE PSK to implement the "ClientHello Malleability Mitigation" mentioned
@@ -428,7 +415,7 @@ impl EchState {
 
         // To compute the encoded AAD we add a placeholder extension with an empty payload.
         outer_hello.encrypted_client_hello =
-            Some(outer_hello_ext(self, enc.clone(), vec![0; payload_len]));
+            Some(self.outer_hello_ext(enc.clone(), vec![0; payload_len]));
 
         // Next we compute the proper extension payload.
         let payload = self
@@ -436,9 +423,18 @@ impl EchState {
             .seal(&outer_hello.get_encoding(), &encoded_inner_hello)?;
 
         // And then we replace the placeholder extension with the real one.
-        outer_hello.encrypted_client_hello = Some(outer_hello_ext(self, enc, payload));
+        outer_hello.encrypted_client_hello = Some(self.outer_hello_ext(enc, payload));
 
         Ok(outer_hello)
+    }
+
+    fn outer_hello_ext(&self, enc: Vec<u8>, payload: Vec<u8>) -> EncryptedClientHello {
+        EncryptedClientHello::Outer(EncryptedClientHelloOuter {
+            cipher_suite: self.cipher_suite,
+            config_id: self.config_id,
+            enc: PayloadU16::new(enc),
+            payload: PayloadU16::new(payload),
+        })
     }
 
     /// Confirm whether an ECH offer was accepted based on examining the server hello.
@@ -580,7 +576,7 @@ impl EchState {
         &mut self,
         outer_hello: &ClientHelloPayload,
         retryreq: Option<&HelloRetryRequest>,
-        resuming: &Option<Retrieved<&persist::Tls13ClientSessionValue>>,
+        resuming: Option<&Retrieved<&persist::Tls13ClientSessionValue>>,
     ) -> Vec<u8> {
         // Start building an inner hello using the outer_hello as a template.
         let mut inner_hello = ClientHelloPayload {
@@ -661,7 +657,7 @@ impl EchState {
         self.sent_extensions = inner_hello.collect_used();
 
         // If we're resuming, we need to update the PSK binder in the inner hello.
-        if let Some(resuming) = resuming.as_ref() {
+        if let Some(resuming) = resuming {
             let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(inner_hello));
 
             // Retain the early key schedule we get from processing the binder.
@@ -956,7 +952,7 @@ mod tests {
             let mut state = ech_state();
 
             // the server accepts our offer in its hello retry request...
-            state.ech_hello(outer_hello(), None, &None).unwrap();
+            state.ech_hello(outer_hello(), None, None).unwrap();
             let hrr = accepting_hello_retry_request(&state, suite);
             assert!(
                 state
@@ -964,7 +960,7 @@ mod tests {
                     .unwrap()
             );
             state.transcript_hrr_update(hash, &hrr_message(&hrr));
-            state.ech_hello(outer_hello(), Some(&hrr), &None).unwrap();
+            state.ech_hello(outer_hello(), Some(&hrr), None).unwrap();
 
             // ...but its server hello does not confirm that acceptance
             let server_hello = server_hello(suite);
@@ -992,7 +988,7 @@ mod tests {
 
             // without a hello retry request, a confirming server hello accepts ECH
             let mut state = ech_state();
-            state.ech_hello(outer_hello(), None, &None).unwrap();
+            state.ech_hello(outer_hello(), None, None).unwrap();
             let server_hello = confirming_server_hello(&state, &mut key_schedule, suite);
             let mut server_name = inner_name();
             assert!(
@@ -1012,7 +1008,7 @@ mod tests {
 
             // but after a rejecting hello retry request, a confirming server hello cannot revive it
             let mut state = ech_state();
-            state.ech_hello(outer_hello(), None, &None).unwrap();
+            state.ech_hello(outer_hello(), None, None).unwrap();
             let hrr = hello_retry_request(suite, None);
             assert!(
                 !state
@@ -1215,7 +1211,7 @@ mod tests {
                 }),
             },
             None,
-            &None,
+            None,
         )
     }
 

@@ -585,7 +585,7 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
             // If we offered ECH, and it was rejected, store the retry configs (if any) from
             // the server's ECH extension. We will return them in an error produced at the end
             // of the handshake.
-            (EchStatus::Rejected, ext) => ext.as_ref().map(|ext| ext.retry_configs.to_vec()),
+            (EchStatus::Rejected, ext) => ext.as_ref().map(|ext| ext.retry_configs.clone()),
             _ => None,
         };
 
@@ -609,7 +609,7 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
             let was_early_traffic = cx.common.early_traffic;
             if was_early_traffic {
                 if exts.early_data_ack == Some(()) {
-                    cx.data.early_data.accepted()
+                    cx.data.early_data.accepted();
                 } else {
                     cx.data.early_data.rejected();
                     cx.common.early_traffic = false;
@@ -1159,7 +1159,7 @@ impl State<ClientConnectionData> for ExpectCertificate {
         }
         cx.data.server_trust_anchors.matched = cert_chain.matches_trust_anchor();
 
-        let end_entity_ocsp = cert_chain.end_entity_ocsp().to_vec();
+        let end_entity_ocsp = cert_chain.end_entity_ocsp();
         let server_cert = ServerCertDetails::new(
             cert_chain.into_certificate_chain().into_owned(),
             end_entity_ocsp,
@@ -1523,7 +1523,7 @@ struct ExpectTraffic {
 
 impl ExpectTraffic {
     fn handle_new_ticket_tls13(
-        &mut self,
+        &self,
         cx: &mut ClientContext<'_>,
         nst: &NewSessionTicketPayloadTls13,
     ) -> Result<(), Error> {
@@ -1567,7 +1567,7 @@ impl ExpectTraffic {
     fn handle_key_update(
         &mut self,
         common: &mut CommonState,
-        key_update_request: &KeyUpdateRequest,
+        key_update_request: KeyUpdateRequest,
     ) -> Result<(), Error> {
         if common.protocol == Protocol::Quic {
             return Err(common.send_fatal_alert(
@@ -1579,7 +1579,7 @@ impl ExpectTraffic {
         // Mustn't be interleaved with other handshake messages.
         common.check_aligned_handshake()?;
 
-        if common.should_update_key(key_update_request)? {
+        if common.should_update_key(&key_update_request)? {
             self.key_schedule.update_encrypter_and_notify(common);
         }
 
@@ -1607,7 +1607,7 @@ impl State<ClientConnectionData> for ExpectTraffic {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::KeyUpdate(key_update)),
                 ..
-            } => self.handle_key_update(cx.common, &key_update)?,
+            } => self.handle_key_update(cx.common, key_update)?,
             payload => {
                 return Err(inappropriate_handshake_message(
                     &payload,
@@ -1644,7 +1644,7 @@ struct ExpectQuicTraffic(ExpectTraffic);
 
 impl State<ClientConnectionData> for ExpectQuicTraffic {
     fn handle<'m>(
-        mut self: Box<Self>,
+        self: Box<Self>,
         cx: &mut ClientContext<'_>,
         m: Message<'m>,
     ) -> hs::NextStateOrError<'m>

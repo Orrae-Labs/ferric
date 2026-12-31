@@ -244,7 +244,7 @@ fn emit_client_hello_for_retry(
     }
 
     // Do we have a SessionID or ticket cached for this host?
-    let tls13_session = prepare_resumption(&input.resuming, &mut exts, suite, cx, config);
+    let tls13_session = prepare_resumption(input.resuming.as_ref(), &mut exts, suite, cx, config);
 
     // Extensions MAY be randomized
     // but they also need to keep the same order as the previous ClientHello
@@ -286,7 +286,7 @@ fn emit_client_hello_for_retry(
         // we need to replace the client hello payload with an ECH client hello payload.
         (EchStatus::NotOffered | EchStatus::Offered, Some(ech_state)) => {
             // Replace the client hello payload with an ECH client hello payload.
-            chp_payload = ech_state.ech_hello(chp_payload, retryreq, &tls13_session)?;
+            chp_payload = ech_state.ech_hello(chp_payload, retryreq, tls13_session.as_ref())?;
             cx.data.ech_status = EchStatus::Offered;
             // Store the ECH extension in case we need to carry it forward in a subsequent hello.
             input
@@ -425,7 +425,7 @@ fn emit_client_hello_for_retry(
 ///
 /// It returns the TLS 1.3 PSKs, if any, for further processing.
 fn prepare_resumption<'a>(
-    resuming: &'a Option<persist::Retrieved<persist::Tls13ClientSessionValue>>,
+    resuming: Option<&'a persist::Retrieved<persist::Tls13ClientSessionValue>>,
     exts: &mut ClientExtensions<'_>,
     suite: Option<SupportedCipherSuite>,
     cx: &mut ClientContext<'_>,
@@ -433,7 +433,6 @@ fn prepare_resumption<'a>(
 ) -> Option<persist::Retrieved<&'a persist::Tls13ClientSessionValue>> {
     // Check whether we're resuming with a non-empty ticket.
     let tls13 = resuming
-        .as_ref()
         .filter(|resuming| !resuming.ticket().is_empty())?
         .as_ref();
 
@@ -652,7 +651,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
     fn handle_hello_retry_request(
         mut self,
         cx: &mut ClientContext<'_>,
-        m: Message<'_>,
+        m: &Message<'_>,
     ) -> NextStateOrError<'static> {
         let hrr = require_handshake_msg!(
             m,
@@ -776,12 +775,12 @@ impl ExpectServerHelloOrHelloRetryRequest {
         // This is the draft19 change where the transcript became a tree
         let transcript = self.next.transcript_buffer.start_hash(cs.hash_provider());
         let mut transcript_buffer = transcript.into_hrr_buffer();
-        transcript_buffer.add_message(&m);
+        transcript_buffer.add_message(m);
 
         // If we offered ECH and the server accepted, we also need to update the separate
         // ECH transcript with the hello retry request message.
         if let Some(ech_state) = self.next.ech_state.as_mut() {
-            ech_state.transcript_hrr_update(cs.hash_provider(), &m);
+            ech_state.transcript_hrr_update(cs.hash_provider(), m);
         }
 
         // Early data is not allowed after HelloRetryrequest
@@ -833,7 +832,7 @@ impl State<ClientConnectionData> for ExpectServerHelloOrHelloRetryRequest {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::HelloRetryRequest(..)),
                 ..
-            } => self.handle_hello_retry_request(cx, m),
+            } => self.handle_hello_retry_request(cx, &m),
             payload => Err(inappropriate_handshake_message(
                 &payload,
                 &[ContentType::Handshake],
