@@ -29,7 +29,8 @@ pub(crate) struct TcpSettings {
     recv_buffer_size: Option<usize>,
     backlog: Option<i32>,
     multipath: bool,
-    kernel_tls: bool,
+    /// `None` without the directive.
+    kernel_tls: Option<bool>,
 }
 
 /// The value of the last `directive` in `tcp`, as `parse` reads it.
@@ -105,7 +106,9 @@ impl TcpSettings {
             recv_buffer_size: setting(tcp, "recv_buf", buffer_size)?,
             backlog: setting(tcp, "backlog", backlog_size)?,
             multipath: tcp.get_flag("multipath"),
-            kernel_tls: tcp.get_flag("kernel_tls"),
+            kernel_tls: tcp
+                .has_directive("kernel_tls")
+                .then(|| tcp.get_flag("kernel_tls")),
         })
     }
 

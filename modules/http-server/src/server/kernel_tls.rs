@@ -10,20 +10,31 @@
 //! Ferric has to read requests anyway. The files go out with `sendfile` also where Ferric uses
 //! `io_uring`, which has no operation for that.
 
-use std::net::SocketAddr;
+use ferric_core::{log_debug, log_warn};
 
-use ferric_core::log_warn;
+use super::tcp::TcpListenerOptions;
 
-/// Whether connections to `address` can use this. If not, the log says why.
-pub(super) fn is_usable(address: SocketAddr, multipath: bool) -> bool {
-    let obstacle = if multipath {
+/// Whether the connections of a listener can use this. If not, the log says why, with a warning only
+/// if the configuration asks for it.
+pub(super) fn is_usable(options: &TcpListenerOptions) -> bool {
+    if options.kernel_tls == Some(false) {
+        return false;
+    }
+    let address = options.address;
+    let obstacle = if options.multipath {
         "it does not work with `multipath`".to_owned()
     } else if let Err(reason) = probe() {
         reason
     } else {
         return true;
     };
-    log_warn!("`kernel_tls` has no effect on {address}, and Ferric encrypts itself: {obstacle}");
+    if options.kernel_tls.is_some() {
+        log_warn!(
+            "`kernel_tls` has no effect on {address}, and Ferric encrypts itself: {obstacle}"
+        );
+    } else {
+        log_debug!("The kernel does not encrypt for {address}, so Ferric does: {obstacle}");
+    }
     false
 }
 

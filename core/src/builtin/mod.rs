@@ -265,8 +265,8 @@ fn register_tcp_directives(registry: &mut crate::directives::DirectiveRegistry) 
                 usage: "kernel_tls [bool]",
                 description: "This directive specifies whether the kernel encrypts what \
                 HTTP/1.1 connections over TLS send, so that static files need no copy. It \
-                needs Linux 6.14 or later with the `tls` module loaded. Without that, a \
-                warning is logged and Ferric encrypts itself. Default: disabled",
+                needs Linux 6.14 or later with the `tls` module loaded. Without that, Ferric \
+                encrypts itself, and logs a warning if the directive is there. Default: enabled",
                 applicable_protocols: None,
                 global_only: true,
                 subblock_link: None,

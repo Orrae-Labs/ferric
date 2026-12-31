@@ -41,8 +41,9 @@ pub(super) struct TcpListenerOptions {
     pub recv_buffer_size: Option<usize>,
     pub backlog: Option<i32>,
     pub multipath: bool,
-    /// Whether the kernel encrypts what HTTP/1 connections send, if it can.
-    pub kernel_tls: bool,
+    /// Whether the kernel encrypts what HTTP/1 connections send, if it can. `None` is the default,
+    /// which is the same, but the log has no warning if it cannot.
+    pub kernel_tls: Option<bool>,
 }
 
 /// A listener socket that does not serve connections yet.
@@ -94,14 +95,12 @@ impl TcpListenerHandle {
         } else {
             "HTTP"
         };
-        log_info!("{protocol} server listening on {}", options.address);
-
         let cancel_token = CancellationToken::new();
         let connection_options = TcpListenerOptions {
-            kernel_tls: options.kernel_tls
-                && kernel_tls::is_usable(options.address, options.multipath),
+            kernel_tls: Some(kernel_tls::is_usable(&options)),
             ..options
         };
+        log_info!("{protocol} server listening on {}", options.address);
         let task_cancel_token = cancel_token.clone();
         let held_port = Arc::clone(held_port);
         let http3 = Arc::clone(http3);
@@ -261,7 +260,8 @@ async fn accept_loop(
         let http3 = Arc::clone(&http3);
         spawn_connection(async move {
             let setup = ConnectionSetup::start(server_config.connection_setup_timeout);
-            serve_tcp_connection(socket, server_config, setup, http3, options.kernel_tls).await;
+            let kernel_tls = options.kernel_tls == Some(true);
+            serve_tcp_connection(socket, server_config, setup, http3, kernel_tls).await;
         });
     }
 }
@@ -877,7 +877,7 @@ mod tests {
                 recv_buffer_size: Some(BUFFER_SIZE),
                 backlog: None,
                 multipath,
-                kernel_tls: false,
+                kernel_tls: None,
             })
             .unwrap();
             let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();

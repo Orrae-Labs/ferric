@@ -456,7 +456,12 @@ in
 
     systemd.services.ferric = {
       description = "Ferric web server";
-      after = [ "network.target" ];
+      # For `kernel_tls`. Ferric also starts if the system does not have the module.
+      wants = [ "modprobe@tls.service" ];
+      after = [
+        "network.target"
+        "modprobe@tls.service"
+      ];
       wantedBy = [ "multi-user.target" ];
 
       serviceConfig = {

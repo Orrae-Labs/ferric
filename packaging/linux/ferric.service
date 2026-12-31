@@ -1,6 +1,8 @@
 [Unit]
 Description=Ferric web server
-After=network.target
+# For `kernel_tls`. Ferric also starts if the system does not have the module.
+Wants=modprobe@tls.service
+After=network.target modprobe@tls.service
 
 [Service]
 Type=notify

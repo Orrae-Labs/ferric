@@ -87,11 +87,9 @@ impl Site {
         }
     }
 
-    /// Like [`Self::start`], and the kernel must encrypt.
+    /// Like [`Self::start`] without `kernel_tls`, and the kernel must encrypt.
     fn encrypted_by_kernel(runtime: &str, tls: &str, directives: &str) -> Self {
-        let site = Self::start("kernel_tls", runtime, tls, directives);
-        assert!(!site.server.log().contains("kernel_tls"), "{}", site.log());
-        site
+        Self::start("", runtime, tls, directives)
     }
 
     fn log(&self) -> String {
@@ -315,6 +313,23 @@ fn ended_connections_are_closed() {
     }
 }
 
+// Requirement: the kernel does not encrypt if the configuration says so, and a warning would be
+// wrong if it can.
+#[test]
+#[ignore = "needs a kernel with TLS, as `cargo xtask kernel-tls` has"]
+fn the_directive_decides() {
+    for (tcp, connections) in [("kernel_tls", 1), ("kernel_tls false", 0)] {
+        let site = Site::start(tcp, "", "", "");
+        assert!(!site.log().contains("kernel_tls"), "{}", site.log());
+        let before = kernel_count("TlsTxSw ");
+        let mut client = site.connect();
+        request(&mut client, "Connection: close\r\n");
+        head(&mut client);
+        assert_same(&rest(&mut client), &content());
+        assert_eq!(kernel_count("TlsTxSw "), before + connections, "{tcp}");
+    }
+}
+
 // Requirement: where the kernel cannot encrypt, the log says so, and clients see no difference.
 #[test]
 fn ferric_encrypts_if_the_kernel_cannot() {
@@ -326,10 +341,13 @@ fn ferric_encrypts_if_the_kernel_cannot() {
     head(&mut client);
     assert_same(&rest(&mut client), &content());
 
-    // Without that reason, it depends on the kernel, and clients see no difference either.
-    let site = Site::start("kernel_tls", "", "", "");
-    let mut client = site.connect();
-    request(&mut client, "Connection: close\r\n");
-    head(&mut client);
-    assert_same(&rest(&mut client), &content());
+    // By default, it depends on the kernel, and nothing is wrong if it cannot.
+    for tcp in ["", "multipath", "kernel_tls false"] {
+        let site = Site::start(tcp, "", "", "");
+        assert!(!site.log().contains("kernel_tls"), "{}", site.log());
+        let mut client = site.connect();
+        request(&mut client, "Connection: close\r\n");
+        head(&mut client);
+        assert_same(&rest(&mut client), &content());
+    }
 }

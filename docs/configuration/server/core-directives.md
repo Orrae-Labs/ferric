@@ -178,15 +178,15 @@ Default: disabled.
 
 `kernel_tls <bool>` has the Linux kernel encrypt what HTTP/1.1 connections over TLS send. Static files then go from the page cache to the connection without a copy into Ferric. Ferric still does the handshake and decrypts what clients send. The TLS settings and the behavior towards clients stay the same.
 
-Default: disabled.
+Default: enabled, if the system supports it.
 
 This needs:
 
 - Linux 6.14 or later. Older kernels cannot replace the keys of a connection, which TLS 1.3 lets a client ask for at any time.
-- The `tls` module of the kernel. Load it with `modprobe tls`, and at every start of the system with a file such as `/etc/modules-load.d/tls.conf` that has the line `tls`. For a container, do this on the host.
+- The `tls` module of the kernel. The systemd service of the Ferric packages loads it. Otherwise, load it with `modprobe tls`, and at every start of the system with a file such as `/etc/modules-load.d/tls.conf` that has the line `tls`. For a container, do this on the host.
 - No `multipath` in the same block.
 
-If something is missing, Ferric logs a warning that says what, and encrypts itself. `TlsTxSw` in `/proc/net/tls_stat` counts the connections that the kernel has encrypted for since the start of the system. Ferric tries the kernel once for each listener at its start, which adds one. `TlsCurrTxSw` is the number of current ones.
+If something is missing, Ferric encrypts itself. To find out what is missing, set `kernel_tls`: Ferric then logs a warning that says it. `TlsTxSw` in `/proc/net/tls_stat` counts the connections that the kernel has encrypted for since the start of the system. Ferric tries the kernel once for each listener at its start, which adds one. `TlsCurrTxSw` is the number of current ones.
 
 Browsers mostly use HTTP/2 or HTTP/3, for which `kernel_tls` changes nothing. It is for clients that use HTTP/1.1, such as many CDNs, load balancers and download tools. HTTP/2 puts a header before every few kilobytes of a file, so the kernel would need several system calls for each part. HTTP/3 does not use TCP.
 
@@ -201,12 +201,12 @@ Browsers mostly use HTTP/2 or HTTP/3, for which `kernel_tls` changes nothing. It
 }
 ```
 
-A listener that has the kernel encrypt:
+To always have Ferric encrypt:
 
 ```ferric
 {
     tcp {
-        kernel_tls
+        kernel_tls false
     }
 }
 ```
