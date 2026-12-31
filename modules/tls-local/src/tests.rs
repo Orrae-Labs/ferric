@@ -90,6 +90,51 @@ fn test_local_tls_issues_ml_dsa_certificates() {
     assert!(crate::mldsa::MlDsaSigningKey::from_pem(&crate::mldsa::CA_LEVEL, &ca_key_pem).is_ok());
 }
 
+/// The object identifiers of the extensions of a certificate, and the value of each.
+fn extensions(certificate: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let certificate: rasn_pkix::Certificate = rasn::der::decode(certificate).unwrap();
+    certificate
+        .tbs_certificate
+        .extensions
+        .unwrap()
+        .iter()
+        .map(|extension| {
+            let id: Vec<String> = extension.extn_id.iter().map(u32::to_string).collect();
+            (id.join("."), extension.extn_value.to_vec())
+        })
+        .collect()
+}
+
+// Requirement: RFC 5280 sections 4.2.1.1 to 4.2.1.3. A CA certificate names its key and says that
+// it signs certificates, and each certificate names the key of its issuer. Clients that check this
+// refuse the others.
+#[test]
+fn certificates_have_the_extensions_that_strict_clients_need() {
+    const SUBJECT_KEY: &str = "2.5.29.14";
+    const KEY_USAGE: &str = "2.5.29.15";
+    const AUTHORITY_KEY: &str = "2.5.29.35";
+    const EXTENDED_KEY_USAGE: &str = "2.5.29.37";
+
+    let temp_dir = tempdir().unwrap();
+    let cache = LocalTlsCache::new(temp_dir.path().to_path_buf()).unwrap();
+    let certified_key = provision_local_cert(&cache, &localhost_filters()).unwrap();
+    let ca = extensions(&cached_ca_der(temp_dir.path()));
+    let leaf = extensions(&certified_key.cert[0]);
+
+    // An octet string within the sequence of the authority key identifier.
+    let ca_key: &[u8] = &ca[SUBJECT_KEY][2..];
+    assert_eq!(&leaf[AUTHORITY_KEY][4..], ca_key);
+    // keyCertSign and cRLSign, digitalSignature, and id-kp-serverAuth.
+    assert_eq!(ca[KEY_USAGE], [0x03, 0x02, 0x01, 0x06]);
+    assert_eq!(leaf[KEY_USAGE], [0x03, 0x02, 0x07, 0x80]);
+    assert_eq!(
+        leaf[EXTENDED_KEY_USAGE],
+        [
+            0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01
+        ]
+    );
+}
+
 #[test]
 fn test_local_tls_reuses_cached_ml_dsa_ca() {
     let temp_dir = tempdir().unwrap();

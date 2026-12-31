@@ -3,7 +3,10 @@ use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, IsCa, KeyIdMethod, SanType};
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, ExtendedKeyUsagePurpose, IsCa,
+    KeyIdMethod, KeyUsagePurpose, SanType,
+};
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
@@ -122,6 +125,9 @@ fn generate_leaf_cert(
             });
     }
     leaf_cert_params.is_ca = IsCa::NoCa;
+    leaf_cert_params.use_authority_key_identifier_extension = true;
+    leaf_cert_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf_cert_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
 
     let leaf_key_pair = LEAF_LEVEL
         .generate()
@@ -191,6 +197,7 @@ fn ca_params() -> CertificateParams {
         .distinguished_name
         .push(rcgen::DnType::CommonName, "Ferric Local Root CA");
     params.key_identifier_method = KeyIdMethod::Sha256;
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     params
 }
 

@@ -51,6 +51,8 @@ Ferric generates a leaf certificate for each unique set of Subject Alternative N
 
 Ferric regenerates the CA certificate when the cached files are missing, or when the cached CA key is corrupted or is not ML-DSA-87. It then logs a warning: remove the old `Ferric Local Root CA` from your trust store and import the new one. If the CA files exist but Ferric cannot read them, for example because of their permissions, it reports an error and leaves them unchanged. The certificate issuer is `Ferric Local Root CA`.
 
+The certificates have the extensions that RFC 5280 requires, so clients with strict checks, such as Python 3.13 or later, accept them.
+
 ## ML-DSA certificates
 
 The local provider issues post-quantum certificates signed with ML-DSA (FIPS 204):

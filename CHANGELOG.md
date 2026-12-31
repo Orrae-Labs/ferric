@@ -201,6 +201,7 @@ Ferric is the new name of this fork of Ferron 3. Entries from before the rename 
 
 ### Fixed
 
+- **Local certificates work with strict clients**: the CA certificate of `provider local` did not say what its key is for, and the certificates that it signs did not name its key, as RFC 5280 requires. Clients that check this, such as Python 3.13, refused the connection. To get a new CA, delete the `cache` directory and import the new `ca.crt`.
 - **A TLS client with early data does not use a nonce twice**: after a retry request and a resumed session, a client that closed the connection during the handshake encrypted two records with the same key and nonce. Ferric does not send early data, so its own connections were not affected.
 - **Clear error for a certificate revocation list with the wrong kind of key**: the TLS library reported an unspecified error when the signature algorithm of a list did not match the key of its issuer.
 - **No TLS alert after a connection was closed**: after Ferric closed a connection, a broken record from the peer made it send one more alert, which RFC 8446 does not allow.
